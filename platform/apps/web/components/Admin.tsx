@@ -459,7 +459,7 @@ function PortalBotPanel({ onFlash }: { onFlash: (f: FlashMsg) => void }) {
   async function view(id: string) { try { setOpen(await api<PortalRunFull>(`/admin/portal-bot/runs/${id}`)); } catch (e) { onFlash({ kind: 'err', text: errText(e) }); } }
   async function act(path: string, ok: string, body?: unknown) {
     setBusy(true);
-    try { await api(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }); onFlash({ kind: 'ok', text: ok }); setOpen(null); rows.reload(); }
+    try { await api(path, { method: 'POST', body }); onFlash({ kind: 'ok', text: ok }); setOpen(null); rows.reload(); }
     catch (e) { onFlash({ kind: 'err', text: errText(e) }); } finally { setBusy(false); }
   }
   return (
