@@ -37,7 +37,7 @@ export interface BrandCheck { status: BrandStatus; message: string; similarTo?: 
 /** What a new listing run remembers between steps (PortalRun.input). */
 export interface RunState {
   mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
-  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean;
+  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
   plan?: Record<string, Planned>; described?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
@@ -89,14 +89,20 @@ export class FlipkartListingService implements OnModuleInit {
   /** Kept for Admin → Portal bot ("Run new listing bot"): same as start. */
   preview(user: AuthUser, requestId: string) { return this.start(user, requestId); }
 
-  /** Super admin: try the vertical choice with any values (no request needed), e.g. "bulb" + a product name. Stops after the brand. */
-  async tryVertical(user: AuthUser, body: { organizationId?: string; vertical?: string; brand?: string; title?: string; description?: string }) {
+  /**
+   * Super admin test without a client request. Default: vertical + brand only. With full=true the whole product details
+   * step runs on the given values (data = client form fields); draftUrl continues an existing Flipkart draft instead of
+   * creating a new one. Questions stay on the run (Admin answers them); nothing is sent to QC without approval.
+   */
+  async tryVertical(user: AuthUser, body: { organizationId?: string; vertical?: string; brand?: string; title?: string; description?: string; full?: boolean; draftUrl?: string; data?: Record<string, unknown> }) {
     const orgId = String(body?.organizationId ?? '');
     if (!orgId || !body?.vertical) throw new BadRequestException('organizationId and vertical are required');
-    const f = { requestId: '', orgId, vertical: String(body.vertical).slice(0, 120), brand: String(body.brand ?? '').slice(0, 80), title: String(body.title ?? '').slice(0, 200), description: String(body.description ?? '').slice(0, 3000), sku: '', data: {} };
-    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `try: ${f.vertical} / ${f.title}`, values: { vertical: f.vertical }, tryOnly: true } as Prisma.InputJsonValue } });
-    await this.audit.log({ actor: user, action: 'portal_bot.new_listing_try', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { vertical: f.vertical, title: f.title } });
-    void this.execute(run.id, 'new', f).catch((e) => this.log.error(e));
+    const draftUrl = typeof body.draftUrl === 'string' && body.draftUrl.startsWith('https://seller.flipkart.com/') ? body.draftUrl : undefined;
+    const f = { requestId: '', orgId, vertical: String(body.vertical).slice(0, 120), brand: String(body.brand ?? '').slice(0, 80), title: String(body.title ?? '').slice(0, 200), description: String(body.description ?? '').slice(0, 5000), sku: String(body.data?.sellerSku ?? ''), data: (body.full && body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown> };
+    const state: RunState = { mp: 'FLIPKART', sku: f.sku, title: `try: ${f.vertical} / ${f.title}`, values: { vertical: f.vertical, brand: f.brand }, tryOnly: !body.full, testForm: body.full ? f : undefined, draftUrl, imagesDone: body.full && !f.data.images ? true : undefined };
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: state as unknown as Prisma.InputJsonValue } });
+    await this.audit.log({ actor: user, action: 'portal_bot.new_listing_try', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { vertical: f.vertical, title: f.title, full: Boolean(body.full), draft: Boolean(draftUrl) } });
+    void this.execute(run.id, draftUrl ? 'resume' : 'new', f).catch((e) => this.log.error(e));
     return { id: run.id, status: run.status };
   }
 
@@ -131,7 +137,7 @@ export class FlipkartListingService implements OnModuleInit {
   private async execute(id: string, mode: 'new' | 'resume', tryForm?: Awaited<ReturnType<FlipkartListingService['form']>>) {
     const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
     const input = run.input as unknown as RunState;
-    const f = tryForm ?? await this.form(run.requestId!);
+    const f = tryForm ?? input.testForm ?? await this.form(run.requestId!);
     const shots: { step: string; png: string }[] = mode === 'resume' ? ((run.shots as { step: string; png: string }[] | null) ?? []).slice(0, 4) : [];
     let close: (() => Promise<void>) | undefined;
     let current: Page | undefined;
@@ -167,9 +173,11 @@ export class FlipkartListingService implements OnModuleInit {
         await page.waitForTimeout(3000);
         await this.bot.dismissPopups(page);
         input.draftUrl = page.url();
+        filled.push({ field: 'Flipkart draft', value: input.draftUrl });
         input.fkRequestId = /requestId=([A-Z0-9]+)/.exec(input.draftUrl)?.[1];
         await this.saveState(id, input);
       } else {
+        input.fkRequestId ??= /requestId=([A-Z0-9]+)/.exec(input.draftUrl)?.[1];
         await page.goto(input.draftUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
         await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
         await page.waitForTimeout(4000);
@@ -177,7 +185,7 @@ export class FlipkartListingService implements OnModuleInit {
       }
 
       // Photos (once per draft): the client's images in their order, WebP converted to JPG in the browser.
-      if (!input.imagesDone && !tryForm) {
+      if (!input.imagesDone) {
         const ids = String(f.data.images ?? '').split(',').filter(Boolean);
         const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: f.orgId, deletedAt: null } }) : [];
         const files: { name: string; mimeType: string; buffer: Buffer }[] = [];
@@ -263,7 +271,7 @@ export class FlipkartListingService implements OnModuleInit {
         input: input as unknown as Prisma.InputJsonValue, listingRef: input.fkRequestId ? `Flipkart draft ${input.fkRequestId}` : null,
         error: questions.length ? `Waiting for the client: ${questions.length} detail${questions.length > 1 ? 's' : ''} needed` : 'Filled and saved as a draft. Approve to Send to QC.',
       } });
-      if (questions.length) await this.askClient(f.orgId, f.title, questions);
+      if (questions.length) { if (f.requestId) await this.askClient(f.orgId, f.title, questions); }
       else await this.dispatch.notifyStaff({ roles: ['SUPER_ADMIN', 'OPERATIONS_MANAGER'], organizationId: f.orgId, type: 'portal_bot.ready', title: 'New listing ready for approval', body: `${f.title}: every Flipkart field is filled and saved as a draft. Check it in Admin → Portal bot and approve to Send to QC.` });
     } catch (e) {
       const png = current ? await current.screenshot({ type: 'png' }).catch(() => null) : null;
