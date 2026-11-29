@@ -1,0 +1,154 @@
+import Anthropic from '@anthropic-ai/sdk';
+import type { FkRow, FkTab } from './fk-listing-form';
+import { AGENT_MODEL } from '../chat/manager-agent.service';
+
+/**
+ * What goes into each field of Flipkart's product details page (owner, 29 Nov 2026):
+ * 1. the client's own form (selling info, package, tax, manufacturing, and the optional General fields) — by Flipkart label;
+ * 2. the client's answers to "Information needed" (a previous run's questions);
+ * 3. the rest from the product name + description, chosen with Haiku: only what the text supports or what is
+ *    plainly true for this kind of product, and only Flipkart's own options for dropdowns;
+ * 4. what the text does not cover, or is risky to guess (colour, licence / registration numbers, barcodes, dates,
+ *    weights, maker addresses…), becomes a question for the client (only for mandatory fields; optional ones stay blank).
+ */
+export interface Planned { value: string; unit?: string; source: 'client' | 'answer' | 'description' | 'fixed'; why?: string }
+export interface Question { key: string; tab: FkTab; label: string; kind: FkRow['kind']; options?: string[]; unitOptions?: string[]; unit?: string; help?: string; why: string; required: boolean }
+export const rowKey = (r: { tab: FkTab; label: string }) => `${r.tab}:${r.label}`;
+
+const n = (s: string) => s.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Flipkart label (normalised, start of label) → client form key, per tab. Units are the client form's units. */
+const CLIENT: { tab?: FkTab; re: RegExp; key: string; unit?: string }[] = [
+  { tab: 'tab_selling_info', re: /^seller sku/, key: 'sellerSku' },
+  { tab: 'tab_selling_info', re: /^listing status/, key: 'listingStatus' },
+  { tab: 'tab_selling_info', re: /^mrp/, key: 'mrp' },
+  { tab: 'tab_selling_info', re: /selling price/, key: 'sellingPrice' },
+  { tab: 'tab_selling_info', re: /^minimum order quantity/, key: 'minOrderQty' },
+  { tab: 'tab_selling_info', re: /^ful+fil+ment by/, key: 'fulfilmentBy' },
+  { tab: 'tab_selling_info', re: /^procurement type/, key: 'procurementType' },
+  { tab: 'tab_selling_info', re: /^procurement sla/, key: 'procurementSlaDays' },
+  { tab: 'tab_selling_info', re: /^stock/, key: 'stock' },
+  { tab: 'tab_selling_info', re: /^shipping provider/, key: 'shippingProvider' },
+  { tab: 'tab_selling_info', re: /^local/, key: 'localHandlingFee' },
+  { tab: 'tab_selling_info', re: /^zonal/, key: 'zonalHandlingFee' },
+  { tab: 'tab_selling_info', re: /^national/, key: 'nationalHandlingFee' },
+  { tab: 'tab_selling_info', re: /^length/, key: 'lengthCm' },
+  { tab: 'tab_selling_info', re: /^breadth/, key: 'breadthCm' },
+  { tab: 'tab_selling_info', re: /^height/, key: 'heightCm' },
+  { tab: 'tab_selling_info', re: /^weight/, key: 'weightKg' },
+  { tab: 'tab_selling_info', re: /^hsn/, key: 'hsn' },
+  { tab: 'tab_selling_info', re: /^luxury cess/, key: 'luxuryCessPct' },
+  { tab: 'tab_selling_info', re: /^tax code/, key: 'taxCode' },
+  { tab: 'tab_selling_info', re: /^country of origin/, key: 'countryOfOrigin' },
+  { tab: 'tab_selling_info', re: /^manufacturer details/, key: 'manufacturerDetails' },
+  { tab: 'tab_selling_info', re: /^packer details/, key: 'packerDetails' },
+  { tab: 'tab_selling_info', re: /^importer details/, key: 'importerDetails' },
+  { tab: 'tab_selling_info', re: /^manufacturing date/, key: 'manufacturingDate' },
+  { tab: 'tab_selling_info', re: /^shelf life/, key: 'shelfLifeMonths' },
+  { re: /^ean ?upc|^ean\b/, key: 'eanUpc' },
+  { re: /^key features/, key: 'keyFeatures' },
+  { re: /^search keywords/, key: 'searchKeywords' },
+  { re: /^maximum shelf life/, key: 'maxShelfLifeMonths', unit: 'Months' },
+  { re: /^manufacturing process/, key: 'manufacturingProcess' },
+  { tab: 'tab_optional_product_info', re: /^height/, key: 'productHeightCm', unit: 'cm' },
+  { tab: 'tab_optional_product_info', re: /^width/, key: 'productWidthCm', unit: 'cm' },
+  { tab: 'tab_optional_product_info', re: /^depth/, key: 'productDepthCm', unit: 'cm' },
+  { re: /^other dimensions/, key: 'otherDimensions' },
+  { re: /^items included|^in the box/, key: 'itemsIncluded' },
+  { re: /^other features/, key: 'otherFeatures' },
+];
+const FIXED: Record<string, string> = { fulfilmentBy: 'Seller', shippingProvider: 'Flipkart' };
+
+/** Flipkart option that means the same as the client's value ("GST_18" → "GST_18", "18%" → "GST_18", "seller" → "Seller"). */
+export function matchOption(options: string[] | undefined, v: string): string | null {
+  if (!options?.length) return v;
+  const w = n(v);
+  return options.find((o) => n(o) === w) ?? options.find((o) => n(o).replace(/ /g, '') === w.replace(/ /g, ''))
+    ?? (w.length >= 3 ? options.find((o) => n(o).startsWith(w)) : undefined)
+    ?? (/^\d+$/.test(w) ? options.find((o) => n(o) === `gst ${w}` || n(o).endsWith(` ${w}`)) : undefined) ?? null;
+}
+
+/** Steps 1 + 2: values from the client's form and answers. Values Flipkart cannot take become questions. */
+export function fromClient(rows: FkRow[], data: Record<string, unknown>, answers: Record<string, { value: string; unit?: string }>) {
+  const plan = new Map<string, Planned>();
+  const problems: { row: FkRow; why: string }[] = [];
+  for (const r of rows) {
+    const k = rowKey(r);
+    const a = answers[k];
+    if (a?.value?.trim()) { plan.set(k, { value: a.value.trim(), unit: a.unit, source: 'answer' }); continue; }
+    const m = CLIENT.find((c) => (!c.tab || c.tab === r.tab) && c.re.test(n(r.label)));
+    if (!m) continue;
+    const raw = data[m.key] ?? FIXED[m.key];
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    let value = String(raw).trim();
+    if (r.kind === 'single' || r.kind === 'multi') {
+      const vals = r.kind === 'multi' ? value.split(/\s*,\s*/) : [value];
+      const got = vals.map((v) => matchOption(r.options, v));
+      if (got.some((g) => !g)) { problems.push({ row: r, why: `Flipkart does not offer “${value}” here` }); continue; }
+      value = got.join(', ');
+    }
+    let unit: string | undefined;
+    if (m.unit && r.unitOptions?.length) unit = matchOption(r.unitOptions, m.unit) ?? undefined;
+    plan.set(k, { value, unit, source: FIXED[m.key] && !data[m.key] ? 'fixed' : 'client' });
+  }
+  return { plan, problems };
+}
+
+/** Labels never guessed from the text (owner: colour, licence no. … are asked). */
+const NEVER_GUESS = /colou?r|shade|licen[cs]e|registration|certif|fssai|bis\b|isi\b|ean|upc|barcode|gtin|batch|expiry|manufactur(ing|ed) date|best before|model number|manufacturer|packer|importer|warranty|weight|net quantity|quantity|volume|capacity|dimension|length|width|height|depth|breadth|size/i;
+
+/** Step 3: Haiku fills from the product name + description; returns values + questions (+ token use for the cost log). */
+export async function fromDescription(rows: FkRow[], product: { vertical: string; brand: string; title: string; description: string; general: Record<string, unknown> }) {
+  if (!rows.length) return { fill: new Map<string, Planned>(), ask: [] as { key: string; why: string }[], usage: { input_tokens: 0, output_tokens: 0 } };
+  const list = rows.map((r, i) => {
+    const opts = r.options?.length ? ` options=[${r.options.slice(0, 80).join(' | ')}]` : '';
+    const units = r.unitOptions?.length ? ` units=[${r.unitOptions.join(' | ')}]` : r.unit ? ` unit=${r.unit}` : '';
+    return `${i + 1}. ${r.label}${r.required ? ' (MANDATORY)' : ' (optional)'} type=${r.kind}${opts}${units}${r.help ? ` help="${r.help.slice(0, 120)}"` : ''}`;
+  }).join('\n');
+  const system = [
+    'You fill a Flipkart product listing form for a seller, using ONLY the seller\'s product name, description and details below.',
+    'Rules:',
+    '- Fill a field only when the text states it, or when it is plainly true for every product of this kind (e.g. a floor cleaner is "Suitable For: Floor"). Never invent facts, numbers, codes or claims.',
+    '- For type single, the value must be exactly one of the options. For type multi, a comma-separated list of options. For tags, values separated by " ; ".',
+    '- Do NOT guess: colour/shade, licence, registration or certification numbers, barcodes (EAN/UPC), batch, dates, net quantity, volume, weight, sizes or dimensions, model numbers, manufacturer/packer/importer details, warranty — unless the text states them exactly.',
+    '- Model Name: the product name without the brand, short (e.g. "Cera Clean Floor Cleaner").',
+    '- Description fields: rewrite the seller\'s description in clean, factual English (no claims they did not make, no prices, no other brands).',
+    '- Key features / highlights: short points taken from the description.',
+    '- A MANDATORY field you cannot fill safely goes to "ask" with a short reason the seller will understand (e.g. "Colour is not mentioned in your description").',
+    '- An optional field you cannot fill safely: leave it out.',
+    'Reply with JSON only: {"fill":[{"n":<field number>,"value":"...","unit":"<one of units, if any>","why":"<short source, e.g. description says 1 L>"}],"ask":[{"n":<field number>,"why":"..."}]}',
+  ].join('\n');
+  const general = Object.entries(product.general).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '').map(([k, v]) => `${k}: ${String(v).slice(0, 300)}`).join('\n');
+  const user = `Category: ${product.vertical}\nBrand: ${product.brand}\nProduct name: ${product.title}\nDescription:\n${product.description.slice(0, 5000)}\n${general ? `\nOther details from the seller:\n${general}\n` : ''}\nForm fields:\n${list}`;
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 3000, system, messages: [{ role: 'user', content: user }] });
+  const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
+  const json = /\{[\s\S]*\}/.exec(text)?.[0] ?? '{}';
+  let parsed: { fill?: { n: number; value: string; unit?: string; why?: string }[]; ask?: { n: number; why: string }[] } = {};
+  try { parsed = JSON.parse(json); } catch { parsed = {}; }
+  const fill = new Map<string, Planned>();
+  const ask: { key: string; why: string }[] = [];
+  for (const f of parsed.fill ?? []) {
+    const r = rows[Number(f.n) - 1];
+    if (!r || f.value === undefined || f.value === null || String(f.value).trim() === '') continue;
+    let value = String(f.value).trim();
+    // Safety net: risky fields are never taken from a guess unless the description itself contains the value.
+    if (NEVER_GUESS.test(r.label) && !`${product.title} ${product.description}`.toLowerCase().includes(value.toLowerCase().split(/[ ,;]/)[0]) && !/^model name/i.test(r.label)) {
+      if (r.required) ask.push({ key: rowKey(r), why: `${r.label} is not stated in your description` });
+      continue;
+    }
+    if (r.kind === 'single' || r.kind === 'multi') {
+      const got = (r.kind === 'multi' ? value.split(/\s*,\s*/) : [value]).map((v) => matchOption(r.options, v)).filter((x): x is string => Boolean(x));
+      if (!got.length) { if (r.required) ask.push({ key: rowKey(r), why: `Please choose ${r.label}` }); continue; }
+      value = (r.kind === 'multi' ? [...new Set(got)] : got.slice(0, 1)).join(', ');
+    }
+    if (r.kind === 'number' && !Number.isFinite(Number(value))) { if (r.required) ask.push({ key: rowKey(r), why: `${r.label} must be a number` }); continue; }
+    const unit = f.unit && r.unitOptions?.length ? matchOption(r.unitOptions, f.unit) ?? undefined : undefined;
+    fill.set(rowKey(r), { value, unit, source: 'description', why: f.why?.slice(0, 160) });
+  }
+  for (const a of parsed.ask ?? []) { const r = rows[Number(a.n) - 1]; if (r && !fill.has(rowKey(r))) ask.push({ key: rowKey(r), why: String(a.why ?? '').slice(0, 200) || `${r.label} is needed` }); }
+  return { fill, ask, usage: res.usage };
+}
+
+export function question(r: FkRow, why: string): Question {
+  return { key: rowKey(r), tab: r.tab, label: r.label, kind: r.kind, options: r.options?.slice(0, 200), unitOptions: r.unitOptions, unit: r.unit, help: r.help || undefined, why, required: r.required };
+}

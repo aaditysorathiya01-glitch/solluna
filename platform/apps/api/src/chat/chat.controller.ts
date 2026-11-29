@@ -100,10 +100,11 @@ export class AdminClientsController {
   @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs() { return this.fkMap.list(); }
   @Get('portal-bot/runs/:id') @StaffOnly('SUPER_ADMIN') run(@Param('id') id: string) { return this.fkMap.get(id); }
   @Post('portal-bot/mapping/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') prepareMapping(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string, @Query('review') review?: string) { return this.fkMap.prepare(u, requestId, review === '1'); }
-  @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.approve(u, id); }
+  @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.approve(u, id) : this.fkMap.approve(u, id); }
   @Post('portal-bot/runs/:id/confirm') @HttpCode(200) @StaffOnly('SUPER_ADMIN') confirmRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.confirm(u, id); }
   @Post('portal-bot/runs/:id/check-live') @HttpCode(200) @StaffOnly('SUPER_ADMIN') checkLive(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.checkLive(u, [id]); }
-  @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { return this.fkMap.reject(u, id, typeof body?.note === 'string' ? body.note : undefined); }
+  @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { const note = typeof body?.note === 'string' ? body.note : undefined; return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.reject(u, id, note) : this.fkMap.reject(u, id, note); }
+  @Post('portal-bot/runs/:id/answers') @HttpCode(200) @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER') answerRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { answers?: unknown }) { return this.fkListing.staffAnswer(u, id, body?.answers); }
 
   /** Amazon SP-API connection check with the test seller (super admin). */
   @Post('amazon/test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') amazonTest() { return this.spapi.testConnection(); }

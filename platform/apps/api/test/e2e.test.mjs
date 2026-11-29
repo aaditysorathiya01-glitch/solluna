@@ -1350,6 +1350,25 @@ test('listing & mapping forms: validation, mapping + new-listing workflow record
   assert.equal(fkReq.details.fields.images, `${img1},${img2},${img3}`); assert.equal(fkReq.details.fields.keyFeatures, 'Kills 99.9% germs\nStreak-free', 'list values split and de-duplicated');
   assert.equal(fkReq.details.fields.fulfilmentBy, 'Seller');
 
+  // "Information needed" (owner, 29 Nov 2026): the listing bot's questions show on the request; answers are checked
+  // against Flipkart's options and stored on the run (the bot then continues on the same draft).
+  const orgId = fkReq.organizationId;
+  const qs = [
+    { key: 'tab_product_info:Container Type', tab: 'tab_product_info', label: 'Container Type', kind: 'single', options: ['Bottle', 'Can'], why: 'Not in your description', required: true },
+    { key: 'tab_product_info:Quantity', tab: 'tab_product_info', label: 'Quantity', kind: 'number', unitOptions: ['L', 'ml'], unit: 'L', why: 'Not in your description', required: true },
+    { key: 'tab_optional_product_info:Color', tab: 'tab_optional_product_info', label: 'Color', kind: 'text', why: 'Optional', required: false },
+  ];
+  const nrun = await db.portalRun.create({ data: { organizationId: orgId, requestId: fkr.request.id, kind: 'FLIPKART_NEW_LISTING', status: 'NEEDS_INFO', input: { mp: 'FLIPKART', sku: 'FC-500', title: 'Floor Cleaner Lavender', values: {}, questions: qs } } });
+  const sub = ok(await call('GET', '/catalog-forms', { token: c })).submissions.find((x) => x.requestId === fkr.request.id);
+  assert.equal(sub.infoNeeded.runId, nrun.id); assert.equal(sub.infoNeeded.questions.length, 3);
+  const badA = await call('POST', `/catalog-forms/${fkr.request.id}/info`, { token: c, body: { answers: { 'tab_product_info:Container Type': { value: 'Jar' }, 'tab_product_info:Quantity': { value: 'one', unit: 'L' } } } });
+  assert.equal(badA.status, 400); assert.ok(badA.body.fieldErrors['tab_product_info:Container Type'] && badA.body.fieldErrors['tab_product_info:Quantity'], JSON.stringify(badA.body));
+  ok(await call('POST', `/catalog-forms/${fkr.request.id}/info`, { token: c, body: { answers: { 'tab_product_info:Container Type': { value: 'Bottle' }, 'tab_product_info:Quantity': { value: '0.5', unit: 'L' } } } }));
+  const answered = await db.portalRun.findUnique({ where: { id: nrun.id } });
+  assert.equal(answered.status, 'RUNNING'); assert.deepEqual(answered.input.answers['tab_product_info:Quantity'], { value: '0.5', unit: 'L' });
+  assert.equal((await call('POST', `/catalog-forms/${fkr.request.id}/info`, { token: c, body: { answers: {} } })).status, 404, 'nothing waiting any more');
+  await db.portalRun.delete({ where: { id: nrun.id } });
+
   // Amazon mapping: owner's list only; condition always New, audience / pricing rule default, HSN 6–8 digits.
   const azBad = await call('POST', '/catalog-forms', { token: c, body: { marketplace: 'AMAZON', kind: 'MAPPING', data: { productLink: 'https://www.amazon.in/dp/B07ABC1234', hsn: '6105', sellingPrice: 315, mrp: 399 } } });
   assert.equal(azBad.status, 400); assert.ok(azBad.body.fieldErrors.hsn && azBad.body.fieldErrors.fulfilmentChannel && !azBad.body.fieldErrors.sellerSku, JSON.stringify(azBad.body.fieldErrors));

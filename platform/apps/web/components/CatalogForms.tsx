@@ -5,7 +5,8 @@ import { api, ApiError } from '@/lib/api';
 import { Status, SubTabs } from './ui';
 
 interface Template { id: string; marketplace: Marketplace; kind: FormKind; name: string; data: Record<string, string | number>; updatedAt: string }
-interface Submission { id: string; marketplace: Marketplace; kind: FormKind; title: string; createdAt: string; status: string | null; entitlement: string | null }
+interface InfoQuestion { key: string; label: string; kind: 'text' | 'number' | 'date' | 'textarea' | 'single' | 'multi' | 'tags'; options?: string[]; unitOptions?: string[]; unit?: string; help?: string; why: string; required: boolean }
+interface Submission { id: string; marketplace: Marketplace; kind: FormKind; title: string; createdAt: string; requestId: string | null; status: string | null; entitlement: string | null; infoNeeded?: { runId: string; questions: InfoQuestion[] } | null }
 type Values = Record<string, string>;
 interface Lookup { id: string; status: 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED'; fields: Record<string, string | number>; sources: string[]; notes: string | null; error: string | null; cached: boolean }
 
@@ -175,14 +176,77 @@ export function CatalogForms() {
         <h2 className="font-semibold">Your listing &amp; mapping requests</h2>
         <ul className="mt-3 divide-y divide-ink/5">
           {submissions.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
-              <span><span className="font-medium">{s.title}</span><span className="block text-xs text-ink-3">{new Date(s.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span></span>
-              {s.entitlement === 'LIMIT_REACHED' ? <span className="chip bg-amber-50 text-amber-800">Monthly limit reached</span> : s.status && <Status s={s.status} />}
+            <li key={s.id} className="py-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span><span className="font-medium">{s.title}</span><span className="block text-xs text-ink-3">{new Date(s.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span></span>
+                {s.infoNeeded?.questions.length ? <span className="chip bg-amber-50 text-amber-800">Information needed</span> : s.entitlement === 'LIMIT_REACHED' ? <span className="chip bg-amber-50 text-amber-800">Monthly limit reached</span> : s.status && <Status s={s.status} />}
+              </div>
+              {s.infoNeeded?.questions.length && s.requestId ? <InfoNeeded requestId={s.requestId} questions={s.infoNeeded.questions} onDone={() => load().catch(() => undefined)} /> : null}
             </li>
           ))}
           {!submissions.length && <li className="py-3 text-sm text-ink-3">Nothing sent yet.</li>}
         </ul>
       </section>
+    </div>
+  );
+}
+
+/** "Information needed": the details Flipkart asks for that were not in the form or the description (owner, 29 Nov 2026). */
+function InfoNeeded({ requestId, questions, onDone }: { requestId: string; questions: InfoQuestion[]; onDone: () => void }) {
+  const [vals, setVals] = useState<Record<string, { value: string; unit?: string }>>(() => Object.fromEntries(questions.map((q) => [q.key, { value: '', unit: q.unitOptions?.length ? q.unit : undefined }])));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState('');
+  const set = (k: string, v: Partial<{ value: string; unit?: string }>) => setVals((x) => ({ ...x, [k]: { ...x[k], ...v } }));
+  async function send() {
+    setBusy(true); setErrors({});
+    try {
+      await api(`/catalog-forms/${requestId}/info`, { method: 'POST', body: JSON.stringify({ answers: vals }) });
+      setDone('Thank you — we are adding these details to your listing now.');
+      setTimeout(onDone, 1500);
+    } catch (e) {
+      const fe = e instanceof ApiError ? (e.body as { fieldErrors?: Record<string, string> } | undefined)?.fieldErrors : undefined;
+      setErrors(fe ?? { _: e instanceof Error ? e.message : 'Could not send' });
+    } finally { setBusy(false); }
+  }
+  if (done) return <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-emerald-800">{done}</p>;
+  const cls = 'input mt-1 w-full';
+  return (
+    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/40 p-4" aria-label="Information needed">
+      <p className="font-medium">Information needed</p>
+      <p className="text-xs text-ink-3">Flipkart asks for these details for your product. Please fill them in and press Send — we do the rest.</p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {questions.map((q) => {
+          const id = `info-${q.key.replace(/[^a-z0-9]+/gi, '-')}`;
+          const v = vals[q.key] ?? { value: '' };
+          const multi = q.kind === 'multi' ? v.value.split(', ').filter(Boolean) : [];
+          return (
+            <div key={q.key} className={q.kind === 'textarea' || q.kind === 'multi' ? 'sm:col-span-2' : ''}>
+              <label htmlFor={id} className="text-sm font-medium">{q.label}{q.required && <span className="text-red-600"> *</span>}</label>
+              <span className="block text-xs text-ink-3">{q.why}{q.help ? ` · ${q.help}` : ''}</span>
+              <div className="flex gap-2">
+                {q.kind === 'single' && q.options?.length ? (
+                  <select id={id} className={cls} value={v.value} onChange={(e) => set(q.key, { value: e.target.value })}><option value="">Select</option>{q.options.map((o) => <option key={o}>{o}</option>)}</select>
+                ) : q.kind === 'multi' && q.options?.length ? (
+                  <div id={id} className="mt-1 flex flex-wrap gap-2">{q.options.map((o) => (
+                    <label key={o} className="chip cursor-pointer bg-white"><input type="checkbox" className="mr-1" checked={multi.includes(o)} onChange={(e) => set(q.key, { value: (e.target.checked ? [...multi, o] : multi.filter((x) => x !== o)).join(', ') })} />{o}</label>
+                  ))}</div>
+                ) : q.kind === 'textarea' ? (
+                  <textarea id={id} className={cls} rows={3} value={v.value} onChange={(e) => set(q.key, { value: e.target.value })} />
+                ) : (
+                  <input id={id} className={cls} type={q.kind === 'number' ? 'number' : q.kind === 'date' ? 'date' : 'text'} value={v.value} placeholder={q.kind === 'tags' ? 'Separate values with ;' : ''} onChange={(e) => set(q.key, { value: e.target.value })} />
+                )}
+                {q.unitOptions?.length ? (
+                  <select aria-label={`${q.label} unit`} className="input mt-1 w-28" value={v.unit ?? ''} onChange={(e) => set(q.key, { unit: e.target.value })}>{q.unitOptions.map((o) => <option key={o}>{o}</option>)}</select>
+                ) : q.unit ? <span className="mt-3 text-xs text-ink-3">{q.unit}</span> : null}
+              </div>
+              {errors[q.key] && <span className="text-xs text-red-600">{errors[q.key]}</span>}
+            </div>
+          );
+        })}
+      </div>
+      {errors._ && <p className="mt-2 text-sm text-red-600">{errors._}</p>}
+      <button className="btn-primary mt-3" disabled={busy} onClick={send}>{busy ? 'Sending…' : 'Send'}</button>
     </div>
   );
 }

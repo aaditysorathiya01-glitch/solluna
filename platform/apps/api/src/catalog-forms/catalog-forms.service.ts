@@ -29,7 +29,53 @@ const productName = (d: Record<string, string | number>) => {
 export class CatalogFormsService {
   /** Run after a form is submitted (wired by the manager agent). */
   readonly submittedListeners: ((e: { orgId: string; marketplace: 'FLIPKART' | 'AMAZON'; kind: 'MAPPING' | 'NEW_LISTING'; title: string; requestId: string }) => Promise<unknown>)[] = [];
+  /** Run after the client answers "Information needed" on a new listing (the listing bot continues). */
+  readonly infoListeners: ((runId: string) => Promise<unknown>)[] = [];
   constructor(private readonly db: PrismaService, private readonly catalog: CatalogService, private readonly audit: AuditService) {}
+
+  /** Open questions of the listing bot for these requests (latest run waiting for the client). */
+  private async infoNeeded(orgId: string, requestIds: string[]) {
+    if (!requestIds.length) return new Map<string, { runId: string; questions: unknown[] }>();
+    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, requestId: { in: requestIds }, kind: 'FLIPKART_NEW_LISTING', status: 'NEEDS_INFO' }, orderBy: { createdAt: 'desc' }, select: { id: true, requestId: true, input: true } });
+    const out = new Map<string, { runId: string; questions: unknown[] }>();
+    for (const r of runs) if (!out.has(r.requestId!)) out.set(r.requestId!, { runId: r.id, questions: ((r.input as { questions?: unknown[] }).questions ?? []) });
+    return out;
+  }
+
+  /** Client: answers to "Information needed" → the bot fills them in and continues. */
+  async answerInfo(user: AuthUser, requestId: string, input: unknown) {
+    const orgId = user.organizationId;
+    if (!orgId) throw new BadRequestException('Only a client account can answer this');
+    const run = await this.db.portalRun.findFirst({ where: { organizationId: orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'NEEDS_INFO' }, orderBy: { createdAt: 'desc' } });
+    if (!run) throw new NotFoundException('Nothing is waiting for your answers on this request');
+    await this.saveAnswers(run, (input as { answers?: unknown })?.answers, user);
+    for (const l of this.infoListeners) await l(run.id).catch(() => undefined);
+    return { ok: true, status: 'RUNNING' };
+  }
+
+  /** Checks answers against the open questions (Flipkart's options, numbers) and stores them on the run. */
+  async saveAnswers(run: { id: string; organizationId: string; status: string; input: Prisma.JsonValue }, raw: unknown, user: AuthUser) {
+    if (run.status !== 'NEEDS_INFO') throw new BadRequestException('This listing is not waiting for information');
+    const state = run.input as { questions?: { key: string; label: string; kind: string; options?: string[]; unitOptions?: string[]; required: boolean }[]; answers?: Record<string, { value: string; unit?: string }> };
+    const given = parse(z.record(z.string(), z.object({ value: z.string().trim().max(5000), unit: z.string().max(40).optional() })), raw ?? {});
+    const errors: Record<string, string> = {};
+    const answers = { ...(state.answers ?? {}) };
+    for (const q of state.questions ?? []) {
+      const a = given[q.key];
+      if (!a?.value) { if (q.required) errors[q.key] = `${q.label} is needed`; continue; }
+      if (q.kind === 'number' && !Number.isFinite(Number(a.value))) { errors[q.key] = `${q.label}: enter a number`; continue; }
+      if (q.kind === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(a.value)) { errors[q.key] = `${q.label}: choose a date`; continue; }
+      if ((q.kind === 'single' || q.kind === 'multi') && q.options?.length) {
+        const vals = q.kind === 'multi' ? a.value.split(/\s*,\s*/).filter(Boolean) : [a.value];
+        if (vals.some((v) => !q.options!.includes(v))) { errors[q.key] = `${q.label}: choose from the list`; continue; }
+      }
+      if (a.unit && q.unitOptions?.length && !q.unitOptions.includes(a.unit)) { errors[q.key] = `${q.label}: choose a unit from the list`; continue; }
+      answers[q.key] = { value: a.value, unit: a.unit };
+    }
+    if (Object.keys(errors).length) throw new FormInvalid(errors);
+    await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'RUNNING', error: 'Answers received; filling them in', input: { ...(run.input as object), answers } as Prisma.InputJsonValue } });
+    await this.audit.log({ actor: user, action: 'catalog.info_answered', entity: 'PortalRun', entityId: run.id, organizationId: run.organizationId, after: { fields: Object.keys(given).length } });
+  }
 
   async list(user: AuthUser) {
     const orgId = user.organizationId!;
@@ -39,8 +85,9 @@ export class CatalogFormsService {
     ]);
     const reqs = await this.db.serviceRequest.findMany({ where: { id: { in: forms.map((f) => f.requestId).filter((x): x is string => Boolean(x)) } }, select: { id: true, status: true, entitlement: true } });
     const byId = new Map(reqs.map((r) => [r.id, r]));
+    const info = await this.infoNeeded(orgId, reqs.map((r) => r.id));
     return {
-      submissions: forms.map((f) => ({ id: f.id, marketplace: f.marketplace, kind: f.kind, title: f.title, createdAt: f.createdAt, requestId: f.requestId, status: byId.get(f.requestId ?? '')?.status ?? null, entitlement: byId.get(f.requestId ?? '')?.entitlement ?? null })),
+      submissions: forms.map((f) => ({ id: f.id, marketplace: f.marketplace, kind: f.kind, title: f.title, createdAt: f.createdAt, requestId: f.requestId, infoNeeded: info.get(f.requestId ?? '') ?? null, status: byId.get(f.requestId ?? '')?.status ?? null, entitlement: byId.get(f.requestId ?? '')?.entitlement ?? null })),
       templates: templates.map((t) => ({ id: t.id, marketplace: t.marketplace, kind: t.kind, name: t.name, data: t.data, updatedAt: t.updatedAt })),
     };
   }

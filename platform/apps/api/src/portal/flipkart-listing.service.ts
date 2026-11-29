@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import Anthropic from '@anthropic-ai/sdk';
 import type { Page } from 'playwright-core';
@@ -7,6 +7,12 @@ import { AuditService } from '../common/audit.service';
 import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.service';
 import type { AuthUser } from '../auth/auth.types';
 import { PortalBotService } from './portal-bot.service';
+import { StorageService } from '../documents/storage.service';
+import { DispatcherService } from '../connectors/dispatcher.service';
+import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
+import { PipelineService } from '../chat/pipeline.service';
+import { FK_TABS, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
+import { fromClient, fromDescription, question, rowKey, type Planned, type Question } from './fk-listing-plan';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -28,12 +34,24 @@ const last = (path: string) => path.split('/').pop()!.trim();
 
 export type BrandStatus = 'OK' | 'GATED' | 'SIMILAR' | 'NOT_ACCEPTED' | 'UNKNOWN';
 export interface BrandCheck { status: BrandStatus; message: string; similarTo?: string }
+/** What a new listing run remembers between steps (PortalRun.input). */
+export interface RunState {
+  mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
+  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean;
+  plan?: Record<string, Planned>; described?: string[]; questions?: Question[];
+  answers?: Record<string, { value: string; unit?: string }>;
+}
+const SOURCE: Record<Planned['source'], string> = { client: 'client form', answer: 'client answer', description: 'from name + description', fixed: 'SOLLUNA default' };
+const dedupe = (xs: { field: string; value: string }[]) => [...new Map(xs.map((x) => [x.field, x])).values()];
 export interface VerticalChoice { path: string; source: 'exact' | 'nearest'; reason: string; candidates: string[] }
 
 @Injectable()
-export class FlipkartListingService {
+export class FlipkartListingService implements OnModuleInit {
   private readonly log = new Logger('FlipkartListingBot');
-  constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService) {}
+  constructor(
+    private readonly db: PrismaService, private readonly audit: AuditService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService,
+    private readonly storage: StorageService, private readonly dispatch: DispatcherService, private readonly forms: CatalogFormsService, private readonly pipelines: PipelineService,
+  ) {}
 
   private async form(requestId: string) {
     const f = await this.db.catalogForm.findFirst({ where: { requestId, marketplace: 'FLIPKART', kind: 'NEW_LISTING' }, orderBy: { createdAt: 'desc' } });
@@ -43,61 +61,299 @@ export class FlipkartListingService {
     return { requestId, orgId: f.organizationId, vertical: str('vertical'), brand: str('brand'), title: str('productTitle'), description: str('productDescription'), sku: str('sellerSku'), data: d };
   }
 
+  /** A submitted Flipkart new listing form starts the bot (owner, 29 Nov 2026); PORTAL_BOT_NEW_LISTING=off stops that. */
+  onModuleInit() {
+    this.forms.submittedListeners.push(async (e) => {
+      if (e.kind !== 'NEW_LISTING' || e.marketplace !== 'FLIPKART' || !this.bot.configured || process.env.PORTAL_BOT_NEW_LISTING === 'off') return;
+      await this.start(null, e.requestId).catch((err) => this.log.warn(`auto new listing ${e.requestId}: ${(err as Error).message}`));
+    });
+    // The client answered "Information needed": the bot continues on the same Flipkart draft.
+    this.forms.infoListeners.push(async (runId) => { if (!this.bot.configured) return; void this.execute(runId, 'resume').catch((e) => this.log.error(e)); });
+  }
+
   /**
-   * Super admin preview of what is built so far: the bot picks the vertical and stops (nothing is created on Flipkart
-   * beyond choosing a category on the page). Result and screenshot are kept as a PortalRun.
+   * Full run: vertical → brand → Create new listing → photos → the three detail tabs filled (client form, client answers,
+   * then the product name + description) → Save. Ends READY (admin approves before Send to QC) or NEEDS_INFO (the client
+   * is asked on the Listings page). Nothing reaches Flipkart QC without the admin's approval.
    */
-  async preview(user: AuthUser, requestId: string) {
+  async start(user: AuthUser | null, requestId: string) {
     const f = await this.form(requestId);
+    const busy = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING', 'READY', 'NEEDS_INFO'] } } });
+    if (busy) throw new BadRequestException(`This listing already has a bot run (${busy.status}); continue that one`);
     const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand } } as Prisma.InputJsonValue } });
-    await this.audit.log({ actor: user, action: 'portal_bot.new_listing_preview', entity: 'PortalRun', entityId: run.id, organizationId: f.orgId, after: { requestId } });
-    void this.runPreview(run.id, f).catch((e) => this.log.error(e));
+    await this.audit.log({ actor: user ?? undefined, action: 'portal_bot.new_listing_start', entity: 'PortalRun', entityId: run.id, organizationId: f.orgId, after: { requestId } });
+    void this.execute(run.id, 'new').catch((e) => this.log.error(e));
     return { id: run.id, status: run.status };
   }
 
-  /** Super admin: try the vertical choice with any values (no request needed), e.g. "bulb" + a product name. */
+  /** Kept for Admin → Portal bot ("Run new listing bot"): same as start. */
+  preview(user: AuthUser, requestId: string) { return this.start(user, requestId); }
+
+  /** Super admin: try the vertical choice with any values (no request needed), e.g. "bulb" + a product name. Stops after the brand. */
   async tryVertical(user: AuthUser, body: { organizationId?: string; vertical?: string; brand?: string; title?: string; description?: string }) {
     const orgId = String(body?.organizationId ?? '');
     if (!orgId || !body?.vertical) throw new BadRequestException('organizationId and vertical are required');
-    const f = { requestId: '', orgId, vertical: String(body.vertical).slice(0, 120), brand: String((body as { brand?: string }).brand ?? '').slice(0, 80), title: String(body.title ?? '').slice(0, 200), description: String(body.description ?? '').slice(0, 3000), sku: '', data: {} };
-    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `try: ${f.vertical} / ${f.title}`, values: { vertical: f.vertical } } as Prisma.InputJsonValue } });
+    const f = { requestId: '', orgId, vertical: String(body.vertical).slice(0, 120), brand: String(body.brand ?? '').slice(0, 80), title: String(body.title ?? '').slice(0, 200), description: String(body.description ?? '').slice(0, 3000), sku: '', data: {} };
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `try: ${f.vertical} / ${f.title}`, values: { vertical: f.vertical }, tryOnly: true } as Prisma.InputJsonValue } });
     await this.audit.log({ actor: user, action: 'portal_bot.new_listing_try', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { vertical: f.vertical, title: f.title } });
-    void this.runPreview(run.id, f).catch((e) => this.log.error(e));
+    void this.execute(run.id, 'new', f).catch((e) => this.log.error(e));
     return { id: run.id, status: run.status };
   }
 
-  private async runPreview(id: string, f: Awaited<ReturnType<FlipkartListingService['form']>>) {
-    const shots: { step: string; png: string }[] = [];
+  /** Staff fill in the client's questions themselves (Admin → Portal bot), same effect as the client answering. */
+  async staffAnswer(user: AuthUser, runId: string, answers: unknown) {
+    const run = await this.db.portalRun.findUnique({ where: { id: runId } });
+    if (!run || run.kind !== 'FLIPKART_NEW_LISTING') throw new NotFoundException('Run not found');
+    await this.forms.saveAnswers(run, answers, user);
+    void this.execute(runId, 'resume').catch((e) => this.log.error(e));
+    return { id: runId, status: 'RUNNING' };
+  }
+
+  /** Admin approved the filled draft → open it again, check nothing mandatory is blank, Send to QC. */
+  async approve(user: AuthUser, runId: string) {
+    const run = await this.db.portalRun.findUnique({ where: { id: runId } });
+    if (!run || run.kind !== 'FLIPKART_NEW_LISTING') throw new NotFoundException('Run not found');
+    if (run.status !== 'READY') throw new BadRequestException(`Only a READY listing can be approved (this one is ${run.status})`);
+    await this.db.portalRun.update({ where: { id: runId }, data: { status: 'SUBMITTING', approvedById: user.id, error: null } });
+    await this.audit.log({ actor: user, action: 'portal_bot.new_listing_approved', entity: 'PortalRun', entityId: runId, organizationId: run.organizationId, after: { requestId: run.requestId } });
+    void this.sendToQc(runId, user).catch((e) => this.log.error(e));
+    return { id: runId, status: 'SUBMITTING' };
+  }
+
+  async reject(user: AuthUser, runId: string, note?: string) {
+    const run = await this.db.portalRun.findUnique({ where: { id: runId } });
+    if (!run || !['READY', 'NEEDS_INFO'].includes(run.status)) throw new BadRequestException('Only a READY or NEEDS_INFO listing run can be rejected');
+    await this.db.portalRun.update({ where: { id: runId }, data: { status: 'REJECTED', error: note?.slice(0, 500) || 'Rejected by the admin' } });
+    await this.audit.log({ actor: user, action: 'portal_bot.new_listing_rejected', entity: 'PortalRun', entityId: runId, organizationId: run.organizationId, after: { note } });
+    return { id: runId, status: 'REJECTED' };
+  }
+
+  private async execute(id: string, mode: 'new' | 'resume', tryForm?: Awaited<ReturnType<FlipkartListingService['form']>>) {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
+    const input = run.input as unknown as RunState;
+    const f = tryForm ?? await this.form(run.requestId!);
+    const shots: { step: string; png: string }[] = mode === 'resume' ? ((run.shots as { step: string; png: string }[] | null) ?? []).slice(0, 4) : [];
     let close: (() => Promise<void>) | undefined;
     let current: Page | undefined;
+    await this.db.portalRun.update({ where: { id }, data: { status: 'RUNNING', error: null } });
     try {
       const opened = await this.bot.openPage('ops-flipkart');
       close = opened.close;
       const page = opened.holder.page;
       current = page;
-      await this.bot.flipkartLogin(page);
-      const v = await this.chooseVertical(page, f, id);
       const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-      await snap(`Vertical: ${v.path}`);
-      const filled = [{ field: 'Vertical', value: `${v.path} (${v.source === 'exact' ? 'client’s vertical, exact match' : `nearest to “${f.vertical}”: ${v.reason}`})` }];
-      const missing: { field: string; reason: string }[] = [];
-      if (f.brand) {
+      await this.bot.flipkartLogin(page);
+      const filled: { field: string; value: string }[] = mode === 'resume' ? ((run.filled as { field: string; value: string }[] | null) ?? []).filter((x) => ['Vertical', 'Brand', 'Photos'].includes(x.field)) : [];
+
+      if (mode === 'new' || !input.draftUrl) {
+        const v = await this.chooseVertical(page, f, id);
+        await snap(`Vertical: ${v.path}`);
+        filled.push({ field: 'Vertical', value: `${v.path} (${v.source === 'exact' ? 'client’s vertical, exact match' : `nearest to “${f.vertical}”: ${v.reason}`})` });
+        if (!f.brand) throw new Error('The form has no brand');
         const b = await this.checkBrand(page, f.brand);
         await snap(`Brand check: ${f.brand} → ${b.status}`);
-        if (b.status === 'OK') filled.push({ field: 'Brand', value: `${f.brand} (as the client wrote it; Flipkart accepted it)` });
-        else {
-          missing.push({ field: 'Brand', reason: `${BRAND_LABEL[b.status]}: ${b.message}` });
-          // A real client request (not an admin try): the manager tells the client in chat (owner, 28 Nov 2026).
+        if (b.status !== 'OK') {
           if (f.requestId && b.status !== 'UNKNOWN') await this.tellBrandIssue(f.orgId, f.brand, b);
+          await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', filled, missing: [{ field: 'Brand', reason: `${BRAND_LABEL[b.status]}: ${b.message}` }], shots: shots as unknown as Prisma.InputJsonValue, error: 'Stopped at the brand step' } });
+          return;
         }
+        filled.push({ field: 'Brand', value: `${f.brand} (as the client wrote it; Flipkart accepted it)` });
+        if (input.tryOnly) {
+          await this.db.portalRun.update({ where: { id }, data: { status: 'PREVIEW', filled, shots: shots as unknown as Prisma.InputJsonValue, error: `Try only: vertical + brand. Candidates seen: ${v.candidates.slice(0, 10).join(' | ')}`.slice(0, 1000) } });
+          return;
+        }
+        await page.getByRole('button', { name: /create new listing/i }).first().click({ timeout: 15_000 });
+        await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
+        await page.waitForTimeout(3000);
+        await this.bot.dismissPopups(page);
+        input.draftUrl = page.url();
+        input.fkRequestId = /requestId=([A-Z0-9]+)/.exec(input.draftUrl)?.[1];
+        await this.saveState(id, input);
+      } else {
+        await page.goto(input.draftUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
+        await page.waitForTimeout(4000);
+        await this.bot.dismissPopups(page);
       }
-      await this.db.portalRun.update({ where: { id }, data: { status: missing.length ? 'FAILED' : 'PREVIEW', filled, missing, shots: shots as unknown as Prisma.InputJsonValue, error: (missing.length ? `Stopped at the brand. ` : 'Built so far: vertical + brand. ') + `Vertical candidates seen: ${v.candidates.slice(0, 10).join(' | ')}`.slice(0, 1000) } });
+
+      // Photos (once per draft): the client's images in their order, WebP converted to JPG in the browser.
+      if (!input.imagesDone && !tryForm) {
+        const ids = String(f.data.images ?? '').split(',').filter(Boolean);
+        const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: f.orgId, deletedAt: null } }) : [];
+        const files: { name: string; mimeType: string; buffer: Buffer }[] = [];
+        for (const docId of ids) {
+          const d = docs.find((x) => x.id === docId); if (!d) continue;
+          let buffer = await this.storage.get(d.fileKey); let mimeType = d.mimeType; let name = d.fileName || `${d.id}.jpg`;
+          if (!/jpe?g|png/.test(mimeType)) { buffer = await this.toJpeg(page, buffer, mimeType); mimeType = 'image/jpeg'; name = name.replace(/\.\w+$/, '') + '.jpg'; }
+          files.push({ name, mimeType, buffer });
+        }
+        if (!files.length) throw new Error('The form has no photos');
+        await this.bot.dismissPopups(page);
+        const up = await uploadImages(page, files);
+        await snap('Photos uploaded');
+        filled.push({ field: 'Photos', value: `${up.length} uploaded (${up.join(', ')})` });
+        input.imagesDone = true;
+        await this.saveState(id, input);
+      }
+
+      // Read Flipkart's fields on the three tabs.
+      const rows: FkRow[] = [];
+      for (const tab of FK_TABS) { await this.bot.dismissPopups(page); await openTab(page, tab); rows.push(...await readRows(page, tab)); }
+      if (!rows.length) throw new Error('No fields found on the product details page');
+
+      // Plan: client form + answers, then the product name + description for what is left (once per field).
+      const { plan, problems } = fromClient(rows, f.data, input.answers ?? {});
+      const earlier = input.plan ?? {};
+      for (const [k, p] of Object.entries(earlier)) if (!plan.has(k) && p.source === 'description') plan.set(k, p);
+      const asked = new Set((input.questions ?? []).map((q) => q.key));
+      const open = rows.filter((r) => !plan.has(rowKey(r)) && !asked.has(rowKey(r)) && !r.value && !(input.described ?? []).includes(rowKey(r)));
+      const ask: { key: string; why: string }[] = [];
+      if (open.length) {
+        if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set; product details cannot be filled');
+        const general: Record<string, unknown> = {};
+        for (const k of ['keyFeatures', 'searchKeywords', 'manufacturingProcess', 'itemsIncluded', 'otherFeatures', 'otherDimensions']) general[k] = f.data[k];
+        const kw = await this.pipelineKeywords(f.orgId);
+        if (kw && !general.searchKeywords) general.searchKeywords = kw;
+        const res = await fromDescription(open, { vertical: f.vertical, brand: f.brand, title: f.title, description: f.description, general });
+        await this.logCost(f.orgId, id, res.usage, 'listing details');
+        for (const [k, p] of res.fill) plan.set(k, p);
+        ask.push(...res.ask);
+        input.described = [...new Set([...(input.described ?? []), ...open.map(rowKey)])];
+      }
+      input.plan = Object.fromEntries([...plan].filter(([, p]) => p.source === 'description'));
+
+      // Fill tab by tab (fresh row positions each time; a field already showing the value is left alone).
+      const failed: { row: FkRow; why: string }[] = [...problems];
+      for (const tab of FK_TABS) {
+        await this.bot.dismissPopups(page);
+        await openTab(page, tab);
+        for (const r of await readRows(page, tab)) {
+          const p = plan.get(rowKey(r)); if (!p) continue;
+          if (r.value && r.value.toLowerCase() === p.value.toLowerCase() && (!p.unit || p.unit === r.unit)) { filled.push({ field: r.label, value: `${p.value}${p.unit ? ` ${p.unit}` : ''} (${SOURCE[p.source]})` }); continue; }
+          try {
+            await fillRow(page, r, p.value, p.unit);
+            filled.push({ field: r.label, value: `${p.value}${p.unit ? ` ${p.unit}` : ''} (${SOURCE[p.source]}${p.why ? `: ${p.why}` : ''})` });
+          } catch (e) {
+            await this.bot.dismissPopups(page); await page.keyboard.press('Escape').catch(() => undefined);
+            failed.push({ row: r, why: `Flipkart did not take “${p.value}”: ${(e as Error).message.split('\n')[0].slice(0, 120)}` });
+          }
+        }
+        await snap(`Filled: ${TAB_NAME[tab]}`);
+      }
+
+      // What is still blank and mandatory, after filling (Flipkart can add fields when a choice is made).
+      const after: FkRow[] = [];
+      for (const tab of FK_TABS) { await openTab(page, tab); after.push(...await readRows(page, tab)); }
+      const qs = new Map<string, Question>();
+      for (const x of failed) qs.set(rowKey(x.row), question(x.row, x.why));
+      for (const a of ask) { const r = after.find((x) => rowKey(x) === a.key) ?? rows.find((x) => rowKey(x) === a.key); if (r && !r.value) qs.set(a.key, question(r, a.why)); }
+      for (const r of after) if (r.required && !r.value && !qs.has(rowKey(r))) qs.set(rowKey(r), question(r, plan.has(rowKey(r)) ? `${r.label}: Flipkart did not keep the value` : `${r.label} is needed by Flipkart and is not in your form or description`));
+      // An answer Flipkart then accepted is no longer a question.
+      for (const r of after) if (r.value && qs.has(rowKey(r)) && !failed.some((x) => rowKey(x.row) === rowKey(r))) qs.delete(rowKey(r));
+
+      // Keep the draft on Flipkart (Save & Go Back), then wait for the client (questions) or the admin (approval).
+      await page.getByRole('button', { name: /save & go back/i }).first().click({ timeout: 15_000 }).catch(() => undefined);
+      await page.waitForTimeout(5000);
+      await snap('Saved as draft');
+      const questions = [...qs.values()];
+      input.questions = questions;
+      const status = questions.length ? 'NEEDS_INFO' : 'READY';
+      await this.db.portalRun.update({ where: { id }, data: {
+        status, filled: dedupe(filled), missing: questions.map((q) => ({ field: q.label, reason: q.why })), shots: shots as unknown as Prisma.InputJsonValue,
+        input: input as unknown as Prisma.InputJsonValue, listingRef: input.fkRequestId ? `Flipkart draft ${input.fkRequestId}` : null,
+        error: questions.length ? `Waiting for the client: ${questions.length} detail${questions.length > 1 ? 's' : ''} needed` : 'Filled and saved as a draft. Approve to Send to QC.',
+      } });
+      if (questions.length) await this.askClient(f.orgId, f.title, questions);
+      else await this.dispatch.notifyStaff({ roles: ['SUPER_ADMIN', 'OPERATIONS_MANAGER'], organizationId: f.orgId, type: 'portal_bot.ready', title: 'New listing ready for approval', body: `${f.title}: every Flipkart field is filled and saved as a draft. Check it in Admin → Portal bot and approve to Send to QC.` });
     } catch (e) {
-      // Where it stopped: one screenshot of the page at the failure (and the step in the message).
+      const png = current ? await current.screenshot({ type: 'png' }).catch(() => null) : null;
+      if (png) shots.push({ step: 'Where it stopped', png: png.toString('base64') });
+      await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: (e as Error).message.split('\n')[0].slice(0, 500), shots: shots as unknown as Prisma.InputJsonValue, input: input as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      if (!input.tryOnly) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: 'New listing: the bot stopped', body: `${f.title}: ${(e as Error).message.split('\n')[0].slice(0, 200)}. Screenshots in Admin → Portal bot.` }).catch(() => undefined);
+    } finally { await close?.(); }
+  }
+
+  /** Approved: open the draft, make sure nothing mandatory is blank, Send to QC, read Flipkart's answer. */
+  private async sendToQc(id: string, approver: AuthUser) {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
+    const input = run.input as unknown as RunState;
+    const shots = ((run.shots as { step: string; png: string }[] | null) ?? []);
+    let close: (() => Promise<void>) | undefined;
+    let current: Page | undefined;
+    try {
+      if (!input.draftUrl) throw new Error('No Flipkart draft saved for this run');
+      const opened = await this.bot.openPage('ops-flipkart');
+      close = opened.close;
+      const page = opened.holder.page; current = page;
+      await this.bot.flipkartLogin(page);
+      await page.goto(input.draftUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
+      await page.waitForTimeout(4000);
+      await this.bot.dismissPopups(page);
+      const blank: string[] = [];
+      for (const tab of FK_TABS) { await openTab(page, tab); for (const r of await readRows(page, tab)) if (r.required && !r.value) blank.push(r.label); }
+      if (blank.length) throw new Error(`Mandatory fields are blank in the Flipkart draft: ${blank.join(', ')}`);
+      await page.getByRole('button', { name: /send to qc/i }).first().click({ timeout: 15_000 });
+      await page.waitForTimeout(6000);
+      // A confirmation dialog, if Flipkart shows one.
+      const confirm = page.getByRole('button', { name: /^(confirm|yes|submit|send)$/i }).first();
+      if (await confirm.isVisible().catch(() => false)) { await confirm.click().catch(() => undefined); await page.waitForTimeout(5000); }
+      const png = await page.screenshot({ type: 'png' }).catch(() => null);
+      if (png) shots.push({ step: 'After Send to QC', png: png.toString('base64') });
+      const text = (await page.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ');
+      const errors = await fieldErrors(page).catch(() => [] as string[]);
+      const ok = /sent (for|to) qc|submitted (for|to) qc|successfully|in progress|qc (in progress|pending)/i.test(text) || !/addListings\/single/.test(page.url());
+      if (!ok || errors.length) throw new Error(`Send to QC was not confirmed by Flipkart${errors.length ? `: ${errors.slice(0, 5).join('; ')}` : ''}; check the screenshot`);
+      const listingRef = `SKU ${(run.input as { sku?: string }).sku ?? ''} / Flipkart request ${input.fkRequestId ?? ''}`.trim();
+      await this.db.portalRun.update({ where: { id }, data: { status: 'SUBMITTED', listingRef, shots: shots as unknown as Prisma.InputJsonValue, error: null } });
+      await this.afterSubmit(run, listingRef, approver);
+    } catch (e) {
       const png = current ? await current.screenshot({ type: 'png' }).catch(() => null) : null;
       if (png) shots.push({ step: 'Where it stopped', png: png.toString('base64') });
       await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: (e as Error).message.split('\n')[0].slice(0, 500), shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
     } finally { await close?.(); }
+  }
+
+  private async afterSubmit(run: { id: string; organizationId: string; requestId: string | null }, listingRef: string, approver: AuthUser) {
+    const orgId = run.organizationId;
+    await this.db.task.updateMany({ where: { organizationId: orgId, requestId: run.requestId, status: { in: ['NEW', 'QUEUED', 'IN_PROGRESS', 'AWAITING_INFORMATION'] } }, data: { status: 'UNDER_MARKETPLACE_REVIEW', evidence: { summary: `New listing sent to Flipkart QC by the portal bot (run ${run.id})`, marketplaceRef: listingRef } } });
+    if (run.requestId) await this.db.serviceRequest.updateMany({ where: { id: run.requestId, organizationId: orgId }, data: { status: 'UNDER_MARKETPLACE_REVIEW' } });
+    await this.audit.log({ actor: approver, action: 'portal_bot.new_listing_sent_to_qc', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { listingRef } });
+    const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
+    if (pr && pr.stepIndex === 2) await this.pipelines.teamAdvance(approver, orgId, pr.id, { fields: { listing_ref: listingRef } }).catch((e) => this.log.warn(`pipeline advance: ${(e as Error).message}`));
+    for (const l of this.pipelines.clientTurnListeners) await l(orgId, `The Flipkart new listing (${listingRef}) has been created and sent to Flipkart for quality check (QC). Tell the client it is with Flipkart's QC now and you will confirm when Flipkart makes it live. Do not say it is live yet.`).catch(() => undefined);
+  }
+
+  /** The client is asked on the Listings page (their request → "Information needed"); the manager points them there. */
+  private async askClient(orgId: string, title: string, questions: Question[]) {
+    const list = questions.slice(0, 12).map((q) => `${q.label} (${q.why})`).join('; ');
+    await this.agent.enqueue(orgId, `The Flipkart new listing "${title}" needs a few details from the client before it can be sent to Flipkart: ${list}. Ask the client to open Listings & Mapping → "Your listing & mapping requests" → this request → "Information needed", fill these fields and press Send. Keep it short and friendly; do not list technical reasons.`);
+  }
+
+  /** Top keywords the team pasted in the pipeline's keywords step, if any (used for Flipkart's Search Keywords). */
+  private async pipelineKeywords(orgId: string) {
+    const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING' }, orderBy: { createdAt: 'desc' } });
+    const kw = (pr?.data as Record<string, string> | null)?.keywords;
+    return kw ? kw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30).join(', ') : '';
+  }
+
+  private async saveState(id: string, input: RunState) { await this.db.portalRun.update({ where: { id }, data: { input: input as unknown as Prisma.InputJsonValue } }); }
+
+  private async logCost(orgId: string, runId: string, usage: { input_tokens: number; output_tokens: number }, note: string) {
+    const cost = usage.input_tokens * PRICE.input + usage.output_tokens * PRICE.output;
+    await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'listing_details', runId } } }).catch(() => undefined);
+  }
+
+  /** WebP (or any image the browser can draw) → JPG, using the bot's own browser (no image library needed). */
+  private async toJpeg(page: Page, buf: Buffer, mime: string) {
+    const b64 = await page.evaluate(async ({ data, mime }) => {
+      const bin = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const bmp = await createImageBitmap(new Blob([bin], { type: mime }));
+      const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+      const ctx = c.getContext('2d')!; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(bmp, 0, 0);
+      return c.toDataURL('image/jpeg', 0.92).split(',')[1];
+    }, { data: buf.toString('base64'), mime });
+    return Buffer.from(b64, 'base64');
   }
 
   /** Flipkart's suggestions for a search term (full paths). */
