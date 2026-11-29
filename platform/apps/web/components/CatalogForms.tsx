@@ -201,7 +201,7 @@ function InfoNeeded({ requestId, questions, onDone }: { requestId: string; quest
   async function send() {
     setBusy(true); setErrors({});
     try {
-      await api(`/catalog-forms/${requestId}/info`, { method: 'POST', body: JSON.stringify({ answers: vals }) });
+      await api(`/catalog-forms/${requestId}/info`, { method: 'POST', body: { answers: vals } });
       setDone('Thank you — we are adding these details to your listing now.');
       setTimeout(onDone, 1500);
     } catch (e) {
