@@ -368,18 +368,28 @@ export class FlipkartListingService implements OnModuleInit {
     return Buffer.from(b64, 'base64');
   }
 
-  /** Flipkart's suggestions for a search term (full paths). */
+  /** Flipkart's suggestions for a search term (full paths). Short terms only; a slow or failed search gives none. */
   private async suggest(page: Page, term: string) {
     const box = page.locator('input[placeholder^="Enter Product Name"]').first();
     // Tutorial popups ("Learn To Do Single Listing") open a moment late on a fresh profile: close and retry once.
     await box.click({ timeout: 8_000 }).catch(async () => { await this.bot.dismissPopups(page); await page.waitForTimeout(1000); await box.click({ timeout: 15_000 }); });
-    await box.fill('');
-    await box.pressSequentially(term.slice(0, 60), { delay: 40 });
+    const t = term.slice(0, 40).trim();
+    try {
+      await box.fill(t.slice(0, -1), { timeout: 10_000 });
+      await box.pressSequentially(t.slice(-1), { delay: 30, timeout: 10_000 }); // the last key opens the suggestions
+    } catch { return []; }
     await page.waitForTimeout(2500);
     return (await page.locator('.typeAheadItemContainer li').allInnerTexts().catch(() => [])).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
   }
 
-  async chooseVertical(page: Page, f: { vertical: string; title: string; description: string; orgId: string }, runId?: string): Promise<VerticalChoice> {
+  /** Short search words from the product name: the part before the first comma, without the brand, at most 3 words. */
+  private titleTerms(title: string, brand: string) {
+    const skip = new Set([...norm(brand).split(' '), 'pack', 'of', 'and', 'with', 'for', 'the', 'new']);
+    const words = norm(title.split(',')[0]).split(' ').filter((w) => w.length > 2 && !skip.has(w) && !/^\d/.test(w));
+    return [...new Set([words.slice(-2).join(' '), words.slice(-3).join(' ')].filter(Boolean))];
+  }
+
+  async chooseVertical(page: Page, f: { vertical: string; title: string; description: string; orgId: string; brand?: string }, runId?: string): Promise<VerticalChoice> {
     await page.goto(SINGLE, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.locator('input[placeholder^="Enter Product Name"]').first().waitFor({ timeout: 30_000 });
     await page.waitForTimeout(1500);
@@ -393,7 +403,7 @@ export class FlipkartListingService implements OnModuleInit {
     if (!path) {
       // Not Flipkart's exact name: more candidates from the product name and the vertical's single words, then Haiku picks.
       const words = norm(f.vertical).split(' ').filter((w) => w.length > 2);
-      for (const term of [f.title, ...words].filter(Boolean).slice(0, 4)) add(term, await this.suggest(page, term));
+      for (const term of [...this.titleTerms(f.title, f.brand ?? ''), ...words].filter(Boolean).slice(0, 5)) add(term, await this.suggest(page, term));
       const candidates = [...found.keys()].slice(0, 60);
       if (!candidates.length) throw new Error(`Flipkart shows no vertical for “${f.vertical}” or the product name; the team must pick it`);
       const pick = await this.nearest(f, candidates, runId);
