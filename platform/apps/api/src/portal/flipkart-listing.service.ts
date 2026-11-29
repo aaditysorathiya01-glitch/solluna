@@ -98,7 +98,8 @@ export class FlipkartListingService {
   /** Flipkart's suggestions for a search term (full paths). */
   private async suggest(page: Page, term: string) {
     const box = page.locator('input[placeholder^="Enter Product Name"]').first();
-    await box.click({ timeout: 15_000 });
+    // Tutorial popups ("Learn To Do Single Listing") open a moment late on a fresh profile: close and retry once.
+    await box.click({ timeout: 8_000 }).catch(async () => { await this.bot.dismissPopups(page); await page.waitForTimeout(1000); await box.click({ timeout: 15_000 }); });
     await box.fill('');
     await box.pressSequentially(term.slice(0, 60), { delay: 40 });
     await page.waitForTimeout(2500);
@@ -135,6 +136,7 @@ export class FlipkartListingService {
 
   /** Select Brand → Enter Brand Name → Check Brand → read Flipkart's answer box. */
   async checkBrand(page: Page, brand: string): Promise<BrandCheck> {
+    await this.bot.dismissPopups(page);
     await page.getByRole('button', { name: /select brand/i }).first().click({ timeout: 15_000 });
     const box = page.locator('input[placeholder="Enter Brand Name"]').first();
     await box.waitFor({ timeout: 30_000 });
