@@ -78,14 +78,14 @@ export class PortalBotService {
   }
 
   /**
-   * One remote browser session. Steel: Singapore region, 15-minute cap (free plan), persistent profile per ops login (its
+   * One remote browser session. Steel: region from STEEL_REGION (free plan: us-east only), 15-minute cap (free plan), persistent profile per ops login (its
    * id kept in BotProfile, so the saved login survives restarts), no captcha solving, no recording. Always call release().
    */
   private async startSession(profile: string): Promise<{ connectUrl: string; release: () => Promise<void> }> {
     if (this.useSteel) {
       const key = `steel:${profile}`;
       const saved = await this.db.botProfile.findUnique({ where: { key } }).catch(() => null);
-      const body = { timeout: 900_000, region: 'ap-southeast', solveCaptcha: false, recording: false, blockAds: true, persistProfile: true, dimensions: { width: 1366, height: 860 }, ...(saved ? { profileId: saved.value } : {}) };
+      const body = { timeout: 900_000, ...(process.env.STEEL_REGION ? { region: process.env.STEEL_REGION } : {}), solveCaptcha: false, recording: false, blockAds: true, persistProfile: true, dimensions: { width: 1366, height: 860 }, ...(saved ? { profileId: saved.value } : {}) };
       let s: { id: string; profileId?: string };
       try { s = await this.steel('/v1/sessions', body); }
       catch (e) { if (!saved) throw e; s = await this.steel('/v1/sessions', { ...body, profileId: undefined }); } // stale profile: start a fresh one
