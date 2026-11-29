@@ -44,6 +44,7 @@ const Step = z.union([
   z.object({ hover: z.string().min(1).max(300) }),
   z.object({ fields: z.literal(true) }),
   z.object({ deepFields: z.literal(true) }),
+  z.object({ formRows: z.literal(true) }),
   z.object({ download: z.string().min(1).max(300) }),
   z.object({ scroll: z.number().int().min(-20000).max(20000) }),
   z.object({ type: z.string().min(1).max(300), value: z.string().max(300) }),
@@ -223,10 +224,32 @@ export class PortalBotService {
             walk(document);
             return rows.join('\n');
           });
+          else if ('formRows' in s) inspected = await page.evaluate(() => {
+            // Seller Hub "Add a Single Listing" tab: every control with the label of its row, the required star and,
+            // for the first rows, the row's HTML (to learn the markup).
+            const out: string[] = [];
+            const ctrls = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], [role="listbox"], [class*="elect"]')) as HTMLElement[];
+            const seen = new Set<Element>();
+            for (const el of ctrls) {
+              const r = el.getBoundingClientRect(); if (r.width < 20 || r.height < 10) continue;
+              if (el.closest('header, nav, [class*="setu"], [class*="Setu"]') || (el as HTMLInputElement).id === 'search-bar') continue;
+              let row: HTMLElement | null = el.parentElement; let label = '';
+              for (let i = 0; i < 7 && row; i++, row = row.parentElement) {
+                const t = (row.innerText || '').split('\n').map((x) => x.trim()).filter((x) => x && x !== '*' && !/^select$/i.test(x));
+                if (t.length) { label = t.slice(0, 3).join(' | '); break; }
+              }
+              if (!row || seen.has(row) && el.tagName !== 'INPUT') continue;
+              const first = !seen.has(row); seen.add(row);
+              const kind = el.tagName === 'INPUT' ? `input[${(el as HTMLInputElement).type}]` : el.tagName === 'TEXTAREA' ? 'textarea' : el.tagName === 'SELECT' ? 'select' : `custom(${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)})`;
+              out.push(`${label.slice(0, 90)} => ${kind} ph=${el.getAttribute('placeholder') ?? ''} val=${((el as HTMLInputElement).value ?? '').slice(0, 30)} y=${Math.round(r.top)}`);
+              if (first && out.length <= 3) out.push(`   ROW: ${row.outerHTML.replace(/\s+/g, ' ').slice(0, 1200)}`);
+            }
+            return out.join('\n');
+          });
           else if ('hover' in s) await this.target(page, s.hover).hover({ timeout: 15_000 });
           else if ('type' in s) { const t = this.target(page, s.type); await t.click(); await t.fill(''); await t.pressSequentially(s.value, { delay: 60 }); }
           else if ('inspect' in s) inspected = await page.evaluate((t) => {
-            const all = Array.from(document.querySelectorAll('body *')).filter((e) => (e as HTMLElement).innerText?.trim() === t);
+            const all = Array.from(document.querySelectorAll('body *')).filter((e) => { const x = (e as HTMLElement).innerText?.trim(); return x === t || (x?.startsWith(t) && x.length <= t.length + 3); });
             return all.slice(0, 3).map((e) => (e.parentElement?.parentElement ?? e).outerHTML.slice(0, 1500)).join('\n---\n');
           }, s.inspect);
           else if ('goto' in s) await page.goto(s.goto, { waitUntil: 'domcontentloaded', timeout: 45_000 });
@@ -348,6 +371,8 @@ export class PortalBotService {
     // "New Listings Page! What are its benefits?" ignores Escape; its only button closes the tour (no setting changes).
     if (await page.getByText('What are its benefits?').isVisible().catch(() => false)) await page.getByRole('button', { name: 'View the new page' }).click(quick).catch(() => undefined);
     if (await page.getByText('Learn To Do Single Listing').isVisible().catch(() => false)) await page.getByRole('button', { name: 'Close' }).last().click(quick).catch(() => undefined);
+    // "A new way to add your variants!" (product details page): an info card with one Continue button.
+    if (await page.getByText('A new way to add your variants').isVisible().catch(() => false)) await page.getByRole('button', { name: 'Continue' }).last().click(quick).catch(() => undefined);
   }
 
   /** "text=Login", "role=button[name=Next]" or any Playwright selector; plain words match visible text. */
