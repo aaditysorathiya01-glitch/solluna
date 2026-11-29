@@ -52,11 +52,16 @@ export async function readRows(page: Page, tab: FkTab): Promise<FkRow[]> {
       if (multi) {
         kind = 'multi';
         options = Array.from(multi.querySelectorAll('input[type="checkbox"]')).filter((c) => !/select_all/.test(c.id)).map((c) => txt(multi.querySelector(`label[for="${CSS.escape(c.id)}"]`))).filter(Boolean);
-        value = txt(multi.querySelector('[class*="ButtonText"]'));
+        // Ticked options (readonly checkboxes keep .checked); "2 Selected" on the button is only a count.
+        value = Array.from(multi.querySelectorAll('input[type="checkbox"]')).filter((c) => !/select_all/.test(c.id) && (c as HTMLInputElement).checked).map((c) => txt(multi.querySelector(`label[for="${CSS.escape(c.id)}"]`))).filter(Boolean).join(', ');
       } else if (single) {
         kind = 'single'; options = optLabels(single);
         attr = radios(single)[0]?.name?.replace(/_0_value$/, '');
         value = txt(single.querySelector('[class*="ButtonText"]'));
+      } else if (field.querySelector('.rti--container')) {
+        // Tag box ("Multiple values allowed"): each value is a pill [role=tab][value]; the typing box may be hidden.
+        kind = 'tags';
+        value = Array.from(field.querySelectorAll('.rti--container [role="tab"]')).map((x) => x.getAttribute('value') ?? txt(x)).filter(Boolean).join(' ; ');
       } else if (input) {
         kind = input.tagName === 'TEXTAREA' ? 'textarea' : /multiple values allowed/i.test(txt(field)) ? 'tags' : input.type === 'number' ? 'number' : input.type === 'date' ? 'date' : 'text';
         const nums = Array.from(field.querySelectorAll('input[type="number"]')).filter((i) => !qual?.contains(i)) as HTMLInputElement[];
@@ -88,7 +93,12 @@ async function choose(page: Page, scope: ReturnType<Page['locator']>, values: st
   for (const v of values) {
     const search = dialog.locator('input[type="text"]').first();
     if (await search.isVisible().catch(() => false)) { await search.fill(''); await search.pressSequentially(v.slice(0, 30), { delay: 25 }); await page.waitForTimeout(400); }
-    await dialog.locator('label').filter({ hasText: exact(v) }).first().click({ timeout: 8_000 });
+    const label = dialog.locator('label').filter({ hasText: exact(v) }).first();
+    // A multi select's option that is already ticked would be unticked by a click: leave it.
+    const forId = await label.getAttribute('for').catch(() => null);
+    const box = forId ? dialog.locator(`input[type="checkbox"][id="${forId.replace(/"/g, '\\"')}"]`).first() : null;
+    if (box && await box.count() && await box.evaluate((e) => (e as HTMLInputElement).checked).catch(() => false)) continue;
+    await label.click({ timeout: 8_000 });
     await page.waitForTimeout(300);
   }
   // Multi selects stay open; a single select closes itself.
@@ -118,7 +128,13 @@ export async function fillRow(page: Page, row: FkRow, value: string, unit?: stri
       if ((await boxes.count()) < parts.length) throw new Error(`expected ${parts.length} boxes in this row`);
       for (let i = 0; i < parts.length; i++) { const b = boxes.nth(i); await b.click({ timeout: 8_000 }); await b.fill(''); await b.fill(String(Number(parts[i]))); await page.keyboard.press('Tab').catch(() => undefined); }
     } else if (row.kind === 'tags') {
-      for (const v of value.split(/\s*[;\n]\s*|\s*,\s*/).filter(Boolean).slice(0, 30)) { await input.click(); await input.fill(v.slice(0, 300)); await page.keyboard.press('Enter'); await page.waitForTimeout(150); }
+      const have = new Set((row.value || '').split(' ; ').map((x) => x.trim().toLowerCase()).filter(Boolean));
+      const box = field.locator('.rti--container input, input[type="text"]:not([id*="search"])').first();
+      for (const v of value.split(/\s*[;\n]\s*/).map((x) => x.trim()).filter(Boolean).slice(0, 30)) {
+        if (have.has(v.toLowerCase())) continue;
+        if (!(await box.isVisible().catch(() => false))) await field.locator('.rti--container').first().click().catch(() => undefined);
+        await box.click({ timeout: 8_000 }); await box.fill(v.replace(/\s*,\s*/g, ' / ').slice(0, 300)); await page.keyboard.press('Enter'); await page.waitForTimeout(200);
+      }
     } else if (row.kind === 'date') {
       const iso = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
       if (!iso) throw new Error(`date "${value}" must be YYYY-MM-DD`);
