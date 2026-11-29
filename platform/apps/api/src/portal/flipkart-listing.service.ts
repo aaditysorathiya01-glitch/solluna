@@ -69,10 +69,12 @@ export class FlipkartListingService {
   private async runPreview(id: string, f: Awaited<ReturnType<FlipkartListingService['form']>>) {
     const shots: { step: string; png: string }[] = [];
     let close: (() => Promise<void>) | undefined;
+    let current: Page | undefined;
     try {
       const opened = await this.bot.openPage('ops-flipkart');
       close = opened.close;
       const page = opened.holder.page;
+      current = page;
       await this.bot.flipkartLogin(page);
       const v = await this.chooseVertical(page, f, id);
       const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
@@ -91,6 +93,9 @@ export class FlipkartListingService {
       }
       await this.db.portalRun.update({ where: { id }, data: { status: missing.length ? 'FAILED' : 'PREVIEW', filled, missing, shots: shots as unknown as Prisma.InputJsonValue, error: (missing.length ? `Stopped at the brand. ` : 'Built so far: vertical + brand. ') + `Vertical candidates seen: ${v.candidates.slice(0, 10).join(' | ')}`.slice(0, 1000) } });
     } catch (e) {
+      // Where it stopped: one screenshot of the page at the failure (and the step in the message).
+      const png = current ? await current.screenshot({ type: 'png' }).catch(() => null) : null;
+      if (png) shots.push({ step: 'Where it stopped', png: png.toString('base64') });
       await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: (e as Error).message.split('\n')[0].slice(0, 500), shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
     } finally { await close?.(); }
   }
