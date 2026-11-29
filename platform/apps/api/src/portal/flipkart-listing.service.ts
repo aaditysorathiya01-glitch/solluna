@@ -452,15 +452,16 @@ export class FlipkartListingService implements OnModuleInit {
     const list = candidates.map((c, i) => `${i + 1}. ${c}`).join('\n');
     const res = await new Anthropic().messages.create({
       model: AGENT_MODEL, max_tokens: 200,
-      system: 'You pick the Flipkart category (vertical) for a product. Choose ONLY from the numbered list. Reply exactly: <number> | <short reason>. Reply 0 | <reason> if none fits.',
+      system: 'You pick the Flipkart category (vertical) for a product. Choose ONLY from the numbered list. Pick the closest category even if it is broader or narrower than the seller words; reply 0 only if no category is about this kind of product at all. Reply exactly, plain text, no markdown: <number> | <short reason>.',
       messages: [{ role: 'user', content: `Seller's category: ${f.vertical}\nProduct name: ${f.title}\nDescription: ${f.description.slice(0, 1500)}\n\nFlipkart verticals:\n${list}` }],
     });
     const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join(' ').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: f.orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'listing vertical', finishedAt: new Date(), trace: { kind: 'listing_vertical', runId: runId ?? null, answer: text.slice(0, 300) } } });
-    const m = /^(\d+)\s*\|?\s*(.*)$/s.exec(text);
+    // The first number in the reply is the choice ("2 | reason", "**2** — reason", "Answer: 2 | …").
+    const m = /(\d+)\s*\**\s*[|:\-—]?\s*([\s\S]*)$/.exec(text.replace(/\*\*/g, ''));
     const n = m ? Number(m[1]) : 0;
-    if (!n || n > candidates.length) return null;
-    return { path: candidates[n - 1], reason: (m![2] || 'closest match').slice(0, 200) };
+    if (!n || n > candidates.length) { this.log.warn(`vertical: no pick in "${text.slice(0, 200)}"`); return null; }
+    return { path: candidates[n - 1], reason: (m![2] || 'closest match').trim().slice(0, 200) };
   }
 }
