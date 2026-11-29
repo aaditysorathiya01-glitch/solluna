@@ -81,6 +81,11 @@ export function fromClient(rows: FkRow[], data: Record<string, unknown>, answers
     const raw = data[m.key] ?? FIXED[m.key];
     if (raw === undefined || raw === null || String(raw).trim() === '') continue;
     let value = String(raw).trim();
+    // Seller Hub puts the package size in one row "Length" with four boxes: length, breadth, height (cm), weight (kg).
+    if (m.key === 'lengthCm') {
+      const parts = ['lengthCm', 'breadthCm', 'heightCm', 'weightKg'].map((k) => (data[k] === undefined || data[k] === null ? '' : String(data[k]).trim()));
+      if (parts.every(Boolean)) value = parts.join('|');
+    }
     if (r.kind === 'single' || r.kind === 'multi') {
       const vals = r.kind === 'multi' ? value.split(/\s*,\s*/) : [value];
       const got = vals.map((v) => matchOption(r.options, v));

@@ -56,7 +56,8 @@ export async function readRows(page: Page, tab: FkTab): Promise<FkRow[]> {
         value = txt(single.querySelector('[class*="ButtonText"]'));
       } else if (input) {
         kind = input.tagName === 'TEXTAREA' ? 'textarea' : /multiple values allowed/i.test(txt(field)) ? 'tags' : input.type === 'number' ? 'number' : input.type === 'date' ? 'date' : 'text';
-        value = kind === 'tags' ? Array.from(field.querySelectorAll('[class*="Chip"], [class*="Tag"]')).map(txt).filter(Boolean).join(', ') : input.value;
+        const nums = Array.from(field.querySelectorAll('input[type="number"]')).filter((i) => !qual?.contains(i)) as HTMLInputElement[];
+        value = kind === 'tags' ? Array.from(field.querySelectorAll('[class*="Chip"], [class*="Tag"]')).map(txt).filter(Boolean).join(', ') : nums.length > 1 ? (nums.every((x) => x.value) ? nums.map((x) => x.value).join('|') : '') : input.value;
       }
       if (/^select$/i.test(value)) value = '';
       let unit: string | undefined; let unitOptions: string[] | undefined;
@@ -107,7 +108,13 @@ export async function fillRow(page: Page, row: FkRow, value: string, unit?: stri
     await choose(page, field.locator(row.kind === 'multi' ? '[class*="MultiSelectFieldWrapper"]' : '[class*="SingleSelectContainer"]').first(), wanted as string[]);
   } else {
     const input = field.locator('input:not([type="radio"]):not([type="checkbox"]):not([id*="search"]), textarea').first();
-    if (row.kind === 'tags') {
+    if (value.includes('|')) {
+      // One row, several boxes (package Length · Breadth · Height · Weight), in the order shown.
+      const boxes = field.locator('input[type="number"], input[type="text"]:not([id*="search"])');
+      const parts = value.split('|');
+      if ((await boxes.count()) < parts.length) throw new Error(`expected ${parts.length} boxes in this row`);
+      for (let i = 0; i < parts.length; i++) { const b = boxes.nth(i); await b.click({ timeout: 8_000 }); await b.fill(''); await b.fill(String(Number(parts[i]))); await page.keyboard.press('Tab').catch(() => undefined); }
+    } else if (row.kind === 'tags') {
       for (const v of value.split(/\s*[;\n]\s*|\s*,\s*/).filter(Boolean).slice(0, 30)) { await input.click(); await input.fill(v.slice(0, 300)); await page.keyboard.press('Enter'); await page.waitForTimeout(150); }
     } else if (row.kind === 'date') {
       const iso = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;

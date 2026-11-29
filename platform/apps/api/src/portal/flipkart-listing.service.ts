@@ -237,7 +237,8 @@ export class FlipkartListingService implements OnModuleInit {
         await this.bot.dismissPopups(page);
         await openTab(page, tab);
         for (const r of await readRows(page, tab)) {
-          const p = plan.get(rowKey(r)); if (!p) continue;
+          const p = plan.get(rowKey(r));
+          if (!p) { if (r.value) filled.push({ field: r.label, value: `${r.value}${r.unit && r.kind === 'number' ? ` ${r.unit}` : ''} (already on the Flipkart draft)` }); continue; }
           // Flipkart keeps some optional fields locked (e.g. Shelf Life until a Manufacturing date is given): skip them.
           if (r.disabled && !r.required) { filled.push({ field: r.label, value: `${p.value} (not entered: Flipkart keeps this optional field locked)` }); continue; }
           if (r.value && r.value.toLowerCase() === p.value.toLowerCase() && (!p.unit || p.unit === r.unit)) { filled.push({ field: r.label, value: `${p.value}${p.unit ? ` ${p.unit}` : ''} (${SOURCE[p.source]})` }); continue; }
