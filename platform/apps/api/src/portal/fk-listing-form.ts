@@ -20,7 +20,9 @@ export interface FkRow {
 export type FkTab = 'tab_selling_info' | 'tab_product_info' | 'tab_optional_product_info';
 export const FK_TABS: FkTab[] = ['tab_selling_info', 'tab_product_info', 'tab_optional_product_info'];
 export const TAB_NAME: Record<FkTab, string> = { tab_selling_info: 'Price, Stock and Shipping', tab_product_info: 'Product Description', tab_optional_product_info: 'Additional Description' };
-const ROW = '[class*="EditAttributeItemWrapper"]';
+// A grouped attribute (package Length / Breadth / Height / Weight) nests one AttributeWrapper per box inside the item
+// wrapper: those inner rows count, the outer wrapper does not.
+const ROW = '[class*="EditAttributeItemWrapper"]:not(:has([class*="styles__AttributeWrapper"])), [class*="styles__AttributeWrapper"]';
 
 export async function openTab(page: Page, tab: FkTab | 'tab_product_images') {
   await page.locator(`button[id$="${tab}"]`).first().click({ timeout: 15_000 });
