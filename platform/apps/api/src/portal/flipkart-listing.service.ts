@@ -267,8 +267,8 @@ export class FlipkartListingService implements OnModuleInit {
       for (const r of after) {
         const k = rowKey(r);
         if (r.required || r.value || qs.has(k) || k in answers) continue;
-        if (r.disabled && !/shelf life/i.test(r.label)) continue;
-        qs.set(k, question(r, /shelf life/i.test(r.label) ? 'Optional: needs the Manufacturing date too' : 'Optional: fill it if you know it, or leave it blank'));
+        if (r.disabled && !/^shelf life/i.test(r.label)) continue;
+        qs.set(k, question(r, /^shelf life/i.test(r.label) && r.disabled ? 'Optional: needs the Manufacturing date too' : 'Optional: fill it if you know it, or leave it blank'));
       }
       // An answer Flipkart then accepted is no longer a question.
       for (const r of after) if (r.value && qs.has(rowKey(r)) && !failed.some((x) => rowKey(x.row) === rowKey(r))) qs.delete(rowKey(r));
