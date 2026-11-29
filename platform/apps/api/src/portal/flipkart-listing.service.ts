@@ -40,7 +40,7 @@ export class FlipkartListingService {
     if (!f) throw new NotFoundException('No Flipkart new listing form for this request');
     const d = f.data as Record<string, unknown>;
     const str = (k: string) => (d[k] === undefined || d[k] === null ? '' : String(d[k]).trim());
-    return { orgId: f.organizationId, vertical: str('vertical'), brand: str('brand'), title: str('productTitle'), description: str('productDescription'), sku: str('sellerSku'), data: d };
+    return { requestId, orgId: f.organizationId, vertical: str('vertical'), brand: str('brand'), title: str('productTitle'), description: str('productDescription'), sku: str('sellerSku'), data: d };
   }
 
   /**
@@ -59,7 +59,7 @@ export class FlipkartListingService {
   async tryVertical(user: AuthUser, body: { organizationId?: string; vertical?: string; brand?: string; title?: string; description?: string }) {
     const orgId = String(body?.organizationId ?? '');
     if (!orgId || !body?.vertical) throw new BadRequestException('organizationId and vertical are required');
-    const f = { orgId, vertical: String(body.vertical).slice(0, 120), brand: String((body as { brand?: string }).brand ?? '').slice(0, 80), title: String(body.title ?? '').slice(0, 200), description: String(body.description ?? '').slice(0, 3000), sku: '', data: {} };
+    const f = { requestId: '', orgId, vertical: String(body.vertical).slice(0, 120), brand: String((body as { brand?: string }).brand ?? '').slice(0, 80), title: String(body.title ?? '').slice(0, 200), description: String(body.description ?? '').slice(0, 3000), sku: '', data: {} };
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `try: ${f.vertical} / ${f.title}`, values: { vertical: f.vertical } } as Prisma.InputJsonValue } });
     await this.audit.log({ actor: user, action: 'portal_bot.new_listing_try', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { vertical: f.vertical, title: f.title } });
     void this.runPreview(run.id, f).catch((e) => this.log.error(e));
@@ -83,7 +83,11 @@ export class FlipkartListingService {
         const b = await this.checkBrand(page, f.brand);
         await snap(`Brand check: ${f.brand} → ${b.status}`);
         if (b.status === 'OK') filled.push({ field: 'Brand', value: `${f.brand} (as the client wrote it; Flipkart accepted it)` });
-        else missing.push({ field: 'Brand', reason: `${BRAND_LABEL[b.status]}: ${b.message}` });
+        else {
+          missing.push({ field: 'Brand', reason: `${BRAND_LABEL[b.status]}: ${b.message}` });
+          // A real client request (not an admin try): the manager tells the client in chat (owner, 28 Nov 2026).
+          if (f.requestId) await this.tellBrandIssue(f.orgId, f.brand, b);
+        }
       }
       await this.db.portalRun.update({ where: { id }, data: { status: missing.length ? 'FAILED' : 'PREVIEW', filled, missing, shots: shots as unknown as Prisma.InputJsonValue, error: (missing.length ? `Stopped at the brand. ` : 'Built so far: vertical + brand. ') + `Vertical candidates seen: ${v.candidates.slice(0, 10).join(' | ')}`.slice(0, 1000) } });
     } catch (e) {
