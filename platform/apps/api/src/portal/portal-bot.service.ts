@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from 'crypto';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { z } from 'zod';
 import { AuditService } from '../common/audit.service';
+import { PrismaService } from '../common/prisma.service';
 import { config } from '../common/config';
 import { parse } from '../common/zod';
 import { OpsMailService } from '../ops-mail/ops-mail.service';
@@ -63,9 +64,44 @@ interface Job { id: string; status: 'RUNNING' | 'DONE' | 'FAILED'; shots: Shot[]
 export class PortalBotService {
   private readonly log = new Logger('PortalBot');
   private readonly jobs = new Map<string, Job>();
-  constructor(private readonly audit: AuditService, private readonly mail: OpsMailService) {}
+  constructor(private readonly audit: AuditService, private readonly mail: OpsMailService, private readonly db: PrismaService) {}
 
-  get configured() { return Boolean(process.env.BROWSERBASE_API_KEY && process.env.BROWSERBASE_PROJECT_ID); }
+  /** Steel Cloud (owner, 29 Nov 2026; Browserbase free minutes ran out) first, Browserbase as the fallback. */
+  get configured() { return Boolean(process.env.STEEL_API_KEY || (process.env.BROWSERBASE_API_KEY && process.env.BROWSERBASE_PROJECT_ID)); }
+  private get useSteel() { return Boolean(process.env.STEEL_API_KEY); }
+
+  private async steel<T>(path: string, body?: unknown): Promise<T> {
+    const r = await fetch(`https://api.steel.dev${path}`, { method: 'POST', headers: { 'steel-api-key': process.env.STEEL_API_KEY!, 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(30_000) });
+    const text = await r.text();
+    if (!r.ok) throw new ServiceUnavailableException(`Steel ${r.status}: ${text.slice(0, 200)}`);
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  /**
+   * One remote browser session. Steel: Singapore region, 15-minute cap (free plan), persistent profile per ops login (its
+   * id kept in BotProfile, so the saved login survives restarts), no captcha solving, no recording. Always call release().
+   */
+  private async startSession(profile: string): Promise<{ connectUrl: string; release: () => Promise<void> }> {
+    if (this.useSteel) {
+      const key = `steel:${profile}`;
+      const saved = await this.db.botProfile.findUnique({ where: { key } }).catch(() => null);
+      const body = { timeout: 900_000, region: 'ap-southeast', solveCaptcha: false, recording: false, blockAds: true, persistProfile: true, dimensions: { width: 1366, height: 860 }, ...(saved ? { profileId: saved.value } : {}) };
+      let s: { id: string; profileId?: string };
+      try { s = await this.steel('/v1/sessions', body); }
+      catch (e) { if (!saved) throw e; s = await this.steel('/v1/sessions', { ...body, profileId: undefined }); } // stale profile: start a fresh one
+      if (s.profileId && s.profileId !== saved?.value) await this.db.botProfile.upsert({ where: { key }, create: { key, value: s.profileId }, update: { value: s.profileId } }).catch(() => undefined);
+      return {
+        connectUrl: `wss://connect.steel.dev?apiKey=${encodeURIComponent(process.env.STEEL_API_KEY!)}&sessionId=${encodeURIComponent(s.id)}`,
+        release: async () => { await this.steel(`/v1/sessions/${encodeURIComponent(s.id)}/release`).catch(() => undefined); },
+      };
+    }
+    const contextId = await this.contextFor(profile);
+    const session = await this.bb<{ id: string; connectUrl: string }>('/sessions', {
+      projectId: process.env.BROWSERBASE_PROJECT_ID, region: 'ap-southeast-1',
+      browserSettings: { context: { id: contextId, persist: true }, solveCaptchas: false, recordSession: false, viewport: { width: 1366, height: 860 } },
+    });
+    return { connectUrl: session.connectUrl, release: async () => { await this.bb(`/sessions/${session.id}`, { projectId: process.env.BROWSERBASE_PROJECT_ID, status: 'REQUEST_RELEASE' }).catch(() => undefined); } };
+  }
 
   private async bb<T>(path: string, body?: unknown): Promise<T> {
     const r = await fetch(`${BB}${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY!, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30_000) });
@@ -85,13 +121,9 @@ export class PortalBotService {
 
   /** A remote browser page on the ops profile (persistent cookies), with blocked pages closed at once. Always call close(). */
   async openPage(profile: 'ops-flipkart' | 'ops-amazon') {
-    if (!this.configured) throw new BadRequestException('Add BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID in the server environment.');
-    const contextId = await this.contextFor(profile);
-    const session = await this.bb<{ id: string; connectUrl: string }>('/sessions', {
-      projectId: process.env.BROWSERBASE_PROJECT_ID, region: 'ap-southeast-1',
-      browserSettings: { context: { id: contextId, persist: true }, solveCaptchas: false, recordSession: false, viewport: { width: 1366, height: 860 } },
-    });
-    const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 });
+    if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
+    const session = await this.startSession(profile);
+    const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 }).catch(async (e) => { await session.release(); throw e; });
     const ctx = browser.contexts()[0];
     const holder = { page: ctx.pages()[0] ?? await ctx.newPage() };
     const guard = (p: Page) => p.on('framenavigated', (f) => { if (f === p.mainFrame() && isBlocked(f.url())) void p.close().catch(() => undefined); });
@@ -99,13 +131,13 @@ export class PortalBotService {
     ctx.on('page', (p) => { guard(p); holder.page = p; });
     const close = async () => {
       await browser.close().catch(() => undefined);
-      await this.bb(`/sessions/${session.id}`, { projectId: process.env.BROWSERBASE_PROJECT_ID, status: 'REQUEST_RELEASE' }).catch(() => undefined);
+      await session.release();
     };
     return { holder, close };
   }
 
   async startProbe(user: AuthUser, input: unknown) {
-    if (!this.configured) throw new BadRequestException('Add BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID in the server environment.');
+    if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
     const d = parse(ProbeSchema, input);
     for (const s of d.steps) if ('goto' in s && isBlocked(s.goto)) throw new BadRequestException('That page is blocked for the bot (bank / payment / user settings).');
     const job: Job = { id: randomUUID(), status: 'RUNNING', shots: [], startedAt: new Date() };
@@ -122,11 +154,7 @@ export class PortalBotService {
   }
 
   private async runProbe(job: Job, d: z.infer<typeof ProbeSchema>) {
-    const contextId = await this.contextFor(d.profile);
-    const session = await this.bb<{ id: string; connectUrl: string }>('/sessions', {
-      projectId: process.env.BROWSERBASE_PROJECT_ID, region: 'ap-southeast-1',
-      browserSettings: { context: { id: contextId, persist: true }, solveCaptchas: false, recordSession: false, viewport: { width: 1366, height: 860 } },
-    });
+    const session = await this.startSession(d.profile);
     let browser: Browser | undefined;
     try {
       browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 });
@@ -233,7 +261,7 @@ export class PortalBotService {
       job.status = 'DONE';
     } finally {
       await browser?.close().catch(() => undefined);
-      await this.bb(`/sessions/${session.id}`, { projectId: process.env.BROWSERBASE_PROJECT_ID, status: 'REQUEST_RELEASE' }).catch(() => undefined);
+      await session.release();
     }
   }
 

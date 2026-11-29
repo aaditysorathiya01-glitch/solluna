@@ -1359,3 +1359,10 @@ model ReportFetch {
   @@unique([organizationId, marketplace, purpose, period])
   @@index([status, nextAt])
 }
+
+/// Portal bot browser profiles (Steel persistent profile id per ops login), so a restart keeps the saved Seller Hub login.
+model BotProfile {
+  key       String   @id // e.g. steel:ops-flipkart
+  value     String
+  updatedAt DateTime @updatedAt
+}
