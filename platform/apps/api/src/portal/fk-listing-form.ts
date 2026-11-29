@@ -15,7 +15,7 @@ import type { Page } from 'playwright-core';
 export type FkKind = 'text' | 'number' | 'date' | 'textarea' | 'single' | 'multi' | 'tags';
 export interface FkRow {
   tab: FkTab; index: number; label: string; required: boolean; help: string; kind: FkKind;
-  attr?: string; options?: string[]; unit?: string; unitOptions?: string[]; value: string;
+  attr?: string; options?: string[]; unit?: string; unitOptions?: string[]; value: string; disabled?: boolean;
 }
 export type FkTab = 'tab_selling_info' | 'tab_product_info' | 'tab_optional_product_info';
 export const FK_TABS: FkTab[] = ['tab_selling_info', 'tab_product_info', 'tab_optional_product_info'];
@@ -66,7 +66,8 @@ export async function readRows(page: Page, tab: FkTab): Promise<FkRow[]> {
         const rest = txt(field.querySelector('[class*="AttributeItemFormElementWrapper"]')?.parentElement).replace(/Multiple values allowed.*$/i, '').replace(/0\/\d+$/, '').trim();
         if (/^[A-Za-z%]{1,12}$/.test(rest)) unit = rest;
       }
-      return { index, label, required, help: help.slice(0, 200), kind, attr, options, unit, unitOptions, value };
+      const disabled = Boolean((input as HTMLInputElement | undefined)?.disabled || single?.querySelector('button[role="combobox"][disabled], button[role="combobox"][aria-disabled="true"]'));
+      return { index, label, required, help: help.slice(0, 200), kind, attr, options, unit, unitOptions, value, disabled };
     }).filter(Boolean);
   }, ROW);
   return (rows as Omit<FkRow, 'tab'>[]).filter((r) => r.label).map((r) => ({ ...r, tab, kind: r.kind as FkKind }));

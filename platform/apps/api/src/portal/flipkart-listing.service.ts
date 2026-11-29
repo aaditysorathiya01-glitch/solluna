@@ -38,7 +38,7 @@ export interface BrandCheck { status: BrandStatus; message: string; similarTo?: 
 export interface RunState {
   mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
   draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
-  plan?: Record<string, Planned>; described?: string[]; questions?: Question[];
+  plan?: Record<string, Planned>; described?: string[]; seen?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
 const SOURCE: Record<Planned['source'], string> = { client: 'client form', answer: 'client answer', description: 'from name + description', fixed: 'SOLLUNA default' };
@@ -208,6 +208,7 @@ export class FlipkartListingService implements OnModuleInit {
       const rows: FkRow[] = [];
       for (const tab of FK_TABS) { await this.bot.dismissPopups(page); await openTab(page, tab); rows.push(...await readRows(page, tab)); }
       if (!rows.length) throw new Error('No fields found on the product details page');
+      input.seen = rows.map((r) => `${TAB_NAME[r.tab]} · ${r.label}${r.required ? '*' : ''} [${r.kind}${r.unit ? ` ${r.unit}` : ''}${r.disabled ? ' locked' : ''}]`);
 
       // Plan: client form + answers, then the product name + description for what is left (once per field).
       const { plan, problems } = fromClient(rows, f.data, input.answers ?? {});
@@ -237,6 +238,8 @@ export class FlipkartListingService implements OnModuleInit {
         await openTab(page, tab);
         for (const r of await readRows(page, tab)) {
           const p = plan.get(rowKey(r)); if (!p) continue;
+          // Flipkart keeps some optional fields locked (e.g. Shelf Life until a Manufacturing date is given): skip them.
+          if (r.disabled && !r.required) { filled.push({ field: r.label, value: `${p.value} (not entered: Flipkart keeps this optional field locked)` }); continue; }
           if (r.value && r.value.toLowerCase() === p.value.toLowerCase() && (!p.unit || p.unit === r.unit)) { filled.push({ field: r.label, value: `${p.value}${p.unit ? ` ${p.unit}` : ''} (${SOURCE[p.source]})` }); continue; }
           try {
             await fillRow(page, r, p.value, p.unit);
@@ -253,7 +256,7 @@ export class FlipkartListingService implements OnModuleInit {
       const after: FkRow[] = [];
       for (const tab of FK_TABS) { await openTab(page, tab); after.push(...await readRows(page, tab)); }
       const qs = new Map<string, Question>();
-      for (const x of failed) qs.set(rowKey(x.row), question(x.row, x.why));
+      for (const x of failed) if (x.row.required) qs.set(rowKey(x.row), question(x.row, x.why));
       for (const a of ask) { const r = after.find((x) => rowKey(x) === a.key) ?? rows.find((x) => rowKey(x) === a.key); if (r && !r.value) qs.set(a.key, question(r, a.why)); }
       for (const r of after) if (r.required && !r.value && !qs.has(rowKey(r))) qs.set(rowKey(r), question(r, plan.has(rowKey(r)) ? `${r.label}: Flipkart did not keep the value` : `${r.label} is needed by Flipkart and is not in your form or description`));
       // An answer Flipkart then accepted is no longer a question.
