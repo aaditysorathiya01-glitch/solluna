@@ -45,6 +45,7 @@ const Step = z.union([
   z.object({ fields: z.literal(true) }),
   z.object({ deepFields: z.literal(true) }),
   z.object({ formRows: z.literal(true) }),
+  z.object({ rowOf: z.string().min(1).max(100) }),
   z.object({ download: z.string().min(1).max(300) }),
   z.object({ scroll: z.number().int().min(-20000).max(20000) }),
   z.object({ type: z.string().min(1).max(300), value: z.string().max(300) }),
@@ -246,6 +247,15 @@ export class PortalBotService {
             }
             return out.join('\n');
           });
+          else if ('rowOf' in s) inspected = await page.evaluate((t) => {
+            // The smallest block around a label that also holds a form control (svg stripped), to learn the row markup.
+            const hits = Array.from(document.querySelectorAll('body *')).filter((e) => e.children.length <= 2 && ((e as HTMLElement).innerText ?? '').trim().replace(/\s*\*$/, '') === t);
+            return hits.slice(0, 2).map((e) => {
+              let r: Element | null = e;
+              for (let i = 0; i < 8 && r && !r.querySelector('input, textarea, [role="combobox"]'); i++) r = r.parentElement;
+              return (r ?? e).outerHTML.replace(/<svg[\s\S]*?<\/svg>/g, '<svg/>').replace(/\s+/g, ' ').slice(0, 3000);
+            }).join('\n---\n') || 'label not found';
+          }, s.rowOf);
           else if ('hover' in s) await this.target(page, s.hover).hover({ timeout: 15_000 });
           else if ('type' in s) { const t = this.target(page, s.type); await t.click(); await t.fill(''); await t.pressSequentially(s.value, { delay: 60 }); }
           else if ('inspect' in s) inspected = await page.evaluate((t) => {
