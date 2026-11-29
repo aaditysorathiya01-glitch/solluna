@@ -89,3 +89,5 @@ Owner: "client se saari permission nahi le sakte, zarurat wali hi lenge, tier wi
 Must be done before solluna.co.in switches to the platform / public launch:
 1. Least-privilege permissions per plan (§8).
 2. FBF onboarding A/B decision.
+3. **Bot speed (owner, 29 Nov 2026 — do last, before launch):** measure every bot task (Admin view of minutes per task and per client per month) and cut the time, new listings first (≈50–60% of Growth/Premium time): several listings of one client in one login/session, remember each Flipkart vertical's form so Haiku does not re-read it, fewer waits, batch live checks and daily jobs. Estimates today (29 Nov): Reseller ≈ 2 h, Growth ≈ 10.5 h, Premium ≈ 17 h of browser time per client per month.
+4. Bot server: Oracle Cloud Always Free (Mumbai) + Steel browser, Pay-As-You-Go upgrade + ₹100 budget alert (Browserbase free minutes ran out on 28 Nov 2026).
