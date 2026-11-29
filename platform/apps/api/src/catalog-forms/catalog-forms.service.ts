@@ -54,7 +54,7 @@ export class CatalogFormsService {
   }
 
   /** Checks answers against the open questions (Flipkart's options, numbers) and stores them on the run. */
-  async saveAnswers(run: { id: string; organizationId: string; status: string; input: Prisma.JsonValue }, raw: unknown, user: AuthUser) {
+  async saveAnswers(run: { id: string; organizationId: string; status: string; input: Prisma.JsonValue }, raw: unknown, user: AuthUser, partial = false) {
     if (run.status !== 'NEEDS_INFO') throw new BadRequestException('This listing is not waiting for information');
     const state = run.input as { questions?: { key: string; label: string; kind: string; options?: string[]; unitOptions?: string[]; required: boolean }[]; answers?: Record<string, { value: string; unit?: string }> };
     const given = parse(z.record(z.string(), z.object({ value: z.string().trim().max(5000), unit: z.string().max(40).optional() })), raw ?? {});
@@ -62,7 +62,8 @@ export class CatalogFormsService {
     const answers = { ...(state.answers ?? {}) };
     for (const q of state.questions ?? []) {
       const a = given[q.key];
-      if (!a?.value) { if (q.required) errors[q.key] = `${q.label} is needed`; continue; }
+      // An optional field left blank is remembered as blank, so it is not asked again.
+      if (!a?.value) { if (q.required && !partial) errors[q.key] = `${q.label} is needed`; else if (!q.required && !partial) answers[q.key] = { value: '' }; continue; }
       if (q.kind === 'number' && !Number.isFinite(Number(a.value))) { errors[q.key] = `${q.label}: enter a number`; continue; }
       if (q.kind === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(a.value)) { errors[q.key] = `${q.label}: choose a date`; continue; }
       if ((q.kind === 'single' || q.kind === 'multi') && q.options?.length) {

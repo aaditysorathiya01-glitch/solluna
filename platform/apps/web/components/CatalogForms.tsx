@@ -214,7 +214,7 @@ function InfoNeeded({ requestId, questions, onDone }: { requestId: string; quest
   return (
     <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/40 p-4" aria-label="Information needed">
       <p className="font-medium">Information needed</p>
-      <p className="text-xs text-ink-3">Flipkart asks for these details for your product. Please fill them in and press Send — we do the rest.</p>
+      <p className="text-xs text-ink-3">Flipkart asks for these details for your product. Fields marked * are needed; the others are optional — fill them if you know them (they improve your listing), or leave them blank. Then press Send — we do the rest.</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         {questions.map((q) => {
           const id = `info-${q.key.replace(/[^a-z0-9]+/gi, '-')}`;

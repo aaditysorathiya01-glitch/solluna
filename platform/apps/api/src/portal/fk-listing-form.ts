@@ -23,6 +23,7 @@ export const TAB_NAME: Record<FkTab, string> = { tab_selling_info: 'Price, Stock
 // A grouped attribute (package Length / Breadth / Height / Weight) nests one AttributeWrapper per box inside the item
 // wrapper: those inner rows count, the outer wrapper does not.
 const ROW = '[class*="EditAttributeItemWrapper"]:not(:has([class*="styles__AttributeWrapper"])), [class*="styles__AttributeWrapper"]';
+export const ROW_SEL = ROW;
 
 export async function openTab(page: Page, tab: FkTab | 'tab_product_images') {
   await page.locator(`button[id$="${tab}"]`).first().click({ timeout: 15_000 });

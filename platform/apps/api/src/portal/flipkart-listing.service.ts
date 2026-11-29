@@ -11,7 +11,7 @@ import { StorageService } from '../documents/storage.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
-import { FK_TABS, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
+import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
 import { fromClient, fromDescription, question, rowKey, type Planned, type Question } from './fk-listing-plan';
 
 /**
@@ -110,7 +110,7 @@ export class FlipkartListingService implements OnModuleInit {
   async staffAnswer(user: AuthUser, runId: string, answers: unknown) {
     const run = await this.db.portalRun.findUnique({ where: { id: runId } });
     if (!run || run.kind !== 'FLIPKART_NEW_LISTING') throw new NotFoundException('Run not found');
-    await this.forms.saveAnswers(run, answers, user);
+    await this.forms.saveAnswers(run, answers, user, true); // staff may answer some and let the bot re-check
     void this.execute(runId, 'resume').catch((e) => this.log.error(e));
     return { id: runId, status: 'RUNNING' };
   }
@@ -240,7 +240,8 @@ export class FlipkartListingService implements OnModuleInit {
           const p = plan.get(rowKey(r));
           if (!p) { if (r.value) filled.push({ field: r.label, value: `${r.value}${r.unit && r.kind === 'number' ? ` ${r.unit}` : ''} (already on the Flipkart draft)` }); continue; }
           // Flipkart keeps some optional fields locked (e.g. Shelf Life until a Manufacturing date is given): skip them.
-          if (r.disabled && !r.required) { filled.push({ field: r.label, value: `${p.value} (not entered: Flipkart keeps this optional field locked)` }); continue; }
+          const stillLocked = r.disabled && await page.locator(ROW_SEL).nth(r.index).locator('input:disabled, button[role="combobox"][disabled]').count().then((c) => c > 0).catch(() => true);
+          if (stillLocked && !r.required) { filled.push({ field: r.label, value: `${p.value} (not entered: Flipkart keeps this optional field locked)` }); continue; }
           if (r.value && r.value.toLowerCase() === p.value.toLowerCase() && (!p.unit || p.unit === r.unit)) { filled.push({ field: r.label, value: `${p.value}${p.unit ? ` ${p.unit}` : ''} (${SOURCE[p.source]})` }); continue; }
           try {
             await fillRow(page, r, p.value, p.unit);
@@ -260,6 +261,15 @@ export class FlipkartListingService implements OnModuleInit {
       for (const x of failed) if (x.row.required) qs.set(rowKey(x.row), question(x.row, x.why));
       for (const a of ask) { const r = after.find((x) => rowKey(x) === a.key) ?? rows.find((x) => rowKey(x) === a.key); if (r && !r.value) qs.set(a.key, question(r, a.why)); }
       for (const r of after) if (r.required && !r.value && !qs.has(rowKey(r))) qs.set(rowKey(r), question(r, plan.has(rowKey(r)) ? `${r.label}: Flipkart did not keep the value` : `${r.label} is needed by Flipkart and is not in your form or description`));
+      // Owner, 29 Nov 2026: optional fields left blank are asked too (marked optional). Not asked again once the client
+      // left them blank, and not fields Flipkart keeps locked (Video URL); Shelf Life opens once a Manufacturing date is given.
+      const answers = input.answers ?? {};
+      for (const r of after) {
+        const k = rowKey(r);
+        if (r.required || r.value || qs.has(k) || k in answers) continue;
+        if (r.disabled && !/shelf life/i.test(r.label)) continue;
+        qs.set(k, question(r, /shelf life/i.test(r.label) ? 'Optional: needs the Manufacturing date too' : 'Optional: fill it if you know it, or leave it blank'));
+      }
       // An answer Flipkart then accepted is no longer a question.
       for (const r of after) if (r.value && qs.has(rowKey(r)) && !failed.some((x) => rowKey(x.row) === rowKey(r))) qs.delete(rowKey(r));
 
