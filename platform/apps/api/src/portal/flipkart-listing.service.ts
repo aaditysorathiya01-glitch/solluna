@@ -20,13 +20,13 @@ import { PortalBotService } from './portal-bot.service';
  * tells the client (check the spelling / full name; if it is right, brand approval is needed). No warning = continue.
  */
 const SINGLE = 'https://seller.flipkart.com/index.html#dashboard/addListings/single';
-const BRAND_LABEL: Record<string, string> = { GATED: 'Gated brand: Flipkart approval needed', SIMILAR: 'Looks like another popular brand: check spelling / name', NOT_ACCEPTED: 'Flipkart is not accepting this brand' };
+const BRAND_LABEL: Record<string, string> = { UNKNOWN: 'Unrecognised answer from Flipkart (team checks)', GATED: 'Gated brand: Flipkart approval needed', SIMILAR: 'Looks like another popular brand: check spelling / name', NOT_ACCEPTED: 'Flipkart is not accepting this brand' };
 const norm = (s: string) => s.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 /** "Bulbs" = "Bulb", "Floor Cleaners" = "Floor Cleaner". */
 const same = (a: string, b: string) => { const x = norm(a), y = norm(b); const sing = (s: string) => s.replace(/(es|s)$/,''); return x === y || sing(x) === sing(y); };
 const last = (path: string) => path.split('/').pop()!.trim();
 
-export type BrandStatus = 'OK' | 'GATED' | 'SIMILAR' | 'NOT_ACCEPTED';
+export type BrandStatus = 'OK' | 'GATED' | 'SIMILAR' | 'NOT_ACCEPTED' | 'UNKNOWN';
 export interface BrandCheck { status: BrandStatus; message: string; similarTo?: string }
 export interface VerticalChoice { path: string; source: 'exact' | 'nearest'; reason: string; candidates: string[] }
 
@@ -88,7 +88,7 @@ export class FlipkartListingService {
         else {
           missing.push({ field: 'Brand', reason: `${BRAND_LABEL[b.status]}: ${b.message}` });
           // A real client request (not an admin try): the manager tells the client in chat (owner, 28 Nov 2026).
-          if (f.requestId) await this.tellBrandIssue(f.orgId, f.brand, b);
+          if (f.requestId && b.status !== 'UNKNOWN') await this.tellBrandIssue(f.orgId, f.brand, b);
         }
       }
       await this.db.portalRun.update({ where: { id }, data: { status: missing.length ? 'FAILED' : 'PREVIEW', filled, missing, shots: shots as unknown as Prisma.InputJsonValue, error: (missing.length ? `Stopped at the brand. ` : 'Built so far: vertical + brand. ') + `Vertical candidates seen: ${v.candidates.slice(0, 10).join(' | ')}`.slice(0, 1000) } });
@@ -153,8 +153,9 @@ export class FlipkartListingService {
     if (/Gated brand/i.test(text)) return { status: 'GATED', message: grab('Gated brand') };
     if (/Popular brand name caution/i.test(text)) return { status: 'SIMILAR', message: grab('Popular brand name caution'), similarTo: /matches an existing popular brand (.+?) and requires/i.exec(text)?.[1] };
     if (/Not accepting currently/i.test(text)) return { status: 'NOT_ACCEPTED', message: grab('Not accepting currently') };
-    // No warning: Flipkart lets the brand through (a "Continue with …" may still be needed; checked in the next step).
-    return { status: 'OK', message: 'No warning from Flipkart' };
+    // Learned 29 Nov 2026 (Pidilite): "You can start selling under this brand" + "Create new listing".
+    if (/You can start selling under this brand/i.test(text)) return { status: 'OK', message: 'You can start selling under this brand' };
+    return { status: 'UNKNOWN', message: `Flipkart's answer was not recognised: ${text.slice(text.indexOf('Check for the Brand'), text.indexOf('Check for the Brand') + 200)}` };
   }
 
   /** The manager tells the client what Flipkart said about the brand (owner's wording, 28 Nov 2026). */
