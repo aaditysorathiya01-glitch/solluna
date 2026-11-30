@@ -11,7 +11,7 @@ import { AGENT_MODEL } from '../chat/manager-agent.service';
  * 4. what the text does not cover, or is risky to guess (colour, licence / registration numbers, barcodes, dates,
  *    weights, maker addresses…), becomes a question for the client (only for mandatory fields; optional ones stay blank).
  */
-export interface Planned { value: string; unit?: string; source: 'client' | 'answer' | 'description' | 'fixed'; why?: string }
+export interface Planned { value: string; unit?: string; source: 'client' | 'answer' | 'description' | 'fixed' | 'na'; why?: string }
 export interface Question { key: string; tab: FkTab; label: string; kind: FkRow['kind']; options?: string[]; unitOptions?: string[]; unit?: string; help?: string; why: string; required: boolean }
 export const rowKey = (r: { tab: FkTab; label: string }) => `${r.tab}:${r.label}`;
 
@@ -68,6 +68,14 @@ export function matchOption(options: string[] | undefined, v: string): string | 
     ?? (/^\d+$/.test(w) ? options.find((o) => n(o) === `gst ${w}` || n(o).endsWith(` ${w}`)) : undefined) ?? null;
 }
 
+/** "NA" in the form Flipkart accepts for this field, or null when it cannot take one. */
+export function naValue(r: FkRow): string | null {
+  if (/ean|upc|barcode|gtin|url/i.test(r.label)) return null;
+  if (r.kind === 'text' || r.kind === 'textarea' || r.kind === 'tags') return 'NA';
+  if (r.kind === 'single' || r.kind === 'multi') return r.options?.find((o) => /^(na|n\/a|not applicable)$/i.test(o.trim())) ?? null;
+  return null;
+}
+
 /** Steps 1 + 2: values from the client's form and answers. Values Flipkart cannot take become questions. */
 export function fromClient(rows: FkRow[], data: Record<string, unknown>, answers: Record<string, { value: string; unit?: string }>) {
   const plan = new Map<string, Planned>();
@@ -76,6 +84,10 @@ export function fromClient(rows: FkRow[], data: Record<string, unknown>, answers
     const k = rowKey(r);
     const a = answers[k];
     if (a?.value?.trim()) { plan.set(k, { value: a.value.trim(), unit: a.unit, source: 'answer' }); continue; }
+    // Owner, 30 Nov 2026: an optional field the client left blank (and the description could not fill) gets "NA", not a
+    // blank. Not where Flipkart cannot take it: numbers, dates, a dropdown without an NA option, or EAN/UPC (Flipkart:
+    // "if not applicable, leave it blank"). Mandatory fields are never given NA: they stay with the client.
+    if (a && !a.value?.trim() && !r.required && !r.value) { const na = naValue(r); if (na) plan.set(k, { value: na, source: 'na' }); continue; }
     const m = CLIENT.find((c) => (!c.tab || c.tab === r.tab) && c.re.test(n(r.label)));
     if (!m) continue;
     const raw = data[m.key] ?? FIXED[m.key];
@@ -116,6 +128,7 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
     '- Key features / highlights: short points taken from the description.',
     '- A MANDATORY field you cannot fill safely goes to "ask" with a short reason the seller will understand (e.g. "Colour is not mentioned in your description").',
     '- An optional field you cannot fill safely: leave it out.',
+    '- Never write placeholders such as NA, N/A, none, unknown or "-" for a MANDATORY field: put it in "ask" instead.',
     'Reply with JSON only: {"fill":[{"n":<field number>,"value":"...","unit":"<one of units, if any>","why":"<short source, e.g. description says 1 L>"}],"ask":[{"n":<field number>,"why":"..."}]}',
   ].join('\n');
   const general = Object.entries(product.general).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '').map(([k, v]) => `${k}: ${String(v).slice(0, 300)}`).join('\n');
@@ -131,6 +144,8 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
     const r = rows[Number(f.n) - 1];
     if (!r || f.value === undefined || f.value === null || String(f.value).trim() === '') continue;
     let value = String(f.value).trim();
+    // A placeholder is not an answer: mandatory → ask the client; optional → leave for the NA rule after the client.
+    if (/^(n\/?a|none|unknown|not (stated|mentioned|specified|applicable)|-+)$/i.test(value)) { if (r.required) ask.push({ key: rowKey(r), why: `${r.label} is not in your description` }); continue; }
     // Safety net: risky fields are never taken from a guess unless the description itself contains the value.
     if (NEVER_GUESS.test(r.label) && !`${product.title} ${product.description}`.toLowerCase().includes(value.toLowerCase().split(/[ ,;]/)[0]) && !/^model name/i.test(r.label)) {
       if (r.required) ask.push({ key: rowKey(r), why: `${r.label} is not stated in your description` });

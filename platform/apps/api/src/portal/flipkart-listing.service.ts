@@ -41,7 +41,7 @@ export interface RunState {
   plan?: Record<string, Planned>; described?: string[]; seen?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
-const SOURCE: Record<Planned['source'], string> = { client: 'client form', answer: 'client answer', description: 'from name + description', fixed: 'SOLLUNA default' };
+const SOURCE: Record<Planned['source'], string> = { client: 'client form', answer: 'client answer', description: 'from name + description', fixed: 'SOLLUNA default', na: 'left blank by the client → NA' };
 const dedupe = (xs: { field: string; value: string }[]) => [...new Map(xs.map((x) => [x.field, x])).values()];
 export interface VerticalChoice { path: string; source: 'exact' | 'nearest'; reason: string; candidates: string[] }
 

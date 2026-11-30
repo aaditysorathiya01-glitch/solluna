@@ -55,7 +55,8 @@ export class CatalogFormsService {
 
   /** Checks answers against the open questions (Flipkart's options, numbers) and stores them on the run. */
   async saveAnswers(run: { id: string; organizationId: string; status: string; input: Prisma.JsonValue }, raw: unknown, user: AuthUser, partial = false) {
-    if (run.status !== 'NEEDS_INFO') throw new BadRequestException('This listing is not waiting for information');
+    // Staff may also re-run a READY draft (e.g. after a rule change); the client only answers NEEDS_INFO.
+    if (run.status !== 'NEEDS_INFO' && !(partial && run.status === 'READY')) throw new BadRequestException('This listing is not waiting for information');
     const state = run.input as { questions?: { key: string; label: string; kind: string; options?: string[]; unitOptions?: string[]; required: boolean }[]; answers?: Record<string, { value: string; unit?: string }> };
     const given = parse(z.record(z.string(), z.object({ value: z.string().trim().max(5000), unit: z.string().max(40).optional() })), raw ?? {});
     const errors: Record<string, string> = {};
