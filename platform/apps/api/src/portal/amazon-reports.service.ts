@@ -192,8 +192,56 @@ export class AmazonReportsService implements OnModuleInit {
     try { return JSON.parse(meta.buf.toString('utf8')).reportStatus ?? null; } catch { throw new Error(`Amazon GST report status for ${kind} was not JSON (HTTP ${meta.status})`); }
   }
 
-  /** Seller Fee Invoices: every row of the month → View → Amazon's document link → one zip. */
+  /**
+   * Seller Fee Invoices, direct (learned 8 Dec 2026): the list page's HTML is fetched (not rendered); each "View" button's
+   * data is POSTed to view-seller-fee-invoice-execute, which answers {"url":"/documents/download/…"}; all PDFs are fetched
+   * at once and zipped. If the direct way gives nothing, the old way: open the list and click each View.
+   */
   private async feeInvoices(page: Page, period: string): Promise<{ buf: Buffer; ext: string } | { wait: string }> {
+    type Row = { inv: string; end: string; type: string; filter: string; payee: string; ver: string };
+    const listed = await page.evaluate(async (u) => {
+      const html = await (await fetch(u, { credentials: 'include' })).text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const rows = Array.from(doc.querySelectorAll('button[data-invoice][data-enddate]')).map((b) => {
+        const d = (b as HTMLElement).dataset;
+        return { inv: d.invoice ?? '', end: d.enddate ?? '', type: d.filetype ?? '', filter: d.filtername ?? '', payee: d.payeeregistrationnumber ?? '', ver: (b as HTMLButtonElement).value ?? '' };
+      });
+      return { rows, csrf: (doc.querySelector('input[name="csrfSFI"], #csrfSFI') as HTMLInputElement | null)?.value ?? '' };
+    }, FEE_INVOICES).catch(() => ({ rows: [] as Row[], csrf: '' }));
+    if (!listed.rows.length) return this.feeInvoicesByClick(page, period);
+    const mine = listed.rows.filter((r) => invoiceMonth(r.end) === period);
+    if (!mine.length) return { wait: 'no fee invoice of this month yet' };
+    const urls = await page.evaluate(async ({ rows, csrf }) => Promise.all(rows.map(async (r) => {
+      const e = encodeURIComponent;
+      const body = JSON.stringify({ fileType: r.type, vatInvoiceNumber: r.inv, endDate: e(r.end), payeeRegistrationNumber: r.payee, filterName: r.filter, documentVersionId: e(r.ver) });
+      const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
+      if (csrf) headers['anti-csrftoken-a2z'] = csrf;
+      try { const res = await fetch('/tax/view-seller-fee-invoice-execute', { method: 'POST', credentials: 'include', headers, body }); return ((await res.json()) as { url?: string }).url ?? null; } catch { return null; }
+    })), { rows: mine, csrf: listed.csrf });
+    if (urls.some((u) => !u || !u.includes('/documents/download/'))) {
+      this.log.warn(`AMAZON fee invoices: direct link missing for ${urls.filter((u) => !u).length}/${urls.length}; clicking View instead`);
+      return this.feeInvoicesByClick(page, period);
+    }
+    const files = await Promise.all(urls.map((u) => fetchInPage(page, new URL(u!, SC).href)));
+    const entries: { name: string; data: Buffer }[] = [];
+    files.forEach((file, i) => {
+      const r = mine[i];
+      if (file.status !== 200 || file.buf.length < 20) throw new Error(`Amazon fee invoice ${r.inv} download failed (HTTP ${file.status})`);
+      entries.push({ name: this.entryName(entries, r.inv || `invoice-${i + 1}`, file.buf, r.type), data: file.buf });
+    });
+    return { buf: zip(entries), ext: 'zip' };
+  }
+
+  private entryName(entries: { name: string }[], inv: string, buf: Buffer, type: string) {
+    const ext = buf.subarray(0, 4).toString() === '%PDF' ? 'pdf' : (type || 'csv').toLowerCase();
+    const base = inv.replace(/[^\w.-]+/g, '-');
+    let name = `${base}.${ext}`;
+    for (let n = 2; entries.some((e) => e.name === name); n++) name = `${base}-${n}.${ext}`;
+    return name;
+  }
+
+  /** Fallback: open the list, click each row's View and take Amazon's /documents/download/ link from whatever shows it first. */
+  private async feeInvoicesByClick(page: Page, period: string): Promise<{ buf: Buffer; ext: string } | { wait: string }> {
     await page.goto(FEE_INVOICES, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     const buttons = page.locator('button[data-invoice][data-enddate]');
     await buttons.first().waitFor({ timeout: 45_000 }).catch(() => undefined);
@@ -203,8 +251,6 @@ export class AmazonReportsService implements OnModuleInit {
     const ctx = page.context();
     const entries: { name: string; data: Buffer }[] = [];
     for (const r of mine) {
-      // "View" posts view-seller-fee-invoice-execute, then opens Amazon's /documents/download/ link (a download or a new
-      // tab); whichever shows the link first is used.
       const T = 45_000;
       const isDoc = (u: string) => u.includes('/documents/download/');
       const fromResp = page.waitForResponse((x) => x.url().includes('view-seller-fee-invoice-execute'), { timeout: T })
@@ -218,12 +264,7 @@ export class AmazonReportsService implements OnModuleInit {
       for (const p of ctx.pages()) if (p !== page) await p.close().catch(() => undefined);
       const file = await fetchInPage(page, url);
       if (file.status !== 200 || file.buf.length < 20) throw new Error(`Amazon fee invoice ${r.inv} download failed (HTTP ${file.status})`);
-      const ext = file.buf.subarray(0, 4).toString() === '%PDF' ? 'pdf' : (r.type || 'csv').toLowerCase();
-      const base = `${r.inv || `invoice-${r.i + 1}`}`.replace(/[^\w.-]+/g, '-');
-      let name = `${base}.${ext}`;
-      for (let n = 2; entries.some((e) => e.name === name); n++) name = `${base}-${n}.${ext}`;
-      entries.push({ name, data: file.buf });
-      await page.waitForTimeout(1200);
+      entries.push({ name: this.entryName(entries, r.inv || `invoice-${r.i + 1}`, file.buf, r.type), data: file.buf });
     }
     return { buf: zip(entries), ext: 'zip' };
   }
