@@ -41,13 +41,28 @@ const shiftMonth = (p: string, n: number) => { const d = new Date(Date.UTC(Numbe
 /** Indian financial year (April–March) that contains month p. */
 const fyOf = (p: string) => { const y = Number(p.slice(0, 4)), m = Number(p.slice(5, 7)); const start = m >= 4 ? y : y - 1; return { from: `${start}-04-01`, to: `${start + 1}-03-31`, label: `FY ${start}-${String(start + 1).slice(2)}` }; };
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const monthLabelOf = (p: string) => `${MONTH_NAMES[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
+/** Last 12 months, this month included (owner, 8 Dec 2026); last month is pending until the 25th (same rule as the API). */
+function plWindow() {
+  const ist = new Date(Date.now() + 5.5 * 3_600_000);
+  const cur = iso(ist).slice(0, 7);
+  return { first: shiftMonth(cur, -11), min: `${shiftMonth(cur, -11)}-01`, max: iso(ist), pending: ist.getUTCDate() < 25 ? shiftMonth(cur, -1) : null, readyOn: `25 ${MONTH_NAMES[ist.getUTCMonth()]}` };
+}
+function PendingNote() {
+  const w = plWindow();
+  if (!w.pending) return null;
+  return <p className="rounded-xl border border-sun/30 bg-sun/10 px-4 py-2 text-sm text-ink-2" data-testid="pl-pending">{monthLabelOf(w.pending)} profit report: ready after {w.readyOn}. The marketplace settles {MONTH_NAMES[Number(w.pending.slice(5, 7)) - 1]} orders until the 20th; the report is built once every order is settled.</p>;
+}
+
 /** Client Reports: marketplace (Flipkart / Amazon / both) and any period (owner, 25 Nov 2026). */
 export function ClientFlipkartProfit() {
   const [months, setMonths] = useState<{ period: string; label: string }[] | null>(null);
   const [mp, setMp] = useState<Mp>('FLIPKART');
   const [preset, setPreset] = useState('');
   const [custom, setCustom] = useState({ from: '', to: '' });
-  useEffect(() => { api<{ period: string; label: string }[]>('/reports/orders-pl/months').then((m) => { setMonths(m); if (m[0]) { setPreset(`m:${m[0].period}`); setCustom(monthRange(m[0].period)); } }).catch(() => setMonths([])); }, []);
+  const win = useMemo(plWindow, []);
+  useEffect(() => { api<{ period: string; label: string }[]>('/reports/orders-pl/months').then((all) => { const m = all.filter((x) => x.period >= win.first); setMonths(m); if (m[0]) { setPreset(`m:${m[0].period}`); setCustom(monthRange(m[0].period)); } }).catch(() => setMonths([])); }, []);
   const range = useMemo(() => {
     if (!months?.length) return null;
     const latest = months[0].period;
@@ -58,14 +73,16 @@ export function ClientFlipkartProfit() {
     if (preset === 'custom' && custom.from && custom.to) return custom;
     return null;
   }, [months, preset, custom]);
+  const clamped = range ? { from: range.from < win.min ? win.min : range.from, to: range.to > win.max ? win.max : range.to } : null;
   if (!months) return null;
   if (!months.length) return (
     <section className="card p-6" aria-label="Profit report">
       <h2 className="font-display text-2xl">Profit report</h2>
       <p className="mt-1 text-sm text-ink-3">Your order-wise profit appears here once your manager publishes the month (after the marketplace settles the month&rsquo;s orders, around the 20th of the next month).</p>
+      <div className="mt-3"><PendingNote /></div>
     </section>
   );
-  const q = range ? `from=${range.from}&to=${range.to}&mp=${mp}` : '';
+  const q = clamped ? `from=${clamped.from}&to=${clamped.to}&mp=${mp}` : '';
   return (
     <div className="space-y-4">
       <div className="card flex flex-wrap items-end gap-4 p-4" aria-label="Report filters">
@@ -91,12 +108,13 @@ export function ClientFlipkartProfit() {
         </div>
         {preset === 'custom' && (
           <div className="flex items-end gap-2">
-            <div><label className="label" htmlFor="pl-from">From</label><input id="pl-from" type="date" className="input w-auto py-2" value={custom.from} max={custom.to || undefined} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} /></div>
-            <div><label className="label" htmlFor="pl-to">To</label><input id="pl-to" type="date" className="input w-auto py-2" value={custom.to} min={custom.from || undefined} onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))} /></div>
+            <div><label className="label" htmlFor="pl-from">From</label><input id="pl-from" type="date" className="input w-auto py-2" value={custom.from} min={win.min} max={custom.to || win.max} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} /></div>
+            <div><label className="label" htmlFor="pl-to">To</label><input id="pl-to" type="date" className="input w-auto py-2" value={custom.to} min={custom.from || win.min} max={win.max} onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))} /></div>
           </div>
         )}
       </div>
-      {range && <OrdersPlDashboard key={q} paths={{ view: `/reports/orders-pl/range?${q}`, xlsx: `/api/reports/orders-pl/range.xlsx?${q}`, cost: `/reports/orders-pl/cost?period=${range.to.slice(0, 7)}`, sku: '/reports/orders-pl/sku-item' }} period={range.to.slice(0, 7)} />}
+      <PendingNote />
+      {clamped && <OrdersPlDashboard key={q} paths={{ view: `/reports/orders-pl/range?${q}`, xlsx: `/api/reports/orders-pl/range.xlsx?${q}`, cost: `/reports/orders-pl/cost?period=${clamped.to.slice(0, 7)}`, sku: '/reports/orders-pl/sku-item' }} period={clamped.to.slice(0, 7)} />}
     </div>
   );
 }

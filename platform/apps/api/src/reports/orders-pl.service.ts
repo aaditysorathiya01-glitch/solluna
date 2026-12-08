@@ -1,3 +1,4 @@
+import { plWindow } from './pl-window';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -169,7 +170,11 @@ export class OrdersPlService implements OnModuleInit {
   async range(user: AuthUser, orgId: string, q: unknown) {
     await this.access.assertOrg(user, orgId);
     const d = parse(RangeSchema, q);
-    if (d.from > d.to) throw new BadRequestException('"From" date is after "To" date');
+    // Only the last 12 months are shown (owner, 8 Dec 2026): dates outside are cut to the window.
+    const w = plWindow();
+    if (d.from < w.min) d.from = w.min;
+    if (d.to > w.max) d.to = w.max;
+    if (d.from > d.to) throw new BadRequestException(`Choose dates from ${w.min} to ${w.max} (the last 12 months)`);
     if ((Date.parse(d.to) - Date.parse(d.from)) / 86_400_000 > 400) throw new BadRequestException('Choose a period of up to 13 months');
     const label = rangeLabel(d.from, d.to);
     const v = await this.collect(user, orgId, d.from, d.to, d.mp);
