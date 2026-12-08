@@ -42,6 +42,7 @@ const Step = z.union([
   z.object({ clickAt: z.object({ x: z.number().min(0).max(2000), y: z.number().min(0).max(2000) }) }),
   z.object({ inspect: z.string().min(1).max(100) }),
   z.object({ capture: z.string().min(1).max(100) }), // from here on, log requests whose URL matches: method, post body, response (no headers)
+  z.object({ html: z.string().min(1).max(200) }), // outerHTML of the first match (svg bodies cut), to learn markup
   z.object({ links: z.string().max(100) }), // every link whose text or URL matches (case-insensitive): "text => href"
   z.object({ hover: z.string().min(1).max(300) }),
   z.object({ fields: z.literal(true) }),
@@ -267,6 +268,7 @@ export class PortalBotService {
           }, s.rowOf);
           else if ('hover' in s) await this.target(page, s.hover).hover({ timeout: 15_000 });
           else if ('type' in s) { const t = this.target(page, s.type); await t.click(); await t.fill(''); await t.pressSequentially(s.value, { delay: 60 }); }
+          else if ('html' in s) inspected = ((await page.locator(s.html).first().evaluate((e) => e.outerHTML).catch((e: Error) => `not found: ${e.message.split('\n')[0]}`)) as string).replace(/<path[^>]*>/g, '<path/>').slice(0, 6000);
           else if ('links' in s) inspected = await page.evaluate((f) => {
             const re = new RegExp(f || '.', 'i');
             return Array.from(document.querySelectorAll('a[href]')).map((a) => `${(a.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60)} => ${(a as HTMLAnchorElement).href}`).filter((x) => re.test(x)).slice(0, 80).join('\n');
