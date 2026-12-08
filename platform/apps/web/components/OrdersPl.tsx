@@ -88,15 +88,15 @@ function useMonthFetch(q: string) {
   return { cov, err, reload };
 }
 
-function MonthFetchNote({ cov, err }: { cov: Coverage | null; err: string }) {
+function MonthFetchNote({ cov, err, source }: { cov: Coverage | null; err: string; source: string }) {
   if (err) return <p className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{err}</p>;
   if (!cov) return null;
   const wait = [...cov.fetching, ...cov.missing];
   const notes: React.ReactNode[] = [];
-  if (wait.length) notes.push(<p key="w" className="rounded-xl border border-sun/40 bg-sun/10 px-4 py-3 text-sm text-ink-2" data-testid="pl-fetching" role="status"><b>Getting {listMonths(wait)} from Flipkart.</b> First time only: your report will be ready in about {Math.min(5 * wait.length, 30)}–{Math.min(10 * wait.length, 45)} minutes. This page updates by itself; once fetched, these months stay saved and open instantly.</p>);
+  if (wait.length) notes.push(<p key="w" className="rounded-xl border border-sun/40 bg-sun/10 px-4 py-3 text-sm text-ink-2" data-testid="pl-fetching" role="status"><b>Getting {listMonths(wait)} from {source}.</b> First time only: your report will be ready in about {Math.min(5 * wait.length, 30)}–{Math.min(10 * wait.length, 45)} minutes. This page updates by itself; once fetched, these months stay saved and open instantly.</p>);
   if (cov.review.length) notes.push(<p key="r" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.review)}: your manager is checking the report; it shows here once shared.</p>);
-  if (cov.empty.length) notes.push(<p key="e" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.empty)}: no Flipkart orders in this month.</p>);
-  if (cov.failed.length) notes.push(<p key="f" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.failed)}: Flipkart did not give this report. Ask in Manager Chat and we will get it.</p>);
+  if (cov.empty.length) notes.push(<p key="e" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.empty)}: no {source} orders in this month.</p>);
+  if (cov.failed.length) notes.push(<p key="f" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.failed)}: {source} did not give this report. Ask in Manager Chat and we will get it.</p>);
   return notes.length ? <div className="space-y-2">{notes}</div> : null;
 }
 
@@ -119,7 +119,7 @@ export function ClientFlipkartProfit() {
     return null;
   }, [months, preset, custom]);
   const clamped = range ? { from: range.from < win.min ? win.min : range.from, to: range.to > win.max ? win.max : range.to } : null;
-  const fetchQ = clamped && mp !== 'AMAZON' ? `from=${clamped.from}&to=${clamped.to}&mp=${mp}` : '';
+  const fetchQ = clamped ? `from=${clamped.from}&to=${clamped.to}&mp=${mp}` : '';
   const { cov, err, reload } = useMonthFetch(fetchQ);
   if (!months) return null;
   if (!months.length) return (
@@ -161,7 +161,7 @@ export function ClientFlipkartProfit() {
         )}
       </div>
       <PendingNote />
-      <MonthFetchNote cov={cov} err={err} />
+      <MonthFetchNote cov={cov} err={err} source={mp === 'AMAZON' ? 'Amazon' : mp === 'ALL' ? 'Amazon and Flipkart' : 'Flipkart'} />
       {clamped && <OrdersPlDashboard key={q} reloadKey={reload} paths={{ view: `/reports/orders-pl/range?${q}`, xlsx: `/api/reports/orders-pl/range.xlsx?${q}`, cost: `/reports/orders-pl/cost?period=${clamped.to.slice(0, 7)}`, sku: '/reports/orders-pl/sku-item' }} period={clamped.to.slice(0, 7)} />}
     </div>
   );

@@ -1,5 +1,7 @@
 import { plWindow } from './pl-window';
 import { filesFor } from '../portal/flipkart-files';
+import { amazonPlFilesFor } from '../portal/amazon-ca-files';
+type Mp = 'FLIPKART' | 'AMAZON';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -222,43 +224,51 @@ export class OrdersPlService implements OnModuleInit {
     const d = parse(RangeSchema, q);
     const w = plWindow();
     const want = w.months.filter((p) => p >= d.from.slice(0, 7) && p <= d.to.slice(0, 7));
-    const out = { ready: [] as string[], missing: [] as string[], fetching: [] as string[], review: [] as string[], empty: [] as string[], failed: [] as string[], pending: w.pending && w.pending >= d.from.slice(0, 7) && w.pending <= d.to.slice(0, 7) ? w.pending : null };
-    if (d.mp === 'AMAZON' || !want.length) return out;
+    const out = { ready: [] as string[], missing: [] as string[], fetching: [] as string[], review: [] as string[], empty: [] as string[], failed: [] as string[], pending: w.pending && w.pending >= d.from.slice(0, 7) && w.pending <= d.to.slice(0, 7) ? w.pending : null, todo: [] as { mp: Mp; period: string; publish?: boolean }[] };
+    if (!want.length) return out;
+    // Only marketplaces the client has connected; Amazon too since 8 Dec 2026.
+    const connected = (await this.db.marketplaceAccount.findMany({ where: { organizationId: orgId, status: 'CONNECTED' }, select: { marketplace: true } })).map((a) => a.marketplace);
+    const mps = (d.mp === 'ALL' ? (['FLIPKART', 'AMAZON'] as Mp[]) : [d.mp as Mp]).filter((m) => connected.includes(m));
     const [reports, fetches] = await Promise.all([
-      this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', periodMonth: { in: want.map(periodDate) } }, orderBy: { createdAt: 'desc' }, select: { periodMonth: true, status: true, publishedAt: true, error: true } }),
-      this.db.reportFetch.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'PL', period: { in: want } }, select: { period: true, status: true } }),
+      this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: { in: mps }, periodMonth: { in: want.map(periodDate) } }, orderBy: { createdAt: 'desc' }, select: { marketplace: true, periodMonth: true, status: true, publishedAt: true, error: true } }),
+      this.db.reportFetch.findMany({ where: { organizationId: orgId, marketplace: { in: mps }, purpose: 'PL', period: { in: want } }, select: { marketplace: true, period: true, status: true } }),
     ]);
-    for (const p of want) {
-      const rs = reports.filter((r) => r.periodMonth.toISOString().slice(0, 7) === p);
-      const f = fetches.find((x) => x.period === p);
-      if (rs.some((r) => r.status === 'DONE' && r.publishedAt)) out.ready.push(p);
-      else if (rs.some((r) => r.status === 'QUEUED' || r.status === 'RUNNING') || f?.status === 'REQUEST' || f?.status === 'WAITING') out.fetching.push(p);
-      else if (rs.some((r) => r.status === 'DONE')) (p < w.lastDue ? out.missing : out.review).push(p);
-      else if (rs[0]?.status === 'FAILED' && /no orders/i.test(rs[0].error ?? '')) out.empty.push(p);
-      else if (rs[0]?.status === 'FAILED' || f?.status === 'FAILED') out.failed.push(p);
-      else out.missing.push(p);
+    const add = (list: string[], p: string) => { if (!list.includes(p)) list.push(p); };
+    for (const mp of mps) for (const p of want) {
+      const rs = reports.filter((r) => r.marketplace === mp && r.periodMonth.toISOString().slice(0, 7) === p);
+      const f = fetches.find((x) => x.marketplace === mp && x.period === p);
+      if (rs.some((r) => r.status === 'DONE' && r.publishedAt)) add(out.ready, p);
+      else if (rs.some((r) => r.status === 'QUEUED' || r.status === 'RUNNING') || f?.status === 'REQUEST' || f?.status === 'WAITING') add(out.fetching, p);
+      else if (rs.some((r) => r.status === 'DONE')) { if (p < w.lastDue) { add(out.missing, p); out.todo.push({ mp, period: p, publish: true }); } else add(out.review, p); }
+      else if (rs[0]?.status === 'FAILED' && /no orders/i.test(rs[0].error ?? '')) add(out.empty, p);
+      else if (rs[0]?.status === 'FAILED' || f?.status === 'FAILED') add(out.failed, p);
+      else { add(out.missing, p); out.todo.push({ mp, period: p }); }
     }
     return out;
   }
 
-  /** Client: fetch the missing months of the period asked (Flipkart connected and an active plan needed). */
+  /** Client: fetch the missing months of the period asked (the marketplace connected and an active plan needed). */
   async requestMonths(user: AuthUser, orgId: string, q: unknown) {
     const c = await this.coverage(user, orgId, q);
-    if (!c.missing.length) return c;
-    const ok = await this.db.marketplaceAccount.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } } });
-    if (!ok) throw new BadRequestException('Your Flipkart account must be connected (and a plan active) to fetch older months');
-    for (const [i, p] of c.missing.entries()) {
-      // Built but not shown yet (older month): show it, nothing to download.
-      const built = await this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', periodMonth: periodDate(p), status: 'DONE' }, orderBy: { createdAt: 'desc' } });
-      if (built) { await this.db.ordersPl.update({ where: { id: built.id }, data: { publishedAt: new Date(), publishedById: 'portal-bot' } }); continue; }
+    if (!c.todo.length) return c;
+    const active = await this.db.subscription.findFirst({ where: { organizationId: orgId, status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } });
+    if (!active) throw new BadRequestException('An active plan is needed to fetch older months');
+    for (const [i, t] of c.todo.entries()) {
+      if (t.publish) {
+        // Built but not shown yet (older month): show it, nothing to download.
+        const built = await this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace: t.mp, periodMonth: periodDate(t.period), status: 'DONE' }, orderBy: { createdAt: 'desc' } });
+        if (built) await this.db.ordersPl.update({ where: { id: built.id }, data: { publishedAt: new Date(), publishedById: 'portal-bot' } });
+        continue;
+      }
       // One month after another (a minute apart), newest first.
+      const files = (t.mp === 'AMAZON' ? amazonPlFilesFor(t.period) : filesFor(t.period, 'PL')) as unknown as Prisma.InputJsonValue;
       await this.db.reportFetch.upsert({
-        where: { organizationId_marketplace_purpose_period: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'PL', period: p } },
-        create: { organizationId: orgId, purpose: 'PL', period: p, files: filesFor(p, 'PL') as unknown as Prisma.InputJsonValue, nextAt: new Date(Date.now() + i * 60_000) },
+        where: { organizationId_marketplace_purpose_period: { organizationId: orgId, marketplace: t.mp, purpose: 'PL', period: t.period } },
+        create: { organizationId: orgId, marketplace: t.mp, purpose: 'PL', period: t.period, files, status: t.mp === 'AMAZON' ? 'WAITING' : 'REQUEST', nextAt: new Date(Date.now() + i * 60_000) },
         update: {},
       });
     }
-    await this.audit.log({ actor: user, action: 'portal_bot.report_fetch', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { purpose: 'PL', months: c.missing, by: 'client-period' } });
+    await this.audit.log({ actor: user, action: 'portal_bot.report_fetch', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { purpose: 'PL', months: c.todo, by: 'client-period' } });
     return this.coverage(user, orgId, q);
   }
 

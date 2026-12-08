@@ -95,7 +95,7 @@ export class AdminClientsController {
   /** Flipkart report files (Orders + Settled Transactions) for a month: start now / list. */
   /** marketplace AMAZON = Amazon CA files (MTR B2B/B2C + seller fee invoices); otherwise Flipkart (purpose PL or CA). */
   @Post('portal-bot/reports') @HttpCode(200) @StaffOnly('SUPER_ADMIN') fetchReports(@CurrentUser() u: AuthUser, @Body() b: { organizationId?: string; period?: string; purpose?: 'PL' | 'CA'; marketplace?: 'FLIPKART' | 'AMAZON' }) {
-    if (b?.marketplace === 'AMAZON') return this.amzReports.start(u, String(b?.organizationId ?? ''), String(b?.period ?? ''));
+    if (b?.marketplace === 'AMAZON') return b?.purpose === 'PL' ? this.amzReports.startPl(u, String(b?.organizationId ?? ''), String(b?.period ?? '')) : this.amzReports.start(u, String(b?.organizationId ?? ''), String(b?.period ?? ''));
     return this.fkReports.start(u, String(b?.organizationId ?? ''), String(b?.period ?? ''), b?.purpose ?? 'PL');
   }
   @Get('portal-bot/reports') @StaffOnly('SUPER_ADMIN') reportFetches() { return this.fkReports.list(); }

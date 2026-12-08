@@ -13,7 +13,8 @@ import { zip } from '../reports/xlsx-writer';
 import type { AuthUser } from '../auth/auth.types';
 import { PortalBotService } from './portal-bot.service';
 import { dueMonth, FlipkartReportsService } from './flipkart-reports.service';
-import { amazonFilesFor, invoiceMonth, type FileSpec, type Kind } from './amazon-ca-files';
+import { allOrdersDay, amazonDay, amazonFilesFor, amazonPlFilesFor, invoiceMonth, type FileSpec, type Kind, type PlFileSpec } from './amazon-ca-files';
+import { OrdersPlService } from '../reports/orders-pl.service';
 
 /**
  * Amazon CA files by the portal bot (learned 8 Dec 2026 on the owner's account). From the 5th (IST), for last month:
@@ -31,6 +32,8 @@ const REPORT_TYPE: Record<'MTR_B2B' | 'MTR_B2C', number> = { MTR_B2B: 41200, MTR
 const DOC_KIND: Record<Kind, string> = { MTR_B2B: 'AMAZON_MTR_B2B', MTR_B2C: 'AMAZON_MTR_B2C', FEE_INVOICE: 'AMAZON_FEE_INVOICE' };
 const LABEL: Record<Kind, string> = { MTR_B2B: 'Merchant Tax Report B2B', MTR_B2C: 'Merchant Tax Report B2C', FEE_INVOICE: 'Seller fee invoices' };
 const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+const REPORTS_REPOSITORY = `${SC}/payments/reports-repository`;
+const PL_WAIT_MIN = [2, 5, 10, 15];
 const RETRY_H = 6;
 const GIVE_UP_DAYS = 7;
 
@@ -54,6 +57,21 @@ async function fetchInPage(page: Page, url: string) {
   return { status: r.status, type: r.type, buf: Buffer.from(r.b64, 'base64') };
 }
 
+/** JSON call inside the Seller Central tab (its cookies; the page's anti-CSRF token when it has one). */
+async function jsonInPage(page: Page, method: 'GET' | 'POST', url: string, body?: unknown) {
+  const r = await page.evaluate(async ({ u, m, b }) => {
+    const csrf = document.querySelector('meta[name="anti-csrftoken-a2z"]')?.getAttribute('content') ?? '';
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (b !== undefined) headers['content-type'] = 'application/json';
+    if (csrf) headers['anti-csrftoken-a2z'] = csrf;
+    const res = await fetch(u, { method: m, credentials: 'include', headers, body: b === undefined ? undefined : JSON.stringify(b) });
+    return { status: res.status, text: await res.text() };
+  }, { u: url, m: method, b: body });
+  let json: unknown = null;
+  try { json = JSON.parse(r.text); } catch { /* not JSON */ }
+  return { status: r.status, text: r.text, json };
+}
+
 @Injectable()
 export class AmazonReportsService implements OnModuleInit {
   private readonly log = new Logger('AmazonReportsBot');
@@ -62,6 +80,7 @@ export class AmazonReportsService implements OnModuleInit {
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
     private readonly bot: PortalBotService, private readonly pipelines: PipelineService, private readonly agent: ManagerAgentService,
     private readonly dispatch: DispatcherService, private readonly ca: CaFilesService, private readonly fk: FlipkartReportsService,
+    private readonly opl: OrdersPlService,
   ) {}
 
   onModuleInit() {
@@ -74,10 +93,13 @@ export class AmazonReportsService implements OnModuleInit {
     if (this.running || !this.bot.configured || process.env.PORTAL_BOT_REPORTS === 'off') return;
     this.running = true;
     try {
-      const period = dueMonth(now, 'CA');
-      if (period) {
+      // CA files from the 5th, P&L files from the 25th (owner, 8 Dec 2026), for last month.
+      for (const purpose of ['CA', 'PL'] as const) {
+        const period = dueMonth(now, purpose);
+        if (!period) continue;
         const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'AMAZON', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
-        for (const o of orgs) await this.db.reportFetch.upsert({ where: { organizationId_marketplace_purpose_period: { organizationId: o.organizationId, marketplace: 'AMAZON', purpose: 'CA', period } }, create: { organizationId: o.organizationId, marketplace: 'AMAZON', purpose: 'CA', period, status: 'WAITING', files: amazonFilesFor(period) as unknown as Prisma.InputJsonValue }, update: {} });
+        const files = (purpose === 'CA' ? amazonFilesFor(period) : amazonPlFilesFor(period)) as unknown as Prisma.InputJsonValue;
+        for (const o of orgs) await this.db.reportFetch.upsert({ where: { organizationId_marketplace_purpose_period: { organizationId: o.organizationId, marketplace: 'AMAZON', purpose, period } }, create: { organizationId: o.organizationId, marketplace: 'AMAZON', purpose, period, status: 'WAITING', files }, update: {} });
       }
       const due = await this.db.reportFetch.findMany({ where: { marketplace: 'AMAZON', status: { in: ['REQUEST', 'WAITING'] }, nextAt: { lte: now } }, orderBy: { nextAt: 'asc' }, take: 2 });
       for (const f of due) await this.run(f.id).catch((e) => this.log.warn(`fetch ${f.id}: ${(e as Error).message}`));
@@ -100,6 +122,7 @@ export class AmazonReportsService implements OnModuleInit {
 
   private async run(id: string) {
     const row = await this.db.reportFetch.findUniqueOrThrow({ where: { id } });
+    if (row.purpose === 'PL') return this.runPl(row);
     const files = row.files as unknown as FileSpec[];
     const tStart = Date.now();
     const opened = await this.bot.openPage('ops-amazon');
@@ -152,6 +175,130 @@ export class AmazonReportsService implements OnModuleInit {
       await this.db.reportFetch.update({ where: { id }, data: { error: msg, checks: { increment: 1 }, nextAt: new Date(Date.now() + 30 * 60_000) } });
       throw e;
     } finally { await opened.close(); }
+  }
+
+  /** Super admin: fetch (or fetch again) one client's Amazon P&L files for a month now. */
+  async startPl(user: AuthUser | null, orgId: string, period: string, by = 'admin') {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new BadRequestException('Period must be YYYY-MM');
+    const files = amazonPlFilesFor(period) as unknown as Prisma.InputJsonValue;
+    const row = await this.db.reportFetch.upsert({
+      where: { organizationId_marketplace_purpose_period: { organizationId: orgId, marketplace: 'AMAZON', purpose: 'PL', period } },
+      create: { organizationId: orgId, marketplace: 'AMAZON', purpose: 'PL', period, status: 'WAITING', files },
+      update: { status: 'WAITING', files, checks: 0, nextAt: new Date(), error: null, ordersPlId: null, createdAt: new Date() },
+    });
+    await this.audit.log({ actor: user, action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { marketplace: 'AMAZON', period, purpose: 'PL', by } });
+    setImmediate(() => this.tick().catch(() => undefined));
+    return row;
+  }
+
+  /**
+   * Amazon P&L files (owner, 8 Dec 2026), all by Seller Central's own calls from the logged-in tab:
+   *   All Orders: POST order-reports-and-feeds/api/v1/reportRequest → api/reportStatus → api/documentMetadata?referenceId.
+   *   Transaction (unified): POST payments/reports/api/request-report → reports/api/reports → reports/api/download-report.
+   * Requested on the first run, downloaded on the next ones (2, 5, 10, then every 15 minutes); both in → the month's
+   * order-wise P&L is built. 48 hours without a file → FAILED and the team is told.
+   */
+  private async runPl(row: { id: string; organizationId: string; period: string; files: Prisma.JsonValue; checks: number; createdAt: Date }) {
+    const id = row.id;
+    const files = row.files as unknown as PlFileSpec[];
+    const opened = await this.bot.openPage('ops-amazon');
+    try {
+      const page = opened.holder.page;
+      await this.bot.amazonLogin(page);
+      const wrong = await this.wrongSeller(page, row.organizationId);
+      if (wrong) { await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', checks: { increment: 1 }, error: wrong } }); return; }
+      await page.goto(REPORTS_REPOSITORY, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      let empty = false;
+      for (const f of files) if (!f.documentId) {
+        if (!f.requestId) {
+          f.requestId = f.kind === 'ORDERS' ? await this.requestAllOrders(page, f) : await this.requestTransactions(page, f);
+          f.requestedAt = new Date().toISOString();
+        } else {
+          const got = f.kind === 'ORDERS' ? await this.downloadAllOrders(page, f) : await this.downloadTransactions(page, f);
+          if (got === 'NO_DATA') { empty = true; f.note = 'Amazon: no orders in this month'; }
+          else if (got) f.documentId = await this.savePl(row.organizationId, row.period, f, got);
+        }
+        await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue } });
+      }
+      const checks = row.checks + 1;
+      if (empty) {
+        // No orders that month: shown to the client as "no Amazon orders".
+        await this.db.ordersPl.create({ data: { organizationId: row.organizationId, marketplace: 'AMAZON', periodMonth: new Date(`${row.period}-01T00:00:00Z`), documentIds: [], status: 'FAILED', error: `The Orders report has no orders dated in ${monthLabel(row.period)}`, startedById: 'portal-bot', finishedAt: new Date() } });
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', checks, error: null } });
+        return;
+      }
+      if (files.every((f) => f.documentId)) {
+        const ordersPlId = await this.opl.startSystem(row.organizationId, row.period, files.map((f) => f.documentId!), 'AMAZON');
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', checks, error: null, ordersPlId } });
+        return;
+      }
+      if (Date.now() - row.createdAt.getTime() > 48 * 3_600_000) {
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', checks, error: 'Amazon had not made every P&L report after 48 hours' } });
+        await this.dispatch.notifyStaff({ roles: ['SUPER_ADMIN'], organizationId: row.organizationId, type: 'portal_bot.pl_failed', title: `Amazon P&L files ${monthLabel(row.period)}: please check`, body: files.filter((f) => !f.documentId).map((f) => f.kind).join(', ') }).catch(() => undefined);
+        return;
+      }
+      await this.db.reportFetch.update({ where: { id }, data: { checks, error: null, nextAt: new Date(Date.now() + (PL_WAIT_MIN[checks - 1] ?? 15) * 60_000) } });
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 300);
+      await this.db.reportFetch.update({ where: { id }, data: { error: msg, checks: { increment: 1 }, nextAt: new Date(Date.now() + 30 * 60_000) } });
+      throw e;
+    } finally { await opened.close(); }
+  }
+
+  private async requestAllOrders(page: Page, f: PlFileSpec) {
+    const r = await jsonInPage(page, 'POST', `${SC}/order-reports-and-feeds/api/v1/reportRequest`, { type: 'allOrdersReport', startDate: f.from, endDate: f.to, reportVersion: 'orderDateVersion', includeSalesChannel: null });
+    if (r.status >= 300) throw new Error(`Amazon All Orders request refused (HTTP ${r.status}: ${r.text.slice(0, 120)})`);
+    return String((r.json as { referenceId?: string } | null)?.referenceId ?? 'requested');
+  }
+
+  /** The newest ready All Orders report of exactly this range (any one will do: same data). */
+  private async downloadAllOrders(page: Page, f: PlFileSpec): Promise<Buffer | 'NO_DATA' | null> {
+    const r = await jsonInPage(page, 'GET', `${SC}/order-reports-and-feeds/api/reportStatus?type=allOrdersReport`);
+    const list = ((r.json as { reportRequestResult?: { referenceId: string; startDate: string; endDate: string; stateReady: boolean; stateNoData: boolean; requestType: string }[] } | null)?.reportRequestResult ?? [])
+      .filter((x) => x.requestType === 'orderDateVersion' && allOrdersDay(x.startDate) === f.from && allOrdersDay(x.endDate) === f.to);
+    const ready = list.find((x) => x.stateReady);
+    if (!ready) return list.some((x) => x.stateNoData) ? 'NO_DATA' : null;
+    let file = await fetchInPage(page, `${SC}/order-reports-and-feeds/api/documentMetadata?referenceId=${ready.referenceId}`);
+    // The metadata call may answer with the file's address instead of the file.
+    const head = file.buf.subarray(0, 4000).toString('utf8');
+    if (!head.startsWith('amazon-order-id')) {
+      const link = /"(https?:[^"]+)"/.exec(head.replace(/\\\//g, '/'))?.[1];
+      if (!link) throw new Error(`Amazon All Orders download was not the report (HTTP ${file.status}: ${JSON.stringify(head.slice(0, 120))})`);
+      const res = await page.context().request.get(link);
+      file = { status: res.status(), type: res.headers()["content-type"] ?? "", buf: Buffer.from(await res.body()) };
+    }
+    if (!file.buf.subarray(0, 40).toString('utf8').includes('amazon-order-id')) throw new Error(`Amazon All Orders file is not a report (HTTP ${file.status})`);
+    return file.buf;
+  }
+
+  private async requestTransactions(page: Page, f: PlFileSpec) {
+    const start = `${f.from}T00:00:00+05:30`, end = `${f.to}T23:59:59+05:30`;
+    const r = await jsonInPage(page, 'POST', `${SC}/payments/reports/api/request-report`, { accountType: 'ALL', reportType: 'SELLER_TRANSACTION_DATE_RANGE', startDate: Date.parse(start), startDateISO: start, endDate: Date.parse(end) + 999, endDateISO: end, timeRangeType: 'CUSTOM' });
+    const reportId = (r.json as { reportId?: string } | null)?.reportId;
+    if (r.status >= 300 || !reportId) throw new Error(`Amazon Transaction report request refused (HTTP ${r.status}: ${r.text.slice(0, 120)})`);
+    return reportId;
+  }
+
+  private async downloadTransactions(page: Page, f: PlFileSpec): Promise<Buffer | null> {
+    const r = await jsonInPage(page, 'GET', `${SC}/payments/reports/api/reports?sortOrderByRequestDate=DESC&resultsPerPage=25&pageNum=1`);
+    const rep = ((r.json as { reportResponse?: { reportId: string; status: string }[] } | null)?.reportResponse ?? []).find((x) => x.reportId === f.requestId);
+    if (!rep) throw new Error(`Amazon Transaction report ${f.requestId} is not in Reports Repository`);
+    if (rep.status !== 'DOWNLOADABLE') { f.note = `Amazon: ${rep.status.toLowerCase()}`; return null; }
+    const file = await fetchInPage(page, `${SC}/payments/reports/api/download-report?reportId=${encodeURIComponent(rep.reportId)}`);
+    if (file.status !== 200 || !/date\/time/i.test(file.buf.subarray(0, 5000).toString('utf8'))) throw new Error(`Amazon Transaction report download was not the report (HTTP ${file.status})`);
+    return file.buf;
+  }
+
+  private async savePl(orgId: string, period: string, f: PlFileSpec, buf: Buffer) {
+    const orders = f.kind === 'ORDERS';
+    const fileName = orders ? `amazon-all-orders-${amazonDay(f.from)}-${amazonDay(f.to)}.txt` : `${amazonDay(f.from)}-${amazonDay(f.to)}CustomUnifiedTransaction.csv`;
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+    const doc = await this.db.$transaction(async (tx) => {
+      const fileKey = await this.storage.put(buf, tx);
+      return tx.document.create({ data: { organizationId: orgId, kind: orders ? 'AMAZON_ORDERS_REPORT' : 'AMAZON_TRANSACTION_REPORT', title: orders ? `Amazon All Orders ${f.from} to ${f.to}` : `Amazon Transaction report ${f.from} to ${f.to}`, fileName, visibility: 'INTERNAL', fileKey, sha256, mimeType: orders ? 'text/plain' : 'text/csv', sizeBytes: buf.length, uploadedById: 'portal-bot', periodMonth: new Date(`${period}-01T00:00:00Z`) } });
+    });
+    await this.audit.log({ action: 'document.upload', entity: 'Document', entityId: doc.id, organizationId: orgId, after: { kind: doc.kind, size: buf.length, sha256, by: 'portal-bot' } });
+    return doc.id;
   }
 
   /**
