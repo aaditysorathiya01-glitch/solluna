@@ -240,7 +240,7 @@ export class OrdersPlService implements OnModuleInit {
       if (rs.some((r) => r.status === 'DONE' && r.publishedAt)) add(out.ready, p);
       else if (rs.some((r) => r.status === 'QUEUED' || r.status === 'RUNNING') || f?.status === 'REQUEST' || f?.status === 'WAITING') add(out.fetching, p);
       else if (rs.some((r) => r.status === 'DONE')) { if (p < w.lastDue) { add(out.missing, p); out.todo.push({ mp, period: p, publish: true }); } else add(out.review, p); }
-      else if (rs[0]?.status === 'FAILED' && /no orders/i.test(rs[0].error ?? '')) add(out.empty, p);
+      else if (rs[0]?.status === 'FAILED' && /no orders?\b/i.test(rs[0].error ?? '')) add(out.empty, p);
       else if (rs[0]?.status === 'FAILED' || f?.status === 'FAILED') add(out.failed, p);
       else { add(out.missing, p); out.todo.push({ mp, period: p }); }
     }
