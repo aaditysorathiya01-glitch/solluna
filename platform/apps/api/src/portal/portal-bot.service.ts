@@ -41,6 +41,7 @@ const Step = z.union([
   z.object({ login: z.enum(['FLIPKART', 'AMAZON']) }),
   z.object({ clickAt: z.object({ x: z.number().min(0).max(2000), y: z.number().min(0).max(2000) }) }),
   z.object({ inspect: z.string().min(1).max(100) }),
+  z.object({ capture: z.string().min(1).max(100) }), // from here on, log requests whose URL matches: method, post body, response (no headers)
   z.object({ links: z.string().max(100) }), // every link whose text or URL matches (case-insensitive): "text => href"
   z.object({ hover: z.string().min(1).max(300) }),
   z.object({ fields: z.literal(true) }),
@@ -168,7 +169,14 @@ export class PortalBotService {
       guard(page);
       ctx.on('page', (p) => { guard(p); page = p; });
       const started = new Date();
+      const captured: string[] = [];
       for (const s of d.steps) {
+        if ('capture' in s) {
+          const re = new RegExp(s.capture, 'i');
+          ctx.on('request', (q) => { if (re.test(q.url())) captured.push(`> ${q.method()} ${q.url().slice(0, 300)} ${(q.postData() ?? '').slice(0, 1500)}`); });
+          ctx.on('response', (r) => { if (re.test(r.url())) void r.text().then((t) => captured.push(`< ${r.status()} ${r.url().slice(0, 200)} ${t.slice(0, 1500)}`), () => captured.push(`< ${r.status()} ${r.url().slice(0, 200)} (no body)`)); });
+          continue;
+        }
         const label = JSON.stringify('fill' in s && ('secret' in s || 'otp' in s) ? { ...s, value: undefined } : s).slice(0, 200);
         let error: string | undefined;
         let inspected: string | undefined;
@@ -293,6 +301,7 @@ export class PortalBotService {
           await page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => undefined);
           await page.waitForTimeout(1200);
         } catch (e) { error = (e as Error).message.split('\n')[0].slice(0, 300); }
+        if (captured.length) inspected = [inspected, 'CAPTURED:', ...captured.splice(0)].filter(Boolean).join('\n');
         job.shots.push({ step: label, url: page.url(), title: await page.title().catch(() => ''), png: (await page.screenshot({ type: 'png' }).catch(() => Buffer.alloc(0))).toString('base64'), elements: await this.elements(page), error, html: inspected });
         if (error) break;
       }

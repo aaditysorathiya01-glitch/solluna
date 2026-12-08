@@ -101,6 +101,7 @@ export class AmazonReportsService implements OnModuleInit {
   private async run(id: string) {
     const row = await this.db.reportFetch.findUniqueOrThrow({ where: { id } });
     const files = row.files as unknown as FileSpec[];
+    const tStart = Date.now();
     const opened = await this.bot.openPage('ops-amazon');
     try {
       const page = opened.holder.page;
@@ -111,13 +112,27 @@ export class AmazonReportsService implements OnModuleInit {
         await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', checks: { increment: 1 }, error: wrong } });
         return;
       }
-      for (const f of files) if (!f.documentId) {
-        const got = f.kind === 'FEE_INVOICE' ? await this.feeInvoices(page, row.period) : await this.mtr(page, f.kind, row.period);
+      const t0 = Date.now();
+      const keep = async (f: FileSpec, got: { buf: Buffer; ext: string } | { wait: string }) => {
         if ('buf' in got) { f.documentId = await this.save(row.organizationId, row.period, f, got.buf, got.ext); f.note = undefined; }
         else f.note = got.wait;
         // Kept at once: a later file failing must not lose (and so re-download) this one.
         await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue } });
-      }
+      };
+      // Direct calls from the page the login lands on: both MTRs at once, then the fee invoices.
+      const mtrs = files.filter((f): f is FileSpec & { kind: 'MTR_B2B' | 'MTR_B2C' } => !f.documentId && f.kind !== 'FEE_INVOICE');
+      // If Amazon refuses the direct call from that page, once more one by one from GST Monthly Reports.
+      const got = await Promise.all(mtrs.map((f) => this.mtr(page, f.kind, row.period))).catch(async (e) => {
+        this.log.warn(`AMAZON CA direct MTR call: ${(e as Error).message.split('\n')[0]}; retrying from GST Monthly Reports`);
+        await page.goto(GST_MONTHLY, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        const out: Awaited<ReturnType<AmazonReportsService['mtr']>>[] = [];
+        for (const f of mtrs) out.push(await this.mtr(page, f.kind, row.period));
+        return out;
+      });
+      for (let i = 0; i < mtrs.length; i++) await keep(mtrs[i], got[i]);
+      const tMtr = Date.now();
+      for (const f of files) if (!f.documentId && f.kind === 'FEE_INVOICE') await keep(f, await this.feeInvoices(page, row.period));
+      this.log.log(`AMAZON CA ${row.period} ${row.organizationId}: login+check ${Math.round((t0 - tStart) / 1000)}s, MTR ${Math.round((tMtr - t0) / 1000)}s, fee invoices ${Math.round((Date.now() - tMtr) / 1000)}s`);
       const checks = row.checks + 1;
       if (files.every((f) => f.documentId)) {
         await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', files: files as unknown as Prisma.InputJsonValue, checks, error: null } });
@@ -157,25 +172,24 @@ export class AmazonReportsService implements OnModuleInit {
 
   /** GST Monthly Reports: metadata "Done" → the zip Amazon made on the 5th. */
   private async mtr(page: Page, kind: 'MTR_B2B' | 'MTR_B2C', period: string): Promise<{ buf: Buffer; ext: string } | { wait: string }> {
-    if (!page.url().startsWith(GST_MONTHLY)) {
-      await page.goto(GST_MONTHLY, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      await page.waitForTimeout(3000);
-    }
     const q = `reportType=${REPORT_TYPE[kind]}&month=${MONTHS[Number(period.slice(5, 7)) - 1]}&year=${period.slice(0, 4)}`;
-    const meta = await fetchInPage(page, `${SC}/fba/gstreports/monthly-metadata?${q}`);
-    let status: string | null = null;
-    try { status = JSON.parse(meta.buf.toString('utf8')).reportStatus ?? null; } catch { throw new Error(`Amazon GST report status for ${kind} was not JSON (HTTP ${meta.status})`); }
+    const status = await this.mtrStatus(page, q, kind);
     if (status !== 'Done') return { wait: status ? `Amazon says "${status}"` : 'Amazon has not made it yet' };
     // The download answers 202 while Amazon prepares the file; ask again a few times.
     let file = await fetchInPage(page, `${SC}/fba/gstreports/monthly-download?${q}`);
-    for (let i = 0; i < 8 && file.buf.subarray(0, 2).toString() !== 'PK'; i++) {
+    for (let i = 0; i < 20 && file.buf.subarray(0, 2).toString() !== 'PK'; i++) {
       const text = file.buf.subarray(0, 2000).toString('utf8').trim();
       const link = /^https?:\/\/\S+$/.test(text) ? text : /"(https?:\/\/[^"]+)"/.exec(text)?.[1];
-      await page.waitForTimeout(link ? 500 : 5000);
+      await page.waitForTimeout(link ? 0 : 2000);
       file = await fetchInPage(page, link ?? `${SC}/fba/gstreports/monthly-download?${q}`);
     }
     if (file.buf.subarray(0, 2).toString() !== 'PK') throw new Error(`Amazon ${LABEL[kind]} download was not a zip (HTTP ${file.status}, ${file.type}, ${file.buf.length} bytes: ${JSON.stringify(file.buf.subarray(0, 80).toString('utf8'))})`);
     return { buf: file.buf, ext: 'zip' };
+  }
+
+  private async mtrStatus(page: Page, q: string, kind: string): Promise<string | null> {
+    const meta = await fetchInPage(page, `${SC}/fba/gstreports/monthly-metadata?${q}`);
+    try { return JSON.parse(meta.buf.toString('utf8')).reportStatus ?? null; } catch { throw new Error(`Amazon GST report status for ${kind} was not JSON (HTTP ${meta.status})`); }
   }
 
   /** Seller Fee Invoices: every row of the month → View → Amazon's document link → one zip. */
