@@ -30,7 +30,9 @@ export function totp(secret: string, now = Date.now()) {
 const BLOCKED = /(bank|payment|settlement|payout|manage-?users|user-?permissions|account-?settings\/(users|password))/i;
 /** Seller Hub Reports Centre is allowed even though its links name "Payment Reports" (owner, 25 Nov 2026: the bot downloads the Orders and Settled Transactions reports there). */
 const REPORTS_CENTRE = /^https:\/\/seller\.flipkart\.com\/index\.html#dashboard\/metrics\/report-centre(\?|$)/;
-export const isBlocked = (url: string) => !REPORTS_CENTRE.test(url) && BLOCKED.test(url);
+/** Amazon Payments → Reports Repository only (owner, 8 Dec 2026: the bot requests and downloads the Transaction report for the P&L). */
+const AMAZON_REPORTS_REPOSITORY = /^https:\/\/sellercentral\.amazon\.in\/payments\/reports-repository\/?([?#]|$)/;
+export const isBlocked = (url: string) => !REPORTS_CENTRE.test(url) && !AMAZON_REPORTS_REPOSITORY.test(url) && BLOCKED.test(url);
 const SECRETS: Record<string, () => string | undefined> = {
   OPS_EMAIL: () => config.opsUser.email,
   OPS_FLIPKART_PASSWORD: () => process.env.OPS_FLIPKART_PASSWORD,
