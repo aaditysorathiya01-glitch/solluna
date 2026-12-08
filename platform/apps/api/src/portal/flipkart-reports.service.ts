@@ -175,19 +175,12 @@ export class FlipkartReportsService implements OnModuleInit {
   /** react-dates calendar: the day cell's aria-label names the full date; step back a month if it is not shown. */
   private async pickDay(page: Page, date: string) {
     const { y, m, d } = ymd(date);
-    const cell = page.locator(`td[role="button"][aria-label*="${MONTHS[m - 1]} ${d}, ${y}"]`).first();
+    const cell = page.locator(`.CalendarMonth[data-visible="true"] td[role="button"][aria-label*="${MONTHS[m - 1]} ${d}, ${y}"]`).first();
     for (let i = 0; i < 14; i++) {
       if (await cell.isVisible().catch(() => false)) { await cell.click(); await page.waitForTimeout(500); return; }
-      const nav = page.locator('[aria-label*="previous month" i], .DayPickerNavigation_leftButton__horizontalDefault, div[type="prev"]').first();
-      if (await nav.isVisible().catch(() => false)) await nav.click({ timeout: 5000 }).catch(() => undefined);
-      else {
-        // Seller Hub draws its own "‹" (no label): it sits at the calendar's top-left, level with the month name
-        // (learned 8 Dec 2026).
-        const picker = await page.locator('.DayPicker').first().boundingBox();
-        const caption = await page.locator('.CalendarMonth[data-visible="true"] .CalendarMonth_caption').first().boundingBox();
-        if (!picker || !caption) break;
-        await page.mouse.click(picker.x + 16, caption.y + caption.height / 2);
-      }
+      // Seller Hub's "‹" has no size of its own (Playwright calls it hidden), so it is clicked in the page (8 Dec 2026).
+      const moved = await page.locator('[aria-label*="previous month" i]').first().evaluate((e) => { (e as HTMLElement).click(); return true; }).catch(() => false);
+      if (!moved) break;
       await page.waitForTimeout(600);
     }
     throw new Error(`Day ${date} not found in Flipkart's calendar`);
