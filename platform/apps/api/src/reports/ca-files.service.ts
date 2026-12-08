@@ -22,6 +22,9 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 export const monthLabel = (p: string) => `${MONTHS[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
 /** Last month in India. */
 export const lastMonthIst = (now = new Date()) => { const ist = new Date(now.getTime() + 5.5 * 3_600_000); return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() - 1, 1)).toISOString().slice(0, 7); };
+/** Firm name for file names: lower case, letters and digits only ("Infinite Multitrade Pvt. Ltd." → "infinitemultitrade"). */
+export const caZipName = (firm: string | null | undefined) =>
+  (firm ?? '').toLowerCase().replace(/\b(private|pvt|limited|ltd|llp|opc)\b\.?/g, '').replace(/[^a-z0-9]/g, '').slice(0, 60) || 'solluna';
 const Q = z.object({ mp: z.enum(['FLIPKART', 'AMAZON']).default('FLIPKART'), period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() });
 const EXT: Record<string, string> = { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx', 'application/zip': 'zip', 'application/pdf': 'pdf', 'text/csv': 'csv' };
 
@@ -59,6 +62,8 @@ export class CaFilesService {
     const entries = [];
     for (const f of files) entries.push({ name: `${mp === 'FLIPKART' ? 'Flipkart' : 'Amazon'} ${f.label} ${monthLabel(period)}.${EXT[f.mimeType ?? ''] ?? (f.fileName?.split('.').pop() || 'xlsx')}`, data: await this.storage.get(f.fileKey!) });
     await this.audit.log({ actor: user, action: 'ca.files_downloaded', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { mp, period, files: files.length } });
-    return { fileName: `SOLLUNA-CA-${mp === 'FLIPKART' ? 'Flipkart' : 'Amazon'}-${period}.zip`, buf: zip(entries) };
+    // Named after the client's firm (owner, 8 Dec 2026): infinitemultitrade-ca-amazon-2026-11.zip
+    const org = await this.db.organization.findUnique({ where: { id: orgId }, select: { legalName: true, brandName: true } });
+    return { fileName: `${caZipName(org?.legalName || org?.brandName)}-ca-${mp.toLowerCase()}-${period}.zip`, buf: zip(entries) };
   }
 }
