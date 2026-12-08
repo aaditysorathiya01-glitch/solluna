@@ -183,8 +183,8 @@ export class OrdersPlService implements OnModuleInit {
     return rows.map((r) => ({ period: r.periodMonth.toISOString().slice(0, 7), published: Boolean(r.publishedAt) })).filter((r) => !seen.has(r.period) && seen.add(r.period)).map((r) => ({ ...r, label: monthName(r.period) }));
   }
 
-  async view(user: AuthUser, orgId: string, period: string) {
-    const row = await this.row(user, orgId, period);
+  async view(user: AuthUser, orgId: string, period: string, mp?: string) {
+    const row = await this.row(user, orgId, period, mp === 'AMAZON' ? 'AMAZON' : 'FLIPKART');
     if (!row) return null;
     const base = { id: row.id, period, label: monthName(period), status: row.status, error: row.error, published: Boolean(row.publishedAt), meta: row.meta };
     if (row.status !== 'DONE' || !row.lines) return base;
@@ -321,8 +321,8 @@ export class OrdersPlService implements OnModuleInit {
   }
 
   /** Excel download (one month, staff or client). */
-  async xlsx(user: AuthUser, orgId: string, period: string) {
-    const row = await this.row(user, orgId, period);
+  async xlsx(user: AuthUser, orgId: string, period: string, mp?: string) {
+    const row = await this.row(user, orgId, period, mp === 'AMAZON' ? 'AMAZON' : 'FLIPKART');
     if (!row || row.status !== 'DONE' || !row.lines) throw new NotFoundException('No Flipkart profit report for this month');
     const v = await this.compute(orgId, row.periodMonth, row.lines as unknown as StoredLine[]);
     return { fileName: `SOLLUNA-Flipkart-${period}-orders-PL.xlsx`, buf: this.workbook(`Flipkart | ${monthName(period)} orders`, `Orders dated in ${monthName(period)}`, v) };
