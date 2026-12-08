@@ -97,6 +97,12 @@ export class AmazonReportsService implements OnModuleInit {
     try {
       const page = opened.holder.page;
       await this.bot.amazonLogin(page);
+      // The ops login can only be on one seller at a time: never file another seller's documents under this client.
+      const wrong = await this.wrongSeller(page, row.organizationId);
+      if (wrong) {
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', checks: { increment: 1 }, error: wrong } });
+        return;
+      }
       for (const f of files) if (!f.documentId) {
         const got = f.kind === 'FEE_INVOICE' ? await this.feeInvoices(page, row.period) : await this.mtr(page, f.kind, row.period);
         if ('buf' in got) { f.documentId = await this.save(row.organizationId, row.period, f, got.buf, got.ext); f.note = undefined; }
@@ -123,6 +129,22 @@ export class AmazonReportsService implements OnModuleInit {
     } finally { await opened.close(); }
   }
 
+  /**
+   * Which seller the ops login is on (Seller Central's account switcher shows the store name) against this client's Amazon
+   * account: its store name, else the organisation's brand / legal name. Returns the reason when they do not match.
+   */
+  private async wrongSeller(page: Page, orgId: string): Promise<string | null> {
+    const label = page.locator('.dropdown-account-switcher-header-label-global').first();
+    const shown = (await label.innerText({ timeout: 20_000 }).catch(() => '')).trim();
+    if (!shown) return 'Could not read which Amazon seller the ops login is on; nothing was downloaded';
+    const org = await this.db.organization.findUnique({ where: { id: orgId }, select: { legalName: true, brandName: true, marketplaceAccounts: { where: { marketplace: 'AMAZON' }, select: { storeName: true } } } });
+    const norm = (x: string | null | undefined) => (x ?? '').toLowerCase().replace(/\b(private|pvt|limited|ltd|llp|india|opc)\b/g, '').replace(/[^a-z0-9]/g, '');
+    const seller = norm(shown);
+    const names = [org?.marketplaceAccounts[0]?.storeName, org?.brandName, org?.legalName].map(norm).filter((n) => n.length >= 5);
+    if (names.some((n) => seller.includes(n) || n.includes(seller))) return null;
+    return `The ops login is on the Amazon seller "${shown}", not this client's account (${org?.marketplaceAccounts[0]?.storeName || org?.brandName || org?.legalName}); nothing was downloaded. The bot cannot switch Amazon sellers yet.`;
+  }
+
   /** GST Monthly Reports: metadata "Done" → the zip Amazon made on the 5th. */
   private async mtr(page: Page, kind: 'MTR_B2B' | 'MTR_B2C', period: string): Promise<{ buf: Buffer; ext: string } | { wait: string }> {
     if (!page.url().startsWith(GST_MONTHLY)) {
@@ -134,8 +156,15 @@ export class AmazonReportsService implements OnModuleInit {
     let status: string | null = null;
     try { status = JSON.parse(meta.buf.toString('utf8')).reportStatus ?? null; } catch { throw new Error(`Amazon GST report status for ${kind} was not JSON (HTTP ${meta.status})`); }
     if (status !== 'Done') return { wait: status ? `Amazon says "${status}"` : 'Amazon has not made it yet' };
-    const file = await fetchInPage(page, `${SC}/fba/gstreports/monthly-download?${q}`);
-    if (file.status !== 200 || file.buf.subarray(0, 2).toString() !== 'PK') throw new Error(`Amazon ${LABEL[kind]} download was not a zip (HTTP ${file.status}, ${file.type})`);
+    // The download answers 202 while Amazon prepares the file; ask again a few times.
+    let file = await fetchInPage(page, `${SC}/fba/gstreports/monthly-download?${q}`);
+    for (let i = 0; i < 8 && file.buf.subarray(0, 2).toString() !== 'PK'; i++) {
+      const text = file.buf.subarray(0, 2000).toString('utf8').trim();
+      const link = /^https?:\/\/\S+$/.test(text) ? text : /"(https?:\/\/[^"]+)"/.exec(text)?.[1];
+      await page.waitForTimeout(link ? 500 : 5000);
+      file = await fetchInPage(page, link ?? `${SC}/fba/gstreports/monthly-download?${q}`);
+    }
+    if (file.buf.subarray(0, 2).toString() !== 'PK') throw new Error(`Amazon ${LABEL[kind]} download was not a zip (HTTP ${file.status}, ${file.type}, ${file.buf.length} bytes: ${JSON.stringify(file.buf.subarray(0, 80).toString('utf8'))})`);
     return { buf: file.buf, ext: 'zip' };
   }
 
