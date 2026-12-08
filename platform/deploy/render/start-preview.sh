@@ -7,7 +7,12 @@ WEB_PORT="${PORT:-3000}"
 # NEON_DATABASE_URL set: move to Neon. The first start copies every row from the old database and checks the
 # counts; only a complete, verified copy switches DATABASE_URL. Later starts never touch the old database.
 if [ -n "${NEON_DATABASE_URL:-}" ]; then
-  NEON_URL="${NEON_DATABASE_URL/-pooler./.}" # migrations need the direct (non-pooled) host
+  # Accept the value as pasted from Neon (e.g. wrapped in psql '...' or quotes); keep only the URL itself.
+  NEON_URL="$(printf '%s' "$NEON_DATABASE_URL" | grep -oE "postgres(ql)?://[^'\" ]+" | head -n1 || true)"
+  NEON_URL="${NEON_URL/-pooler./.}" # migrations need the direct (non-pooled) host
+  NEON_URL="$(printf '%s' "$NEON_URL" | sed -E 's/([?&])channel_binding=[^&]*&?/\1/; s/[?&]$//')"
+  if [ -z "$NEON_URL" ]; then echo "[db] NEON_DATABASE_URL has no postgresql:// URL in it"
+  else case "$NEON_URL" in *\?*) ;; *) NEON_URL="$NEON_URL?sslmode=require" ;; esac; fi
   if DATABASE_URL="$NEON_URL" node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma \
     && OLD_DATABASE_URL="$DATABASE_URL" NEW_DATABASE_URL="$NEON_URL" node apps/api/prisma/copy-db.mjs; then
     export DATABASE_URL="$NEON_URL"
