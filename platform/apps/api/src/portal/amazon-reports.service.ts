@@ -34,6 +34,14 @@ const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 
 const RETRY_H = 6;
 const GIVE_UP_DAYS = 7;
 
+/** The first promise that gives a URL (failures and nulls are skipped); null when none does. */
+function firstUrl(ps: Promise<string | null>[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    let left = ps.length;
+    for (const p of ps) p.then((u) => { if (u) resolve(u); else if (--left === 0) resolve(null); }, () => { if (--left === 0) resolve(null); });
+  });
+}
+
 /** GET inside the Seller Central tab (its own cookies); the body comes back as base64. */
 async function fetchInPage(page: Page, url: string) {
   const r = await page.evaluate(async (u) => {
@@ -107,6 +115,8 @@ export class AmazonReportsService implements OnModuleInit {
         const got = f.kind === 'FEE_INVOICE' ? await this.feeInvoices(page, row.period) : await this.mtr(page, f.kind, row.period);
         if ('buf' in got) { f.documentId = await this.save(row.organizationId, row.period, f, got.buf, got.ext); f.note = undefined; }
         else f.note = got.wait;
+        // Kept at once: a later file failing must not lose (and so re-download) this one.
+        await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue } });
       }
       const checks = row.checks + 1;
       if (files.every((f) => f.documentId)) {
@@ -179,9 +189,18 @@ export class AmazonReportsService implements OnModuleInit {
     const ctx = page.context();
     const entries: { name: string; data: Buffer }[] = [];
     for (const r of mine) {
-      const link = ctx.waitForEvent('request', { predicate: (q) => q.url().includes('/documents/download/'), timeout: 45_000 });
+      // "View" posts view-seller-fee-invoice-execute, then opens Amazon's /documents/download/ link (a download or a new
+      // tab); whichever shows the link first is used.
+      const T = 45_000;
+      const isDoc = (u: string) => u.includes('/documents/download/');
+      const fromResp = page.waitForResponse((x) => x.url().includes('view-seller-fee-invoice-execute'), { timeout: T })
+        .then(async (x) => { const t = (await x.text()).replace(/\\\//g, '/'); const m = /(https?:\/\/[^"'\s]*\/documents\/download\/[^"'\s]+|\/documents\/download\/[^"'\s]+)/.exec(t); return m ? new URL(m[1], SC).href : null; });
+      const fromDownload = page.waitForEvent('download', { timeout: T }).then((d) => (isDoc(d.url()) ? d.url() : null));
+      const fromRequest = ctx.waitForEvent('request', { predicate: (q) => isDoc(q.url()), timeout: T }).then((q) => q.url());
+      const fromTab = ctx.waitForEvent('page', { timeout: T }).then(async (p) => { await p.waitForURL((u) => isDoc(u.toString()), { timeout: 20_000 }).catch(() => undefined); return isDoc(p.url()) ? p.url() : null; });
       await buttons.nth(r.i).click({ timeout: 15_000 });
-      const url = (await link).url();
+      const url = await firstUrl([fromResp, fromDownload, fromRequest, fromTab]);
+      if (!url) throw new Error(`Amazon gave no download link for fee invoice ${r.inv}`);
       for (const p of ctx.pages()) if (p !== page) await p.close().catch(() => undefined);
       const file = await fetchInPage(page, url);
       if (file.status !== 200 || file.buf.length < 20) throw new Error(`Amazon fee invoice ${r.inv} download failed (HTTP ${file.status})`);
