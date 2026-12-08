@@ -1,6 +1,6 @@
 'use client';
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { uploadFile } from './Chat';
 
@@ -55,6 +55,51 @@ function PendingNote() {
   return <p className="rounded-xl border border-sun/30 bg-sun/10 px-4 py-2 text-sm text-ink-2" data-testid="pl-pending">{monthLabelOf(w.pending)} profit report: ready after {w.readyOn}. The marketplace settles {MONTH_NAMES[Number(w.pending.slice(5, 7)) - 1]} orders until the 20th; the report is built once every order is settled.</p>;
 }
 
+type Coverage = { ready: string[]; missing: string[]; fetching: string[]; review: string[]; empty: string[]; failed: string[]; pending: string | null };
+const listMonths = (ps: string[]) => [...ps].sort().map(monthLabelOf).join(', ');
+
+/**
+ * Months of the chosen period that are not on the website yet (owner, 8 Dec 2026): asked from Flipkart once, one month
+ * at a time, then kept. The page checks every 30 seconds and shows each month as soon as it arrives.
+ */
+function useMonthFetch(q: string) {
+  const [cov, setCov] = useState<Coverage | null>(null);
+  const [err, setErr] = useState('');
+  const [reload, setReload] = useState(0);
+  const readyCount = useRef<number | null>(null);
+  useEffect(() => {
+    setCov(null); setErr(''); readyCount.current = null;
+    if (!q) return;
+    let stop = false; let asked = false; let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        let c = await api<Coverage>(`/reports/orders-pl/coverage?${q}`);
+        if (c.missing.length && !asked) { asked = true; c = await api<Coverage>(`/reports/orders-pl/fetch?${q}`, { method: 'POST' }); }
+        if (stop) return;
+        if (readyCount.current !== null && c.ready.length > readyCount.current) setReload((r) => r + 1);
+        readyCount.current = c.ready.length;
+        setCov(c);
+        if (c.fetching.length || c.missing.length) timer = setTimeout(load, 30_000);
+      } catch (e) { if (!stop) setErr((e as Error).message); }
+    };
+    void load();
+    return () => { stop = true; if (timer) clearTimeout(timer); };
+  }, [q]);
+  return { cov, err, reload };
+}
+
+function MonthFetchNote({ cov, err }: { cov: Coverage | null; err: string }) {
+  if (err) return <p className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{err}</p>;
+  if (!cov) return null;
+  const wait = [...cov.fetching, ...cov.missing];
+  const notes: React.ReactNode[] = [];
+  if (wait.length) notes.push(<p key="w" className="rounded-xl border border-sun/40 bg-sun/10 px-4 py-3 text-sm text-ink-2" data-testid="pl-fetching" role="status"><b>Getting {listMonths(wait)} from Flipkart.</b> First time only: your report will be ready in about {Math.min(5 * wait.length, 30)}–{Math.min(10 * wait.length, 45)} minutes. This page updates by itself; once fetched, these months stay saved and open instantly.</p>);
+  if (cov.review.length) notes.push(<p key="r" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.review)}: your manager is checking the report; it shows here once shared.</p>);
+  if (cov.empty.length) notes.push(<p key="e" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.empty)}: no Flipkart orders in this month.</p>);
+  if (cov.failed.length) notes.push(<p key="f" className="rounded-xl border border-ink/15 bg-ivory px-4 py-2 text-sm text-ink-2">{listMonths(cov.failed)}: Flipkart did not give this report. Ask in Manager Chat and we will get it.</p>);
+  return notes.length ? <div className="space-y-2">{notes}</div> : null;
+}
+
 /** Client Reports: marketplace (Flipkart / Amazon / both) and any period (owner, 25 Nov 2026). */
 export function ClientFlipkartProfit() {
   const [months, setMonths] = useState<{ period: string; label: string }[] | null>(null);
@@ -74,6 +119,8 @@ export function ClientFlipkartProfit() {
     return null;
   }, [months, preset, custom]);
   const clamped = range ? { from: range.from < win.min ? win.min : range.from, to: range.to > win.max ? win.max : range.to } : null;
+  const fetchQ = clamped && mp !== 'AMAZON' ? `from=${clamped.from}&to=${clamped.to}&mp=${mp}` : '';
+  const { cov, err, reload } = useMonthFetch(fetchQ);
   if (!months) return null;
   if (!months.length) return (
     <section className="card p-6" aria-label="Profit report">
@@ -114,7 +161,8 @@ export function ClientFlipkartProfit() {
         )}
       </div>
       <PendingNote />
-      {clamped && <OrdersPlDashboard key={q} paths={{ view: `/reports/orders-pl/range?${q}`, xlsx: `/api/reports/orders-pl/range.xlsx?${q}`, cost: `/reports/orders-pl/cost?period=${clamped.to.slice(0, 7)}`, sku: '/reports/orders-pl/sku-item' }} period={clamped.to.slice(0, 7)} />}
+      <MonthFetchNote cov={cov} err={err} />
+      {clamped && <OrdersPlDashboard key={q} reloadKey={reload} paths={{ view: `/reports/orders-pl/range?${q}`, xlsx: `/api/reports/orders-pl/range.xlsx?${q}`, cost: `/reports/orders-pl/cost?period=${clamped.to.slice(0, 7)}`, sku: '/reports/orders-pl/sku-item' }} period={clamped.to.slice(0, 7)} />}
     </div>
   );
 }

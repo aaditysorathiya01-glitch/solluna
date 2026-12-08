@@ -1,4 +1,3 @@
-import { plWindow } from '../reports/pl-window';
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
@@ -24,9 +23,8 @@ import type { AmazonReportsService } from './amazon-reports.service';
  * CA files (owner, 25 Nov 2026), same method from the 5th: Tax Reports → GSTR return report, Sales Report and TDS for the
  * whole of last month; they go into the client's CA pack and the CA pipeline's team step is completed.
  */
-type Kind = 'ORDERS' | 'SETTLEMENT' | 'GSTR' | 'SALES' | 'TDS';
-type Purpose = 'PL' | 'CA';
-interface FileSpec { kind: Kind; from: string; to: string; requestedAt?: string; documentId?: string }
+import { filesFor, type FileSpec, type Kind, type Purpose } from './flipkart-files';
+export { filesFor };
 const RC = 'https://seller.flipkart.com/index.html#dashboard/metrics/report-centre?query=';
 const link = (type: string | null, sub: string | null) => RC + encodeURIComponent(JSON.stringify({
   one_time_request: { reportGroup: null, reportName: null, enable: true, status: null },
@@ -46,17 +44,6 @@ const rowRange = (f: FileSpec) => { const a = ymd(f.from), b = ymd(f.to); return
 /** Backoff after a request: 2, 10, 30 minutes, then every 30 minutes; give up after 48 hours. */
 const WAIT_MIN = [2, 10, 30];
 
-export function filesFor(period: string, purpose: Purpose = 'PL'): FileSpec[] {
-  const y = Number(period.slice(0, 4)), m = Number(period.slice(5, 7));
-  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
-  const next = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7);
-  if (purpose === 'CA') return (['GSTR', 'SALES', 'TDS'] as Kind[]).map((kind) => ({ kind, from: `${period}-01`, to: last }));
-  return [
-    { kind: 'ORDERS', from: `${period}-01`, to: last },
-    { kind: 'SETTLEMENT', from: `${period}-01`, to: last },
-    { kind: 'SETTLEMENT', from: `${next}-01`, to: `${next}-20` },
-  ];
-}
 
 /** The month to fetch on a given day (IST): last month — P&L files from the 25th (100% settled), CA files from the 5th. */
 export function dueMonth(now = new Date(), purpose: Purpose = 'PL') {
@@ -93,29 +80,9 @@ export class FlipkartReportsService implements OnModuleInit {
         const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'FLIPKART', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
         for (const o of orgs) await this.db.reportFetch.upsert({ where: { organizationId_marketplace_purpose_period: { organizationId: o.organizationId, marketplace: 'FLIPKART', purpose, period } }, create: { organizationId: o.organizationId, purpose, period, files: filesFor(period, purpose) as unknown as Prisma.InputJsonValue }, update: {} });
       }
-      await this.backfill(now);
       const due = await this.db.reportFetch.findMany({ where: { marketplace: 'FLIPKART', status: { in: ['REQUEST', 'WAITING'] }, nextAt: { lte: now } }, orderBy: { nextAt: 'asc' }, take: 3 });
       for (const f of due) await this.run(f.id).catch((e) => this.log.warn(`fetch ${f.id}: ${(e as Error).message}`));
     } finally { this.running = false; }
-  }
-
-  /**
-   * Last 12 months on the website (owner, 8 Dec 2026): every settled month of the window that has no profit report and was
-   * never fetched is fetched, newest first, one month at a time per client (Reports Centre is not flooded).
-   */
-  private async backfill(now: Date) {
-    const w = plWindow(now);
-    const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'FLIPKART', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
-    for (const { organizationId } of orgs) {
-      const fetches = await this.db.reportFetch.findMany({ where: { organizationId, marketplace: 'FLIPKART', purpose: 'PL' }, select: { period: true, status: true } });
-      if (fetches.some((f) => f.status === 'REQUEST' || f.status === 'WAITING')) continue;
-      const reports = await this.db.ordersPl.findMany({ where: { organizationId, marketplace: 'FLIPKART', periodMonth: { gte: new Date(`${w.first}-01T00:00:00Z`) } }, select: { periodMonth: true } });
-      const have = new Set([...fetches.map((f) => f.period), ...reports.map((r) => r.periodMonth.toISOString().slice(0, 7))]);
-      const period = w.months.find((p) => !have.has(p));
-      if (!period) continue;
-      await this.db.reportFetch.create({ data: { organizationId, purpose: 'PL', period, files: filesFor(period, 'PL') as unknown as Prisma.InputJsonValue } });
-      await this.audit.log({ action: 'portal_bot.report_fetch', entity: 'ReportFetch', organizationId, after: { period, purpose: 'PL', by: 'backfill-12-months' } });
-    }
   }
 
   /** Super admin: start (or restart) a month for one client now. */
