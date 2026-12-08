@@ -22,6 +22,7 @@ if [ -n "${NEON_DATABASE_URL:-}" ]; then
   fi
 fi
 node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma
+node apps/api/prisma/bot-admin.mjs || true # preview automation login (owner, 8 Dec 2026)
 # 512 MB instance: cap each Node heap so the two servers fit together.
 PORT=4000 node --max-old-space-size=180 apps/api/dist/apps/api/src/main.js &
 (cd apps/web && PORT="$WEB_PORT" API_URL=http://127.0.0.1:4000 node --max-old-space-size=200 ../../node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 0.0.0.0) &
