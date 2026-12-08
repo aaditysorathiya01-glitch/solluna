@@ -217,7 +217,7 @@ export function OrdersPlDashboard({ paths, months, period, onPeriod, staffAction
           <Kpi label="Orders" value={num(f.overall.orders)} sub={`${num(f.overall.units)} units`} />
           <Kpi label="Delivered & kept" value={p1(pct(f.notReturned.orders, f.overall.orders))} sub={`${num(f.notReturned.orders)} orders`} />
           <Kpi label="Returns + RTO" value={p1(pct(f.returned.orders + f.returnRequested.orders + f.courierReturn.orders, f.overall.orders))} sub={`${num(f.returned.orders + f.returnRequested.orders + f.courierReturn.orders)} orders`} tone="warn" />
-          <Kpi label="Bank settlement" value={inr(s.profit.settlement)} sub="after Flipkart fees & refunds" />
+          <Kpi label="Bank settlement" value={inr(s.profit.settlement)} sub={`after ${v.mp === 'AMAZON' ? 'Amazon' : v.mp === 'ALL' ? 'marketplace' : 'Flipkart'} fees & refunds`} />
           <Kpi label="Purchase cost" value={inr(s.profit.purchase)} sub="net units × item cost" />
           <Kpi label="Profit before ads" value={inr(s.profit.profit)} sub={s.profit.profitPctOnPurchase === null ? '—' : `${s.profit.profitPctOnPurchase}% on purchase · ${p1(marginOnSale)} of settlement`} tone={s.profit.profit >= 0 ? 'good' : 'bad'} />
         </div>
@@ -226,7 +226,7 @@ export function OrdersPlDashboard({ paths, months, period, onPeriod, staffAction
       {(s.missingCost.length > 0 || s.pending.items > 0 || v.meta?.complete === false) && (
         <div className="space-y-1 rounded-2xl border border-sun/40 bg-sun/10 p-4 text-sm text-ink-2" role="status">
           {s.missingCost.length > 0 && <p><b>Purchase cost missing</b> for {s.missingCost.join(', ')}: their profit is not counted yet. Add the cost below.</p>}
-          {s.pending.items > 0 && <p><b>{num(s.pending.items)} order item(s)</b> are not settled by Flipkart yet: counted in orders, not in amounts.</p>}
+          {s.pending.items > 0 && <p><b>{num(s.pending.items)} order item(s)</b> are not settled by {v.mp === 'AMAZON' ? 'Amazon' : v.mp === 'ALL' ? 'the marketplace' : 'Flipkart'} yet: counted in orders, not in amounts.</p>}
           {v.meta?.complete === false && <p>Settlements are included up to {dmy(v.meta.settledThrough)}; the month is complete once settlements up to {dmy(v.meta.recommendedThrough)} are added.</p>}
         </div>
       )}

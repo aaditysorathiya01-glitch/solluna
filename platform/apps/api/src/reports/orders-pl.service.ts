@@ -14,6 +14,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { readXlsx } from './xlsx';
 import { writeXlsx } from './xlsx-writer';
 import { periodDate } from './reports.service';
+import { amazonToFlipkartShape, mergeAmazonTransactions, parseAmazonOrders, parseAmazonTransactions, rangeFromName } from './amazon-orders-pl';
 import { buildLines, bySku, byItem, mergeSettlements, parseOrdersReport, parseSettlement, skuKey, storeLines, suggestItem, summarize, type PlLine, type SettlementFile, type StoredLine } from './flipkart-orders-pl';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -62,17 +63,23 @@ export class OrdersPlService implements OnModuleInit {
     const { documentIds } = parse(StartSchema, input);
     const docs = await this.db.document.findMany({ where: { id: { in: documentIds }, organizationId: orgId, deletedAt: null } });
     if (docs.length !== new Set(documentIds).size) throw new NotFoundException('One of the files was not found for this client');
-    if (docs.filter((d) => d.kind === 'FLIPKART_ORDERS_REPORT').length !== 1) throw new BadRequestException('Add exactly one Flipkart Orders report');
-    if (!docs.some((d) => d.kind === 'FLIPKART_SETTLEMENT_REPORT')) throw new BadRequestException('Add the Flipkart Settlement report(s)');
-    const row = await this.db.ordersPl.create({ data: { organizationId: orgId, periodMonth: periodDate(period), documentIds, startedById: user.id } });
+    const marketplace = docs.some((d) => d.kind.startsWith('AMAZON_')) ? 'AMAZON' : 'FLIPKART';
+    if (marketplace === 'AMAZON') {
+      if (docs.filter((d) => d.kind === 'AMAZON_ORDERS_REPORT').length !== 1) throw new BadRequestException('Add exactly one Amazon All Orders report');
+      if (!docs.some((d) => d.kind === 'AMAZON_TRANSACTION_REPORT')) throw new BadRequestException('Add the Amazon Transaction report (Payments → Reports Repository)');
+    } else {
+      if (docs.filter((d) => d.kind === 'FLIPKART_ORDERS_REPORT').length !== 1) throw new BadRequestException('Add exactly one Flipkart Orders report');
+      if (!docs.some((d) => d.kind === 'FLIPKART_SETTLEMENT_REPORT')) throw new BadRequestException('Add the Flipkart Settlement report(s)');
+    }
+    const row = await this.db.ordersPl.create({ data: { organizationId: orgId, marketplace, periodMonth: periodDate(period), documentIds, startedById: user.id } });
     await this.audit.log({ actor: user, action: 'report.orders_pl_import', entity: 'OrdersPl', entityId: row.id, organizationId: orgId, after: { period, files: docs.length } });
     setImmediate(() => this.tick().catch((e) => this.log.error(e)));
     return { id: row.id, status: row.status };
   }
 
   /** Portal bot: the files it downloaded → build the month (draft; the team reviews and publishes). */
-  async startSystem(orgId: string, period: string, documentIds: string[]) {
-    const row = await this.db.ordersPl.create({ data: { organizationId: orgId, periodMonth: periodDate(period), documentIds, startedById: 'portal-bot' } });
+  async startSystem(orgId: string, period: string, documentIds: string[], marketplace: 'FLIPKART' | 'AMAZON' = 'FLIPKART') {
+    const row = await this.db.ordersPl.create({ data: { organizationId: orgId, marketplace, periodMonth: periodDate(period), documentIds, startedById: 'portal-bot' } });
     await this.audit.log({ action: 'report.orders_pl_import', entity: 'OrdersPl', entityId: row.id, organizationId: orgId, after: { period, files: documentIds.length, by: 'portal-bot' } });
     setImmediate(() => this.tick().catch((e) => this.log.error(e)));
     return row.id;
@@ -96,26 +103,41 @@ export class OrdersPlService implements OnModuleInit {
     const period = row.periodMonth.toISOString().slice(0, 7);
     try {
       const docs = await this.db.document.findMany({ where: { id: { in: row.documentIds } } });
-      const ordersDoc = docs.find((d) => d.kind === 'FLIPKART_ORDERS_REPORT')!;
-      const orders = parseOrdersReport(readXlsx(await this.storage.get(ordersDoc.fileKey)));
       const settlements: SettlementFile[] = [];
-      for (const d of docs.filter((x) => x.kind === 'FLIPKART_SETTLEMENT_REPORT')) settlements.push(parseSettlement(readXlsx(await this.storage.get(d.fileKey))));
-      const lines = storeLines(orders, mergeSettlements(settlements), period);
+      let lines: StoredLine[];
+      const notes: string[] = [];
+      if (row.marketplace === 'AMAZON') {
+        // Amazon (owner, 8 Dec 2026): All Orders .txt + Transaction .csv, mapped to the same order-wise lines.
+        const text = async (kind: string) => Promise.all(docs.filter((d) => d.kind === kind).map(async (d) => ({ d, t: (await this.storage.get(d.fileKey)).toString('utf8') })));
+        const [ordersFile] = await text('AMAZON_ORDERS_REPORT');
+        const txs = (await text('AMAZON_TRANSACTION_REPORT')).map(({ d, t }) => ({ ...parseAmazonTransactions(t), ...rangeFromName(d.fileName) }));
+        const tx = mergeAmazonTransactions(txs);
+        const shaped = amazonToFlipkartShape(parseAmazonOrders(ordersFile.t), tx);
+        lines = storeLines(shaped.orders, shaped.settle, period);
+        settlements.push(...txs);
+        for (const u of tx.unassigned) notes.push(`${u.type} "${u.description}" ₹${u.total.toFixed(2)} has no order ID: not counted in any order`);
+      } else {
+        const ordersDoc = docs.find((d) => d.kind === 'FLIPKART_ORDERS_REPORT')!;
+        const orders = parseOrdersReport(readXlsx(await this.storage.get(ordersDoc.fileKey)));
+        for (const d of docs.filter((x) => x.kind === 'FLIPKART_SETTLEMENT_REPORT')) settlements.push(parseSettlement(readXlsx(await this.storage.get(d.fileKey))));
+        lines = storeLines(orders, mergeSettlements(settlements), period);
+      }
       if (!lines.length) throw new Error(`The Orders report has no orders dated in ${monthName(period)}`);
       const covered = settlements.map((s) => s.to ?? '').sort().pop() ?? '';
       const meta = {
         settlements: settlements.map((s) => ({ from: s.from, to: s.to, rows: s.rows })).sort((a, b) => (a.from ?? '').localeCompare(b.from ?? '')),
         orderRows: lines.length, settledThrough: covered || null, recommendedThrough: nextMonth20(period),
         complete: Boolean(covered) && covered >= nextMonth20(period),
+        ...(notes.length ? { notes } : {}),
       };
-      const earlier = await this.db.ordersPl.findFirst({ where: { organizationId: row.organizationId, periodMonth: row.periodMonth, publishedAt: { not: null }, id: { not: id } } });
+      const earlier = await this.db.ordersPl.findFirst({ where: { organizationId: row.organizationId, marketplace: row.marketplace, periodMonth: row.periodMonth, publishedAt: { not: null }, id: { not: id } } });
       // Older months the bot fetched (client asked for them, owner 8 Dec 2026) go straight to the client; last month is
       // still reviewed and published by the manager.
       const auto = earlier || (row.startedById === 'portal-bot' && period < plWindow().lastDue);
       await this.db.ordersPl.update({ where: { id }, data: { status: 'DONE', lines: lines as unknown as Prisma.InputJsonValue, meta, finishedAt: new Date(), ...(auto ? { publishedAt: new Date(), publishedById: row.startedById } : {}) } });
       const v = await this.compute(row.organizationId, row.periodMonth, lines);
       if (v.summary.missingCost.length) {
-        await this.agent.enqueue(row.organizationId, `The ${monthName(period)} Flipkart profit report is being prepared. Purchase cost per unit is missing for ${v.summary.missingCost.length} item(s): ${v.summary.missingCost.slice(0, 15).join('; ')}${v.summary.missingCost.length > 15 ? ' …' : ''}. Ask the client for each item's purchase cost per single unit (₹). They can also enter or edit them in Reports → Purchase cost.`);
+        await this.agent.enqueue(row.organizationId, `The ${monthName(period)} ${row.marketplace === 'AMAZON' ? 'Amazon' : 'Flipkart'} profit report is being prepared. Purchase cost per unit is missing for ${v.summary.missingCost.length} item(s): ${v.summary.missingCost.slice(0, 15).join('; ')}${v.summary.missingCost.length > 15 ? ' …' : ''}. Ask the client for each item's purchase cost per single unit (₹). They can also enter or edit them in Reports → Purchase cost.`);
       }
     } catch (e) {
       await this.db.ordersPl.update({ where: { id }, data: { status: 'FAILED', error: (e as Error).message.slice(0, 300), finishedAt: new Date() } });
@@ -148,9 +170,9 @@ export class OrdersPlService implements OnModuleInit {
     return { lines, summary: summarize(lines), items, skus };
   }
 
-  private async row(user: AuthUser, orgId: string, period: string) {
+  private async row(user: AuthUser, orgId: string, period: string, marketplace: 'FLIPKART' | 'AMAZON' = 'FLIPKART') {
     await this.access.assertOrg(user, orgId);
-    return this.db.ordersPl.findFirst({ where: { organizationId: orgId, periodMonth: periodDate(period), ...(user.type === 'CUSTOMER' ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' } });
+    return this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace, periodMonth: periodDate(period), ...(user.type === 'CUSTOMER' ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' } });
   }
 
   /** Months with a report (client: published only). */
@@ -267,14 +289,15 @@ export class OrdersPlService implements OnModuleInit {
     return { rows: [...latest.values()], lines, summary: summarize(lines), items, skus, meta: { settlements: uniq, complete, settledThrough: uniq.at(-1)?.to ?? null, recommendedThrough: nextMonth20(to.slice(0, 7)) } };
   }
 
-  async publish(user: AuthUser, orgId: string, period: string) {
+  async publish(user: AuthUser, orgId: string, period: string, mp?: string) {
     if (user.type !== 'STAFF') throw new ForbiddenException();
-    const row = await this.row(user, orgId, period);
+    const marketplace = mp === 'AMAZON' ? 'AMAZON' : 'FLIPKART';
+    const row = await this.row(user, orgId, period, marketplace);
     if (!row || row.status !== 'DONE') throw new BadRequestException('Import the month first');
     await this.db.ordersPl.update({ where: { id: row.id }, data: { publishedAt: new Date(), publishedById: user.id } });
     await this.audit.log({ actor: user, action: 'report.orders_pl_published', entity: 'OrdersPl', entityId: row.id, organizationId: orgId, after: { period } });
-    await this.dispatch.emit({ type: 'report.published', organizationId: orgId, title: `${monthName(period)} Flipkart profit report`, body: 'Your order-wise Flipkart profit for the month is ready in Reports.', data: { period } });
-    await this.agent.enqueue(orgId, `The ${monthName(period)} Flipkart profit report is published in Reports (orders of the month, Flipkart's bank settlement minus purchase cost per item). Tell the client briefly; they can edit purchase costs there and the profit updates at once.`);
+    await this.dispatch.emit({ type: 'report.published', organizationId: orgId, title: `${monthName(period)} ${marketplace === 'AMAZON' ? 'Amazon' : 'Flipkart'} profit report`, body: `Your order-wise ${marketplace === 'AMAZON' ? 'Amazon' : 'Flipkart'} profit for the month is ready in Reports.`, data: { period } });
+    await this.agent.enqueue(orgId, `The ${monthName(period)} ${marketplace === 'AMAZON' ? 'Amazon' : 'Flipkart'} profit report is published in Reports (orders of the month, the marketplace's bank settlement minus purchase cost per item). Tell the client briefly; they can edit purchase costs there and the profit updates at once.`);
     return { published: true };
   }
 

@@ -72,7 +72,7 @@ export class OpsReportsController {
   @Post(':orgId/:period/orders-pl') oplStart(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Param('period') p: string, @Body() b: unknown) { return this.opl.start(u, o, p, b); }
   @Get(':orgId/:period/orders-pl') oplView(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Param('period') p: string) { return this.opl.view(u, o, p); }
   @Get(':orgId/:period/orders-pl.xlsx') async oplXlsx(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Param('period') p: string, @Res() res: Response) { sendXlsx(res, await this.opl.xlsx(u, o, p)); }
-  @Post(':orgId/:period/orders-pl/publish') @HttpCode(200) oplPublish(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Param('period') p: string) { return this.opl.publish(u, o, p); }
+  @Post(':orgId/:period/orders-pl/publish') @HttpCode(200) oplPublish(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Param('period') p: string, @Query('mp') mp?: string) { return this.opl.publish(u, o, p, mp); }
   @Put(':orgId/:period/orders-pl/cost') oplCost(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Param('period') p: string, @Body() b: unknown) { return this.opl.setCost(u, o, p, b); }
   @Put(':orgId/orders-pl/sku-item') oplSku(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.opl.setSkuItem(u, o, b); }
 
