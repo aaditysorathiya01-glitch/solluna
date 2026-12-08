@@ -1,6 +1,7 @@
 import { PortalBotService } from '../portal/portal-bot.service';
 import { FlipkartMappingService } from '../portal/flipkart-mapping.service';
 import { FlipkartReportsService } from '../portal/flipkart-reports.service';
+import { AmazonReportsService } from '../portal/amazon-reports.service';
 import { FlipkartListingService } from '../portal/flipkart-listing.service';
 import { TestClientPurgeService } from '../admin/test-client-purge.service';
 import { Body, Controller, Get, HttpCode, MessageEvent, Param, Patch, Post, Query, Sse } from '@nestjs/common';
@@ -84,7 +85,7 @@ export class OpsChatController {
 @Controller('admin')
 @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER')
 export class AdminClientsController {
-  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService) {}
+  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService) {}
 
   /** Portal bot probe (super admin): run a few steps in Seller Hub / Seller Central and get screenshots back. */
   @Post('portal-bot/probe') @HttpCode(200) @StaffOnly('SUPER_ADMIN') probe(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.bot.startProbe(u, body); }
@@ -92,7 +93,11 @@ export class AdminClientsController {
 
   /** Flipkart mapping bot (safety mode): runs stop before Submit; the owner approves or rejects each run here. */
   /** Flipkart report files (Orders + Settled Transactions) for a month: start now / list. */
-  @Post('portal-bot/reports') @HttpCode(200) @StaffOnly('SUPER_ADMIN') fetchReports(@CurrentUser() u: AuthUser, @Body() b: { organizationId?: string; period?: string; purpose?: 'PL' | 'CA' }) { return this.fkReports.start(u, String(b?.organizationId ?? ''), String(b?.period ?? ''), b?.purpose ?? 'PL'); }
+  /** marketplace AMAZON = Amazon CA files (MTR B2B/B2C + seller fee invoices); otherwise Flipkart (purpose PL or CA). */
+  @Post('portal-bot/reports') @HttpCode(200) @StaffOnly('SUPER_ADMIN') fetchReports(@CurrentUser() u: AuthUser, @Body() b: { organizationId?: string; period?: string; purpose?: 'PL' | 'CA'; marketplace?: 'FLIPKART' | 'AMAZON' }) {
+    if (b?.marketplace === 'AMAZON') return this.amzReports.start(u, String(b?.organizationId ?? ''), String(b?.period ?? ''));
+    return this.fkReports.start(u, String(b?.organizationId ?? ''), String(b?.period ?? ''), b?.purpose ?? 'PL');
+  }
   @Get('portal-bot/reports') @StaffOnly('SUPER_ADMIN') reportFetches() { return this.fkReports.list(); }
   /** Flipkart new listing (being built step by step): preview what the bot does so far for a request. */
   @Post('portal-bot/new-listing-try') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingTry(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartListingService['tryVertical']>[1]) { return this.fkListing.tryVertical(u, b); }

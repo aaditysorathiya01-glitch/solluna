@@ -12,6 +12,7 @@ import { DispatcherService } from '../connectors/dispatcher.service';
 import { CaFilesService, lastMonthIst, monthLabel } from '../reports/ca-files.service';
 import type { AuthUser } from '../auth/auth.types';
 import { PortalBotService } from './portal-bot.service';
+import type { AmazonReportsService } from './amazon-reports.service';
 
 /**
  * Flipkart report files by the portal bot (owner, 25 Nov 2026). For month M, on/after the 25th of M+1 (IST):
@@ -67,6 +68,8 @@ export function dueMonth(now = new Date(), purpose: Purpose = 'PL') {
 export class FlipkartReportsService implements OnModuleInit {
   private readonly log = new Logger('FlipkartReportsBot');
   private running = false;
+  /** Set by AmazonReportsService (older Amazon months asked for in Manager Chat). */
+  amazon?: Pick<AmazonReportsService, 'managerCa'>;
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
     private readonly bot: PortalBotService, private readonly opl: OrdersPlService, private readonly pipelines: PipelineService,
@@ -89,7 +92,7 @@ export class FlipkartReportsService implements OnModuleInit {
         const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'FLIPKART', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
         for (const o of orgs) await this.db.reportFetch.upsert({ where: { organizationId_marketplace_purpose_period: { organizationId: o.organizationId, marketplace: 'FLIPKART', purpose, period } }, create: { organizationId: o.organizationId, purpose, period, files: filesFor(period, purpose) as unknown as Prisma.InputJsonValue }, update: {} });
       }
-      const due = await this.db.reportFetch.findMany({ where: { status: { in: ['REQUEST', 'WAITING'] }, nextAt: { lte: now } }, orderBy: { nextAt: 'asc' }, take: 3 });
+      const due = await this.db.reportFetch.findMany({ where: { marketplace: 'FLIPKART', status: { in: ['REQUEST', 'WAITING'] }, nextAt: { lte: now } }, orderBy: { nextAt: 'asc' }, take: 3 });
       for (const f of due) await this.run(f.id).catch((e) => this.log.warn(`fetch ${f.id}: ${(e as Error).message}`));
     } finally { this.running = false; }
   }
@@ -222,7 +225,7 @@ export class FlipkartReportsService implements OnModuleInit {
     if (period > last) return `${monthLabel(period)} is not over yet; its CA files come on the 5th of the next month. Tell the client.`;
     if (period < new Date(Date.UTC(Number(last.slice(0, 4)) - 2, Number(last.slice(5, 7)) - 1, 1)).toISOString().slice(0, 7)) return 'That month is more than two years back; escalate_to_team so the team checks what the marketplace still has.';
     if (period === last) return `This is last month: tell the client to open Reports → "Send reports to your CA", choose ${mp === 'FLIPKART' ? 'Flipkart' : 'Amazon'}, and download all files in one click.`;
-    if (mp === 'AMAZON') return 'Amazon CA files are not fetched automatically yet; escalate_to_team so the team prepares them, and tell the client the team will share them.';
+    if (mp === 'AMAZON') return this.amazon ? this.amazon.managerCa(orgId, period) : 'Amazon CA files cannot be fetched right now; escalate_to_team so the team prepares them, and tell the client the team will share them.';
     const have = await this.ca.files(orgId, mp, period);
     if (have.every((f) => f.id)) { await this.notifyCa(orgId, mp, period); return `The ${monthLabel(period)} Flipkart CA files are ready: a download was put in the client's Notifications. Tell them to download it from the Notifications tab.`; }
     const row = await this.db.reportFetch.upsert({

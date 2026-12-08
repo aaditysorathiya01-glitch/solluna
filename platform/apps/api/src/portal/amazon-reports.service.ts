@@ -1,0 +1,205 @@
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { createHash } from 'crypto';
+import type { Page } from 'playwright-core';
+import { PrismaService } from '../common/prisma.service';
+import { AuditService } from '../common/audit.service';
+import { StorageService } from '../documents/storage.service';
+import { PipelineService } from '../chat/pipeline.service';
+import { ManagerAgentService } from '../chat/manager-agent.service';
+import { DispatcherService } from '../connectors/dispatcher.service';
+import { CaFilesService, lastMonthIst, monthLabel } from '../reports/ca-files.service';
+import { zip } from '../reports/xlsx-writer';
+import type { AuthUser } from '../auth/auth.types';
+import { PortalBotService } from './portal-bot.service';
+import { dueMonth, FlipkartReportsService } from './flipkart-reports.service';
+import { amazonFilesFor, invoiceMonth, type FileSpec, type Kind } from './amazon-ca-files';
+
+/**
+ * Amazon CA files by the portal bot (learned 8 Dec 2026 on the owner's account). From the 5th (IST), for last month:
+ *   - Merchant Tax Report B2B and B2C: Manage taxes → GST Monthly Reports. Amazon makes them itself on the 5th, so nothing is
+ *     requested: monthly-metadata says reportStatus "Done" when the month's file exists, monthly-download returns the zip.
+ *   - Seller fee invoices: Tax document library → Seller Fee Invoices. Every row whose period ends in that month ("View"
+ *     opens Amazon's /documents/download/ link) goes into one zip.
+ * Files are fetched inside the logged-in Seller Central tab, saved as CLIENT documents (the client's CA pack), and the CA
+ * pipeline's team step for that month is completed. Checked again every 6 hours while a file is missing; 7 days, then FAILED.
+ */
+const SC = 'https://sellercentral.amazon.in';
+const GST_MONTHLY = `${SC}/mytax/gstreports/monthly`;
+const FEE_INVOICES = `${SC}/tax/seller-fee-invoices`;
+const REPORT_TYPE: Record<'MTR_B2B' | 'MTR_B2C', number> = { MTR_B2B: 41200, MTR_B2C: 39400 };
+const DOC_KIND: Record<Kind, string> = { MTR_B2B: 'AMAZON_MTR_B2B', MTR_B2C: 'AMAZON_MTR_B2C', FEE_INVOICE: 'AMAZON_FEE_INVOICE' };
+const LABEL: Record<Kind, string> = { MTR_B2B: 'Merchant Tax Report B2B', MTR_B2C: 'Merchant Tax Report B2C', FEE_INVOICE: 'Seller fee invoices' };
+const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+const RETRY_H = 6;
+const GIVE_UP_DAYS = 7;
+
+/** GET inside the Seller Central tab (its own cookies); the body comes back as base64. */
+async function fetchInPage(page: Page, url: string) {
+  const r = await page.evaluate(async (u) => {
+    const res = await fetch(u, { credentials: 'include' });
+    const b = new Uint8Array(await res.arrayBuffer());
+    let s = '';
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...Array.from(b.subarray(i, i + 0x8000)));
+    return { status: res.status, type: res.headers.get('content-type') ?? '', b64: btoa(s) };
+  }, url);
+  return { status: r.status, type: r.type, buf: Buffer.from(r.b64, 'base64') };
+}
+
+@Injectable()
+export class AmazonReportsService implements OnModuleInit {
+  private readonly log = new Logger('AmazonReportsBot');
+  private running = false;
+  constructor(
+    private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
+    private readonly bot: PortalBotService, private readonly pipelines: PipelineService, private readonly agent: ManagerAgentService,
+    private readonly dispatch: DispatcherService, private readonly ca: CaFilesService, private readonly fk: FlipkartReportsService,
+  ) {}
+
+  onModuleInit() {
+    this.fk.amazon = this;
+    setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
+  }
+
+  /** Every minute: from the 5th, open last month's CA fetch for connected Amazon clients, then run what is due. */
+  async tick(now = new Date()) {
+    if (this.running || !this.bot.configured || process.env.PORTAL_BOT_REPORTS === 'off') return;
+    this.running = true;
+    try {
+      const period = dueMonth(now, 'CA');
+      if (period) {
+        const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'AMAZON', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
+        for (const o of orgs) await this.db.reportFetch.upsert({ where: { organizationId_marketplace_purpose_period: { organizationId: o.organizationId, marketplace: 'AMAZON', purpose: 'CA', period } }, create: { organizationId: o.organizationId, marketplace: 'AMAZON', purpose: 'CA', period, status: 'WAITING', files: amazonFilesFor(period) as unknown as Prisma.InputJsonValue }, update: {} });
+      }
+      const due = await this.db.reportFetch.findMany({ where: { marketplace: 'AMAZON', status: { in: ['REQUEST', 'WAITING'] }, nextAt: { lte: now } }, orderBy: { nextAt: 'asc' }, take: 2 });
+      for (const f of due) await this.run(f.id).catch((e) => this.log.warn(`fetch ${f.id}: ${(e as Error).message}`));
+    } finally { this.running = false; }
+  }
+
+  /** Super admin: fetch (or fetch again) one client's Amazon CA files for a month now. */
+  async start(user: AuthUser | null, orgId: string, period: string, by = 'admin') {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new BadRequestException('Period must be YYYY-MM');
+    const files = amazonFilesFor(period) as unknown as Prisma.InputJsonValue;
+    const row = await this.db.reportFetch.upsert({
+      where: { organizationId_marketplace_purpose_period: { organizationId: orgId, marketplace: 'AMAZON', purpose: 'CA', period } },
+      create: { organizationId: orgId, marketplace: 'AMAZON', purpose: 'CA', period, status: 'WAITING', files },
+      update: { status: 'WAITING', files, checks: 0, nextAt: new Date(), error: null, createdAt: new Date() },
+    });
+    await this.audit.log({ actor: user, action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { marketplace: 'AMAZON', period, purpose: 'CA', by } });
+    setImmediate(() => this.tick().catch(() => undefined));
+    return row;
+  }
+
+  private async run(id: string) {
+    const row = await this.db.reportFetch.findUniqueOrThrow({ where: { id } });
+    const files = row.files as unknown as FileSpec[];
+    const opened = await this.bot.openPage('ops-amazon');
+    try {
+      const page = opened.holder.page;
+      await this.bot.amazonLogin(page);
+      for (const f of files) if (!f.documentId) {
+        const got = f.kind === 'FEE_INVOICE' ? await this.feeInvoices(page, row.period) : await this.mtr(page, f.kind, row.period);
+        if ('buf' in got) { f.documentId = await this.save(row.organizationId, row.period, f, got.buf, got.ext); f.note = undefined; }
+        else f.note = got.wait;
+      }
+      const checks = row.checks + 1;
+      if (files.every((f) => f.documentId)) {
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', files: files as unknown as Prisma.InputJsonValue, checks, error: null } });
+        await this.caDone(row.organizationId, row.period);
+        return;
+      }
+      const missing = files.filter((f) => !f.documentId).map((f) => `${LABEL[f.kind]}: ${f.note ?? 'not ready'}`).join('; ');
+      if (Date.now() - row.createdAt.getTime() > GIVE_UP_DAYS * 86_400_000) {
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', files: files as unknown as Prisma.InputJsonValue, checks, error: `After ${GIVE_UP_DAYS} days Amazon still has no ${missing}` } });
+        const team = await this.db.managerAssignment.findMany({ where: { organizationId: row.organizationId, endedAt: null }, select: { managerId: true } });
+        await this.dispatch.notifyStaff({ userIds: team.map((t) => t.managerId), roles: ['SUPER_ADMIN'], organizationId: row.organizationId, type: 'portal_bot.ca_failed', title: `Amazon CA files ${monthLabel(row.period)}: please check`, body: missing }).catch(() => undefined);
+        return;
+      }
+      await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue, checks, nextAt: new Date(Date.now() + RETRY_H * 3_600_000), error: missing } });
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 300);
+      await this.db.reportFetch.update({ where: { id }, data: { error: msg, checks: { increment: 1 }, nextAt: new Date(Date.now() + 30 * 60_000) } });
+      throw e;
+    } finally { await opened.close(); }
+  }
+
+  /** GST Monthly Reports: metadata "Done" → the zip Amazon made on the 5th. */
+  private async mtr(page: Page, kind: 'MTR_B2B' | 'MTR_B2C', period: string): Promise<{ buf: Buffer; ext: string } | { wait: string }> {
+    if (!page.url().startsWith(GST_MONTHLY)) {
+      await page.goto(GST_MONTHLY, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      await page.waitForTimeout(3000);
+    }
+    const q = `reportType=${REPORT_TYPE[kind]}&month=${MONTHS[Number(period.slice(5, 7)) - 1]}&year=${period.slice(0, 4)}`;
+    const meta = await fetchInPage(page, `${SC}/fba/gstreports/monthly-metadata?${q}`);
+    let status: string | null = null;
+    try { status = JSON.parse(meta.buf.toString('utf8')).reportStatus ?? null; } catch { throw new Error(`Amazon GST report status for ${kind} was not JSON (HTTP ${meta.status})`); }
+    if (status !== 'Done') return { wait: status ? `Amazon says "${status}"` : 'Amazon has not made it yet' };
+    const file = await fetchInPage(page, `${SC}/fba/gstreports/monthly-download?${q}`);
+    if (file.status !== 200 || file.buf.subarray(0, 2).toString() !== 'PK') throw new Error(`Amazon ${LABEL[kind]} download was not a zip (HTTP ${file.status}, ${file.type})`);
+    return { buf: file.buf, ext: 'zip' };
+  }
+
+  /** Seller Fee Invoices: every row of the month → View → Amazon's document link → one zip. */
+  private async feeInvoices(page: Page, period: string): Promise<{ buf: Buffer; ext: string } | { wait: string }> {
+    await page.goto(FEE_INVOICES, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    const buttons = page.locator('button[data-invoice][data-enddate]');
+    await buttons.first().waitFor({ timeout: 45_000 }).catch(() => undefined);
+    const rows = await buttons.evaluateAll((bs) => bs.map((b) => ({ inv: (b as HTMLElement).dataset.invoice ?? '', end: (b as HTMLElement).dataset.enddate ?? '', type: (b as HTMLElement).dataset.filetype ?? '' })));
+    const mine = rows.map((r, i) => ({ ...r, i })).filter((r) => invoiceMonth(r.end) === period);
+    if (!mine.length) return { wait: rows.length ? 'no fee invoice of this month yet' : 'the Seller Fee Invoices list did not load' };
+    const ctx = page.context();
+    const entries: { name: string; data: Buffer }[] = [];
+    for (const r of mine) {
+      const link = ctx.waitForEvent('request', { predicate: (q) => q.url().includes('/documents/download/'), timeout: 45_000 });
+      await buttons.nth(r.i).click({ timeout: 15_000 });
+      const url = (await link).url();
+      for (const p of ctx.pages()) if (p !== page) await p.close().catch(() => undefined);
+      const file = await fetchInPage(page, url);
+      if (file.status !== 200 || file.buf.length < 20) throw new Error(`Amazon fee invoice ${r.inv} download failed (HTTP ${file.status})`);
+      const ext = file.buf.subarray(0, 4).toString() === '%PDF' ? 'pdf' : (r.type || 'csv').toLowerCase();
+      const base = `${r.inv || `invoice-${r.i + 1}`}`.replace(/[^\w.-]+/g, '-');
+      let name = `${base}.${ext}`;
+      for (let n = 2; entries.some((e) => e.name === name); n++) name = `${base}-${n}.${ext}`;
+      entries.push({ name, data: file.buf });
+      await page.waitForTimeout(1200);
+    }
+    return { buf: zip(entries), ext: 'zip' };
+  }
+
+  /**
+   * Manager chat asks for an older month (owner, 25 Nov 2026 rule, now for Amazon too): fetch it, deliver in Notifications.
+   * Last month and limits are answered by the Flipkart service before this is called.
+   */
+  async managerCa(orgId: string, period: string) {
+    const have = await this.ca.files(orgId, 'AMAZON', period);
+    if (have.every((f) => f.id)) { await this.notifyCa(orgId, period); return `The ${monthLabel(period)} Amazon CA files are ready: a download was put in the client's Notifications. Tell them to download it from the Notifications tab.`; }
+    await this.start(null, orgId, period, 'manager-chat');
+    return `Fetching the ${monthLabel(period)} Amazon CA files (Merchant Tax Report B2B and B2C, seller fee invoices) from Amazon now; usually within minutes. Tell the client they will get a notification with the download in the Notifications tab.`;
+  }
+
+  private async notifyCa(orgId: string, period: string) {
+    await this.dispatch.emit({ type: 'ca.files_ready', organizationId: orgId, title: `${monthLabel(period)} Amazon CA files are ready`, body: `Merchant Tax Report (B2B and B2C) and seller fee invoices for ${monthLabel(period)}: one download for your CA.`, link: `/api/reports/ca-files.zip?mp=AMAZON&period=${period}`, data: { period, marketplace: 'AMAZON' } });
+  }
+
+  private async caDone(orgId: string, period: string) {
+    await this.notifyCa(orgId, period);
+    if (period !== lastMonthIst()) await this.agent.enqueue(orgId, `The ${monthLabel(period)} Amazon CA files the client asked for are ready as a download in their Notifications tab. Tell them briefly.`);
+    const runs = await this.db.pipelineRun.findMany({ where: { organizationId: orgId, pipeline: 'CA_DOCUMENTATION', branch: 'AMAZON_CA', status: 'ACTIVE' } });
+    for (const r of runs.filter((x) => (x.data as Record<string, string>)?.period === period)) {
+      await this.pipelines.teamAdvance(null, orgId, r.id, {}).catch((e) => this.log.warn(`CA pipeline ${r.id}: ${(e as Error).message}`));
+    }
+    await this.audit.log({ action: 'portal_bot.ca_files', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { marketplace: 'AMAZON', period } });
+  }
+
+  private async save(orgId: string, period: string, f: FileSpec, buf: Buffer, ext: string) {
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+    const mime = ext === 'zip' ? 'application/zip' : ext === 'pdf' ? 'application/pdf' : 'text/csv';
+    const name = `amazon-${LABEL[f.kind].toLowerCase().replace(/\s+/g, '-')}-${period}.${ext}`;
+    const doc = await this.db.$transaction(async (tx) => {
+      const fileKey = await this.storage.put(buf, tx);
+      return tx.document.create({ data: { organizationId: orgId, kind: DOC_KIND[f.kind], title: `Amazon ${LABEL[f.kind]} ${monthLabel(period)}`, fileName: name, visibility: 'CLIENT', fileKey, sha256, mimeType: mime, sizeBytes: buf.length, uploadedById: 'portal-bot', periodMonth: new Date(`${period}-01T00:00:00Z`) } });
+    });
+    await this.audit.log({ action: 'document.upload', entity: 'Document', entityId: doc.id, organizationId: orgId, after: { kind: doc.kind, size: buf.length, sha256, by: 'portal-bot' } });
+    return doc.id;
+  }
+}
