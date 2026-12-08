@@ -4,6 +4,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 WEB_PORT="${PORT:-3000}"
+# NEON_DATABASE_URL set: move to Neon. The first start copies every row from the old database and checks the
+# counts; only a complete, verified copy switches DATABASE_URL. Later starts never touch the old database.
+if [ -n "${NEON_DATABASE_URL:-}" ]; then
+  NEON_URL="${NEON_DATABASE_URL/-pooler./.}" # migrations need the direct (non-pooled) host
+  if DATABASE_URL="$NEON_URL" node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma \
+    && OLD_DATABASE_URL="$DATABASE_URL" NEW_DATABASE_URL="$NEON_URL" node apps/api/prisma/copy-db.mjs; then
+    export DATABASE_URL="$NEON_URL"
+    echo "[db] using Neon"
+  else
+    echo "[db] Neon copy failed, staying on the old database"
+  fi
+fi
 node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma
 # 512 MB instance: cap each Node heap so the two servers fit together.
 PORT=4000 node --max-old-space-size=180 apps/api/dist/apps/api/src/main.js &
