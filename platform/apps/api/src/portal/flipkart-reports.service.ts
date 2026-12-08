@@ -176,9 +176,18 @@ export class FlipkartReportsService implements OnModuleInit {
   private async pickDay(page: Page, date: string) {
     const { y, m, d } = ymd(date);
     const cell = page.locator(`td[role="button"][aria-label*="${MONTHS[m - 1]} ${d}, ${y}"]`).first();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 14; i++) {
       if (await cell.isVisible().catch(() => false)) { await cell.click(); await page.waitForTimeout(500); return; }
-      await page.locator('[aria-label*="previous month" i], .DayPickerNavigation_leftButton__horizontalDefault, div[type="prev"]').first().click({ timeout: 5000 }).catch(() => undefined);
+      const nav = page.locator('[aria-label*="previous month" i], .DayPickerNavigation_leftButton__horizontalDefault, div[type="prev"]').first();
+      if (await nav.isVisible().catch(() => false)) await nav.click({ timeout: 5000 }).catch(() => undefined);
+      else {
+        // Seller Hub draws its own "‹" (no label): it sits at the calendar's top-left, level with the month name
+        // (learned 8 Dec 2026).
+        const picker = await page.locator('.DayPicker').first().boundingBox();
+        const caption = await page.locator('.CalendarMonth[data-visible="true"] .CalendarMonth_caption').first().boundingBox();
+        if (!picker || !caption) break;
+        await page.mouse.click(picker.x + 16, caption.y + caption.height / 2);
+      }
       await page.waitForTimeout(600);
     }
     throw new Error(`Day ${date} not found in Flipkart's calendar`);
