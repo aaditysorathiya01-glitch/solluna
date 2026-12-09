@@ -15,8 +15,8 @@ import { PortalBotService } from './portal-bot.service';
  * Chat Support, collects what is needed (order ID, SKU, FSN, payment reference, screenshots) and drafts the ticket
  * (MARKETPLACE_SUPPORT pipeline, fields ticket_subject + ticket_description). At the team "raise" step the bot opens the
  * Help Center page the owner chose → Raise Ticket → fills Subject and Description → adds the client's chat files under
- * "Add More Files" → screenshot. It STOPS before Proceed (status READY): the owner approves in Admin → Portal bot, then a
- * second run fills the same values and clicks Proceed. `PORTAL_BOT_TICKET=off` disables it.
+ * "Add More Files" → screenshot → Proceed (owner, 9 Dec 2026: no per-ticket approval). PORTAL_BOT_TICKET_REVIEW=on stops before
+ * Proceed (status READY) until the owner approves in Admin → Portal bot. `PORTAL_BOT_TICKET=off` disables it.
  */
 export const FK_TICKET_PAGE = 'https://seller.flipkart.com/index.html#dashboard/assistance/node/I_WANT_TO_RESCHEDULE_MY_PICK_UP';
 const MAX_FILE = 9 * 1024 * 1024; // Flipkart: max 9 MB
@@ -83,7 +83,8 @@ export class FlipkartTicketService implements OnModuleInit {
   /** Fill the form and stop before Proceed. */
   async prepare(organizationId: string, t: TicketInput) {
     const run = await this.db.portalRun.create({ data: { organizationId, kind: 'FLIPKART_TICKET', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `Ticket: ${t.subject.slice(0, 80)}`, values: { ...t } } as unknown as Prisma.InputJsonValue } });
-    void this.run(run.id, false).catch((e) => this.log.warn(`ticket run ${run.id}: ${(e as Error).message}`));
+    // Auto-submit (owner, 9 Dec 2026): the bot clicks Proceed itself. PORTAL_BOT_TICKET_REVIEW=on restores the stop before Proceed.
+    void this.run(run.id, process.env.PORTAL_BOT_TICKET_REVIEW !== 'on').catch((e) => this.log.warn(`ticket run ${run.id}: ${(e as Error).message}`));
     return { id: run.id, status: 'RUNNING' };
   }
 
