@@ -193,6 +193,15 @@ export class ManagerAgentService implements OnModuleInit {
       // Output guardrail: a failing draft is rewritten once, then replaced by a safe hand-off and escalated.
       const guardCtx = { ...(await this.guardContext(orgId)), allowSecretRequest: secretStep.otp || secretStep.password };
       let text = await converse();
+      // The turn ended with tools only (e.g. start_pipeline + escalate_to_team) and nothing for the client (9 Dec 2026):
+      // ask once more for the reply, so a client is never left without an answer.
+      if (!text && !refused) {
+        const nudge = { type: 'text' as const, text: '<system>Your turn ended without a message to the client. Write your reply to the client now, following the current pipeline step (ask the next question or confirm what happens next).</system>' };
+        const last = messages[messages.length - 1];
+        if (last?.role === 'user' && Array.isArray(last.content)) (last.content as Anthropic.ContentBlockParam[]).push(nudge);
+        else messages.push({ role: 'user', content: [nudge] });
+        text = await converse();
+      }
       let violations: OutputViolation[] = text ? checkOutput(text, guardCtx) : [];
       const firstViolations = violations;
       let fallback = false;
@@ -438,6 +447,12 @@ export class ManagerAgentService implements OnModuleInit {
   async setPaused(orgId: string, paused: boolean) {
     await this.db.conversation.upsert({ where: { organizationId: orgId }, create: { organizationId: orgId, agentPaused: paused }, update: { agentPaused: paused } });
     if (paused) await this.db.agentRun.updateMany({ where: { organizationId: orgId, status: 'QUEUED' }, data: { status: 'SKIPPED', note: 'paused by team', finishedAt: new Date() } });
+    else {
+      // Back on: answer the client's last message if nobody from SOLLUNA has replied to it yet.
+      const conv = await this.db.conversation.findUnique({ where: { organizationId: orgId }, select: { id: true } });
+      const last = conv ? await this.db.message.findFirst({ where: { conversationId: conv.id, isInternalNote: false }, orderBy: { createdAt: 'desc' }, select: { senderType: true } }) : null;
+      if (last?.senderType === 'CUSTOMER') await this.enqueue(orgId);
+    }
     return { organizationId: orgId, agentPaused: paused };
   }
 
