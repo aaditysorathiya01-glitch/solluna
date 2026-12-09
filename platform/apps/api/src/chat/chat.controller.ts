@@ -1,3 +1,4 @@
+import { FlipkartTicketService } from '../portal/flipkart-ticket.service';
 import { PortalBotService } from '../portal/portal-bot.service';
 import { FlipkartMappingService } from '../portal/flipkart-mapping.service';
 import { FlipkartReportsService } from '../portal/flipkart-reports.service';
@@ -85,7 +86,7 @@ export class OpsChatController {
 @Controller('admin')
 @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER')
 export class AdminClientsController {
-  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService) {}
+  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService) {}
 
   /** Portal bot probe (super admin): run a few steps in Seller Hub / Seller Central and get screenshots back. */
   @Post('portal-bot/probe') @HttpCode(200) @StaffOnly('SUPER_ADMIN') probe(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.bot.startProbe(u, body); }
@@ -102,10 +103,11 @@ export class AdminClientsController {
   /** Flipkart new listing (being built step by step): preview what the bot does so far for a request. */
   @Post('portal-bot/new-listing-try') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingTry(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartListingService['tryVertical']>[1]) { return this.fkListing.tryVertical(u, b); }
   @Post('portal-bot/new-listing/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingPreview(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string) { return this.fkListing.preview(u, requestId); }
+  @Post('portal-bot/ticket-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartTicketService['test']>[1]) { return this.fkTicket.test(u, b); }
   @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs() { return this.fkMap.list(); }
   @Get('portal-bot/runs/:id') @StaffOnly('SUPER_ADMIN') run(@Param('id') id: string) { return this.fkMap.get(id); }
   @Post('portal-bot/mapping/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') prepareMapping(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string, @Query('review') review?: string) { return this.fkMap.prepare(u, requestId, review === '1'); }
-  @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.approve(u, id) : this.fkMap.approve(u, id); }
+  @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { const k = (await this.fkMap.get(id)).kind; return k === 'FLIPKART_TICKET' ? this.fkTicket.approve(u, id) : k === 'FLIPKART_NEW_LISTING' ? this.fkListing.approve(u, id) : this.fkMap.approve(u, id); }
   @Post('portal-bot/runs/:id/confirm') @HttpCode(200) @StaffOnly('SUPER_ADMIN') confirmRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.confirm(u, id); }
   @Post('portal-bot/runs/:id/check-live') @HttpCode(200) @StaffOnly('SUPER_ADMIN') checkLive(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.checkLive(u, [id]); }
   @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { const note = typeof body?.note === 'string' ? body.note : undefined; return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.reject(u, id, note) : this.fkMap.reject(u, id, note); }
