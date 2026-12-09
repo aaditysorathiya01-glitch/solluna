@@ -29,7 +29,7 @@ const FILE_WORDS = /attach|enclos|\bNOC\b|declaration|screenshot|photo|image|doc
 
 /** Runs raised before tracking existed carry the ticket ID only in listingRef. */
 const trackOf = (run: { input: unknown; listingRef: string | null }): Track | undefined => (run.input as { track?: Track }).track ?? (/Flipkart ticket (\S+)/.exec(run.listingRef ?? '') ? { ticketId: /Flipkart ticket (\S+)/.exec(run.listingRef ?? '')![1], status: 'Open', lastAgentAt: '', closed: false, slot: '' } : undefined);
-interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string }
+interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean }
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
 @Injectable()
@@ -153,7 +153,7 @@ export class FlipkartTicketService implements OnModuleInit {
       if (ticketId) {
         // Updates live in Notifications → Tickets, not in chat (owner, 9 Dec 2026).
         await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${ticketId}`, body: `${subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` }).catch(() => undefined);
-        await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '' } } as Prisma.InputJsonValue } });
+        await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '', notified: true } } as Prisma.InputJsonValue } });
       }
       if (ticketId && t.pipelineRunId) {
         await this.pipelines.teamAdvance(null, run.organizationId, t.pipelineRunId, { fields: { ticket_id: ticketId } }).catch(() => undefined);
@@ -222,7 +222,8 @@ export class FlipkartTicketService implements OnModuleInit {
     const tr = trackOf(run)!;
     // Flipkart support pipelines end once the ticket is raised; older runs still waiting on a review step are closed here.
     // Raised before Notifications → Tickets existed: post the "raised" update once.
-    if (!(run.input as { track?: Track }).track) await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${tr.ticketId}`, body: `${input.values.subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` });
+    const firstNote = !(run.input as { track?: Track }).track?.notified;
+    if (firstNote) await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${tr.ticketId}`, body: `${input.values.subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` });
     if (input.values.pipelineRunId) await this.db.pipelineRun.updateMany({ where: { id: input.values.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
     const opened = await this.bot.openPage('ops-flipkart');
     const page = () => opened.holder.page;
@@ -230,7 +231,7 @@ export class FlipkartTicketService implements OnModuleInit {
       await this.bot.flipkartLogin(page());
       const { status, from, at, body } = await this.readTicket(page(), tr.ticketId);
       const newAgentReply = from.toLowerCase() === 'agent' && at && at !== tr.lastAgentAt;
-      const next: Track = { ...tr, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
+      const next: Track = { ...tr, notified: true, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
       if (newAgentReply) {
         const a = await this.understand(run.organizationId, input.values, status, body);
         let replied = false;
