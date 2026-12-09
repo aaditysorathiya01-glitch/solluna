@@ -29,7 +29,7 @@ const FILE_LOOKBACK_MS = 30 * 60_000;
 
 interface CaseInput { subject: string; description: string; steps: string; references: string; documentIds: string[]; pipelineRunId?: string }
 interface Control { i: number; tag: string; text: string; value: string }
-interface Act { action: 'click' | 'fill' | 'done' | 'stop'; index?: number; value?: string; sends_case?: boolean; reason?: string }
+interface Act { action: 'click' | 'fill' | 'done' | 'stop'; index?: number; value?: string; sends_case?: boolean; reason?: string; needs_from_client?: string }
 
 @Injectable()
 export class AmazonTicketService implements OnModuleInit {
@@ -120,7 +120,14 @@ export class AmazonTicketService implements OnModuleInit {
         const act = await this.decide(run.organizationId, c, text, controls, steps);
         steps.push({ field: `Step ${turn + 1}: ${act.action}${act.index !== undefined ? ` #${act.index}` : ''}`, value: `${act.value ?? ''} ${act.reason ? `(${act.reason})` : ''}`.trim() });
         if (act.action === 'done') break;
-        if (act.action === 'stop') throw new Error(`Stopped: ${act.reason ?? 'Haiku could not continue'}`);
+        if (act.action === 'stop' && act.needs_from_client && c.pipelineRunId) {
+          // Amazon asks for something the case lacks (e.g. an order ID): the manager asks the client, then the bot runs again.
+          await snap('Needs information from the client');
+          await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: `Waiting for the client: ${act.needs_from_client}`, filled: steps, shots: shots as unknown as Prisma.InputJsonValue } });
+          await this.askClient(run.organizationId, c.pipelineRunId, act.needs_from_client);
+          return;
+        }
+        if (act.action === 'stop') throw new Error(`Stopped: ${act.reason ?? 'Haiku could not continue'}${act.needs_from_client ? ` (needs: ${act.needs_from_client})` : ''}`);
         if (act.sends_case && !send) {
           await snap('Ready to send (not sent)');
           await this.db.portalRun.update({ where: { id }, data: { status: 'READY', filled: steps, shots: shots as unknown as Prisma.InputJsonValue } });
@@ -154,6 +161,14 @@ export class AmazonTicketService implements OnModuleInit {
       await this.db.pipelineRun.updateMany({ where: { id: c.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
       for (const l of this.pipelines.clientTurnListeners) await l(run.organizationId, `The Amazon support case "${c.subject}" was raised. Case ID: ${caseId}. Tell the client in one or two lines: this is their case ID, and every update will appear in Notifications → Tickets (not in this chat). Do not promise a result or a date.`).catch(() => undefined);
     }
+  }
+
+  /** Back to the chat step: the manager asks for the missing item, saves it, and pipeline_next raises the case again. */
+  private async askClient(orgId: string, pipelineRunId: string, need: string) {
+    const pr = await this.db.pipelineRun.findUnique({ where: { id: pipelineRunId } });
+    if (!pr) return;
+    await this.db.pipelineRun.update({ where: { id: pr.id }, data: { stepIndex: 0, status: 'ACTIVE', data: { ...(pr.data as object), amazon_needs: need } } });
+    for (const l of this.pipelines.clientTurnListeners) await l(orgId, `Amazon needs one more detail before the support case can be raised: ${need}. Ask the client for exactly this (one short question). When they answer, add it to references and to ticket_description, save, and call pipeline_next; SOLLUNA then raises the case. Never invent it.`).catch(() => undefined);
   }
 
   /** The help page renders inside a same-origin iframe; wait for the one that has the support form. */
@@ -193,7 +208,7 @@ export class AmazonTicketService implements OnModuleInit {
   private async decide(orgId: string, c: CaseInput, screen: string, controls: Control[], done: { field: string; value: string }[]): Promise<Act> {
     const system = [
       'You operate Amazon Seller Central (India) support pages for SOLLUNA, an agency acting for the seller, to open ONE support case with the facts below.',
-      'Each turn you get the visible text of the support screen and its numbered controls. Reply ONLY with JSON: {"action":"click|fill|done|stop","index":<control number>,"value":"text for fill","sends_case":true|false,"reason":"short"}.',
+      'Each turn you get the visible text of the support screen and its numbered controls. Reply ONLY with JSON: {"action":"click|fill|done|stop","index":<control number>,"value":"text for fill","sends_case":true|false,"reason":"short","needs_from_client":"only with stop: the exact detail Amazon asks for that the case lacks, e.g. \"Order ID of an order whose pickup was missed\""}.',
       'Rules: one action per turn. Use only facts from the case; never invent an order ID, ASIN, date or document. If Amazon rewrote the text and inserted a placeholder such as [Enter Order ID] that the case cannot fill, click "Use original text". If Amazon asks how to be contacted, choose email / write to us (never phone or chat). Fill required fields from the case; skip optional ones you cannot fill.',
       'Never click anything about bank accounts, payments, disbursements, account settings, user permissions, deactivation, or closing the account. Never accept a self-help answer as solving the issue: continue to contacting support.',
       'Set sends_case=true ONLY on the click that finally sends / submits the case to Amazon. action "done" when the screen shows the case was created; "stop" with the reason when you cannot continue safely.',
