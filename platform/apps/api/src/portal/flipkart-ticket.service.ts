@@ -221,6 +221,8 @@ export class FlipkartTicketService implements OnModuleInit {
     const input = run.input as unknown as { values: TicketInput; track: Track };
     const tr = trackOf(run)!;
     // Flipkart support pipelines end once the ticket is raised; older runs still waiting on a review step are closed here.
+    // Raised before Notifications → Tickets existed: post the "raised" update once.
+    if (!(run.input as { track?: Track }).track) await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${tr.ticketId}`, body: `${input.values.subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` });
     if (input.values.pipelineRunId) await this.db.pipelineRun.updateMany({ where: { id: input.values.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
     const opened = await this.bot.openPage('ops-flipkart');
     const page = () => opened.holder.page;
