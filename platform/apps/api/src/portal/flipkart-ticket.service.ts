@@ -27,9 +27,15 @@ const MAX_FILES = 5;
 const FILE_LOOKBACK_MS = 30 * 60_000;
 const FILE_WORDS = /attach|enclos|\bNOC\b|declaration|screenshot|photo|image|document|proof|invoice|letter|certificate/i;
 
+const firstThread = (run: { input: unknown; filled: unknown; createdAt: Date }): ThreadMsg[] => {
+  const v = (run.input as { values: TicketInput }).values;
+  const files = ((run.filled as { field: string; value: string }[] | null) ?? []).find((f) => f.field === 'Files')?.value;
+  return [{ from: 'SOLLUNA', at: run.createdAt.toISOString(), text: `${v.subject}\n\n${v.description}`, files: files && files !== 'none' ? files.split(', ') : [] }];
+};
 /** Runs raised before tracking existed carry the ticket ID only in listingRef. */
 const trackOf = (run: { input: unknown; listingRef: string | null }): Track | undefined => (run.input as { track?: Track }).track ?? (/Flipkart ticket (\S+)/.exec(run.listingRef ?? '') ? { ticketId: /Flipkart ticket (\S+)/.exec(run.listingRef ?? '')![1], status: 'Open', lastAgentAt: '', closed: false, slot: '' } : undefined);
-interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean }
+interface ThreadMsg { from: 'SOLLUNA' | 'FLIPKART'; at: string; text: string; files?: string[] }
+interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean; thread?: ThreadMsg[] }
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
 @Injectable()
@@ -153,7 +159,7 @@ export class FlipkartTicketService implements OnModuleInit {
       if (ticketId) {
         // Updates live in Notifications → Tickets, not in chat (owner, 9 Dec 2026).
         await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${ticketId}`, body: `${subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` }).catch(() => undefined);
-        await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '', notified: true } } as Prisma.InputJsonValue } });
+        await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '', notified: true, thread: [{ from: 'SOLLUNA', at: new Date().toISOString(), text: `${subject}\n\n${description}`, files: files.map((f) => f.name) }] } } as Prisma.InputJsonValue } });
       }
       if (ticketId && t.pipelineRunId) {
         await this.pipelines.teamAdvance(null, run.organizationId, t.pipelineRunId, { fields: { ticket_id: ticketId } }).catch(() => undefined);
@@ -231,8 +237,10 @@ export class FlipkartTicketService implements OnModuleInit {
       await this.bot.flipkartLogin(page());
       const { status, from, at, body } = await this.readTicket(page(), tr.ticketId);
       const newAgentReply = from.toLowerCase() === 'agent' && at && at !== tr.lastAgentAt;
-      const next: Track = { ...tr, notified: true, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
+      const thread: ThreadMsg[] = tr.thread?.length ? [...tr.thread] : firstThread(run);
+      const next: Track = { ...tr, thread, notified: true, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
       if (newAgentReply) {
+        thread.push({ from: 'FLIPKART', at, text: body.replace(/\n*Reply to this ticket\*?\s*$/i, '').replace(/\n{3,}/g, '\n\n').trim() });
         const a = await this.understand(run.organizationId, input.values, status, body);
         let replied = false;
         const box = page().locator('textarea.reply-textarea');
@@ -241,6 +249,7 @@ export class FlipkartTicketService implements OnModuleInit {
           await page().getByRole('button', { name: /^submit$/i }).first().click({ timeout: 15_000 });
           await page().waitForTimeout(5000);
           replied = true;
+          thread.push({ from: 'SOLLUNA', at: new Date().toISOString(), text: a.reply_to_flipkart.slice(0, 3900) });
           await this.audit.log({ action: 'portal_bot.ticket_replied', entity: 'PortalRun', entityId: id, organizationId: run.organizationId, after: { ticketId: tr.ticketId, reply: a.reply_to_flipkart.slice(0, 500) } });
         }
         const ask = a.missing_from_client ? ` Flipkart needs from you: ${a.missing_from_client} Please send it in Manager Chat.` : '';
@@ -264,6 +273,16 @@ export class FlipkartTicketService implements OnModuleInit {
     const status = /Status:\s*\n?\s*([^\n]+)/i.exec(text)?.[1]?.trim() ?? '';
     const latest = /Latest Reply\s*\n?\s*From:\s*(Agent|Seller)\s*\|\s*([^\n]+)\n([\s\S]{0,4000}?)(?=\n\s*(Previous Ticket Sessions|Please describe your issue|Upload Attachments|max 4000 characters)|$)/i.exec(text);
     return { status, from: latest?.[1] ?? '', at: latest?.[2]?.trim() ?? '', body: (latest?.[3] ?? '').trim(), canReply: (await page.locator('textarea.reply-textarea').count()) > 0 };
+  }
+
+  /** Client: their raised Flipkart tickets with the whole conversation (Notifications → Tickets). */
+  async listForClient(orgId: string) {
+    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
+    return runs.map((run) => {
+      const tr = trackOf(run);
+      const thread = tr?.thread?.length ? tr.thread : firstThread(run);
+      return { id: run.id, marketplace: 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread };
+    });
   }
 
   /** Admin: read one ticket only (no Haiku, no reply). */

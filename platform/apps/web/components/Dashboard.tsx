@@ -11,7 +11,7 @@ import { MarketplaceAccounts } from './ClientCatalog';
 import { CatalogForms } from './CatalogForms';
 import { ClientFulfilment } from './Fulfilment';
 import { LabelCropper } from './LabelCropper';
-import { SubTabs } from './ui';
+import { Modal, SubTabs } from './ui';
 import { AccountSettings, type MeFull } from './Settings';
 
 type Me = MeFull;
@@ -253,7 +253,8 @@ function NotificationsCenter({ approvals, onDecide, onRead }: { approvals: Appro
       <div className="flex flex-wrap gap-1" role="tablist" aria-label="Filter notifications">
         {NOTE_GROUPS.map(([k, label]) => <button key={k} role="tab" aria-selected={group === k} className={group === k ? 'btn-primary py-1.5 text-xs' : 'btn-ghost py-1.5 text-xs'} onClick={() => setGroup(k)}>{label}</button>)}
       </div>
-      <ul className="card divide-y divide-ink/5">
+      {group === 'tickets' && <MarketplaceTickets />}
+      {group !== 'tickets' && <ul className="card divide-y divide-ink/5">
         {shown.map((n) => (
           <li key={n.id}>
             <button className="flex w-full gap-3 p-4 text-left hover:bg-ivory" onClick={() => readOne(n)}>
@@ -268,8 +269,67 @@ function NotificationsCenter({ approvals, onDecide, onRead }: { approvals: Appro
         ))}
         {items && !shown.length && <li className="p-4 text-sm text-ink-3">No updates here yet.</li>}
         {!items && <li className="p-4 text-sm text-ink-3">Loading…</li>}
-      </ul>
+      </ul>}
     </div>
+  );
+}
+
+interface TicketMsg { from: 'SOLLUNA' | 'FLIPKART' | 'AMAZON'; at: string; text: string; files?: string[] }
+interface MpTicket { id: string; marketplace: 'FLIPKART' | 'AMAZON'; ticketId: string; subject: string; status: string; closed: boolean; createdAt: string; updatedAt: string; thread: TicketMsg[] }
+const when = (at: string) => (/^\d{4}-\d{2}-\d{2}T/.test(at) ? new Date(at).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : at);
+const statusTone = (s: string) => (/resolved/i.test(s) ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : /closed|reject/i.test(s) ? 'bg-ink/5 text-ink-2 ring-ink/15' : /seller/i.test(s) ? 'bg-sun/15 text-ink ring-sun/40' : 'bg-sky-50 text-sky-900 ring-sky-200');
+
+/** Notifications → Tickets (owner, 9 Dec 2026): one card per marketplace ticket; open it to read the whole conversation. */
+function MarketplaceTickets() {
+  const [list, setList] = useState<MpTicket[] | null>(null);
+  const [open, setOpen] = useState<MpTicket | null>(null);
+  useEffect(() => { api<MpTicket[]>('/chat/marketplace-tickets').then(setList).catch(() => setList([])); }, []);
+  if (!list) return <p className="card p-4 text-sm text-ink-3">Loading…</p>;
+  if (!list.length) return <p className="card p-4 text-sm text-ink-3">No tickets yet. Tell your manager about any marketplace problem in Manager Chat and we raise the ticket for you.</p>;
+  const mpName = (m: string) => (m === 'AMAZON' ? 'Amazon' : 'Flipkart');
+  return (
+    <>
+      <ul className="grid gap-3" data-testid="mp-tickets">
+        {list.map((t) => {
+          const last = t.thread[t.thread.length - 1];
+          return (
+            <li key={t.id}>
+              <button className="card w-full p-5 text-left transition hover:shadow-md" onClick={() => setOpen(t)}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs uppercase tracking-wider text-ink-3">{mpName(t.marketplace)} ticket · {t.ticketId}</p>
+                    <h3 className="mt-1 font-semibold">{t.subject}</h3>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ring-1 ${statusTone(t.status)}`}>{t.status}</span>
+                </div>
+                <p className="mt-3 line-clamp-2 text-sm text-ink-2"><span className="font-semibold">{last.from === 'SOLLUNA' ? 'SOLLUNA' : mpName(last.from)}:</span> {last.text.split('\n').filter(Boolean).slice(last.from === 'SOLLUNA' && t.thread.length === 1 ? 1 : 0).join(' ')}</p>
+                <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-ink-3"><span>Raised {when(t.createdAt)}</span><span>{t.thread.length} message{t.thread.length === 1 ? '' : 's'} · View conversation →</span></p>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {open && (
+        <Modal title={open.subject} onClose={() => setOpen(null)}>
+          <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+            <span>{mpName(open.marketplace)} ticket · {open.ticketId}</span>
+            <span className={`rounded-full px-3 py-1 font-semibold ring-1 ${statusTone(open.status)}`}>{open.status}</span>
+          </div>
+          <ol className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+            {open.thread.map((m, i) => (
+              <li key={i} className={`flex ${m.from === 'SOLLUNA' ? 'justify-end' : 'justify-start'}`}>
+                <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${m.from === 'SOLLUNA' ? 'bg-ink text-ivory' : 'border border-ink/10 bg-ivory text-ink'}`}>
+                  <p className={`mb-1 text-xs font-semibold ${m.from === 'SOLLUNA' ? 'text-ivory/70' : 'text-ink-3'}`}>{m.from === 'SOLLUNA' ? 'SOLLUNA (for you)' : `${mpName(m.from)} Seller Support`} · {when(m.at)}</p>
+                  <p className="whitespace-pre-line">{m.text}</p>
+                  {!!m.files?.length && <p className={`mt-2 text-xs ${m.from === 'SOLLUNA' ? 'text-ivory/70' : 'text-ink-3'}`}>Attached: {m.files.join(', ')}</p>}
+                </div>
+              </li>
+            ))}
+          </ol>
+          <p className="mt-4 text-xs text-ink-3">{open.closed ? 'This ticket is closed.' : `SOLLUNA checks this ticket every day at 10 AM and 6 PM and answers ${mpName(open.marketplace)} for you. New replies show here.`}</p>
+        </Modal>
+      )}
+    </>
   );
 }
 

@@ -24,8 +24,9 @@ const heartbeat = () => interval(HEARTBEAT_MS).pipe(map((): MessageEvent => ({ t
 @Controller('chat')
 @CustomerOnly()
 export class ChatController {
-  constructor(private readonly chat: ChatService) {}
+  constructor(private readonly chat: ChatService, private readonly fkTicket: FlipkartTicketService) {}
 
+  @Get('marketplace-tickets') tickets(@CurrentUser() u: AuthUser) { return this.fkTicket.listForClient(u.organizationId!); }
   @Get() history(@CurrentUser() u: AuthUser, @Query('q') q?: string, @Query('before') before?: string) { return this.chat.history(u, u.organizationId!, { q, before }); }
   @Post('messages') send(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.chat.send(u, u.organizationId!, body); }
   @Post('read') @HttpCode(200) read(@CurrentUser() u: AuthUser) { return this.chat.markRead(u, u.organizationId!); }
