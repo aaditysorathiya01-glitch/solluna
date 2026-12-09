@@ -83,7 +83,7 @@ export class PipelineService {
       run = (await this.db.pipelineRun.findUniqueOrThrow({ where: { id: run.id } }));
     }
     if (f.kind === 'document') {
-      const docs = await this.db.document.count({ where: { organizationId: orgId, deletedAt: null, createdAt: { gte: run.createdAt } } });
+      const docs = await this.db.document.count({ where: { organizationId: orgId, deletedAt: null, createdAt: { gte: new Date(run.createdAt.getTime() - 30 * 60_000) } } });
       if (docs < (f.minDocs ?? 1)) throw new BadRequestException(f.hint ?? 'Ask the client to upload the document here in chat first.');
       value = 'yes';
     }
