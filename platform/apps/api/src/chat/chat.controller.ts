@@ -105,6 +105,7 @@ export class AdminClientsController {
   @Post('portal-bot/new-listing/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingPreview(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string) { return this.fkListing.preview(u, requestId); }
   @Post('agent/:orgId/nudge') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async nudge(@Param('orgId') orgId: string, @Body() b: { info?: string }) { await this.agent.enqueue(orgId, typeof b?.info === 'string' && b.info.trim() ? b.info.trim() : 'Continue the current pipeline step.'); return { queued: true }; }
   @Post('portal-bot/ticket/:pipelineRunId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketRun(@Param('pipelineRunId') id: string) { return this.fkTicket.fromPipeline(id); }
+  @Get('portal-bot/ticket-peek/:ticketId') @StaffOnly('SUPER_ADMIN') ticketPeek(@Param('ticketId') t: string) { return this.fkTicket.peek(t); }
   @Post('portal-bot/ticket-check') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketCheck() { return this.fkTicket.checkAll(null); }
   @Post('portal-bot/ticket-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartTicketService['test']>[1]) { return this.fkTicket.test(u, b); }
   @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs() { return this.fkMap.list(); }

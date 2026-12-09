@@ -226,13 +226,7 @@ export class FlipkartTicketService implements OnModuleInit {
     const page = () => opened.holder.page;
     try {
       await this.bot.flipkartLogin(page());
-      await page().goto(`https://seller.flipkart.com/index.html#dashboard/viewIssueManagementTicket/${tr.ticketId}/SELLER_SELF_SERVE`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      await page().getByText(/reference number/i).first().waitFor({ timeout: 30_000 });
-      await page().waitForTimeout(3000);
-      const text = await page().locator('body').innerText();
-      const status = /Status:\s*\n?\s*([^\n]+)/i.exec(text)?.[1]?.trim() ?? '';
-      const latest = /Latest Reply\s*\n?\s*From:\s*(Agent|Seller)\s*\|\s*([^\n]+)\n([\s\S]{0,4000}?)(?=\n\s*(Previous Ticket Sessions|Please describe your issue|Upload Attachments|max 4000 characters)|$)/i.exec(text);
-      const from = latest?.[1] ?? '', at = latest?.[2]?.trim() ?? '', body = (latest?.[3] ?? '').trim();
+      const { status, from, at, body } = await this.readTicket(page(), tr.ticketId);
       const newAgentReply = from.toLowerCase() === 'agent' && at && at !== tr.lastAgentAt;
       const next: Track = { ...tr, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
       if (newAgentReply) {
@@ -257,6 +251,22 @@ export class FlipkartTicketService implements OnModuleInit {
       await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: next } as unknown as Prisma.InputJsonValue } });
       return next;
     } finally { await opened.close(); }
+  }
+
+  private async readTicket(page: Page, ticketId: string) {
+    await page.goto(`https://seller.flipkart.com/index.html#dashboard/viewIssueManagementTicket/${ticketId}/SELLER_SELF_SERVE`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.getByText(/reference number/i).first().waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(3000);
+    const text = await page.locator('body').innerText();
+    const status = /Status:\s*\n?\s*([^\n]+)/i.exec(text)?.[1]?.trim() ?? '';
+    const latest = /Latest Reply\s*\n?\s*From:\s*(Agent|Seller)\s*\|\s*([^\n]+)\n([\s\S]{0,4000}?)(?=\n\s*(Previous Ticket Sessions|Please describe your issue|Upload Attachments|max 4000 characters)|$)/i.exec(text);
+    return { status, from: latest?.[1] ?? '', at: latest?.[2]?.trim() ?? '', body: (latest?.[3] ?? '').trim(), canReply: (await page.locator('textarea.reply-textarea').count()) > 0 };
+  }
+
+  /** Admin: read one ticket only (no Haiku, no reply). */
+  async peek(ticketId: string) {
+    const opened = await this.bot.openPage('ops-flipkart');
+    try { await this.bot.flipkartLogin(opened.holder.page); return await this.readTicket(opened.holder.page, ticketId); } finally { await opened.close(); }
   }
 
   /** Haiku reads Flipkart's reply: what it means for the client, and whether SOLLUNA can answer it from the ticket's facts. */
