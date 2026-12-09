@@ -46,6 +46,9 @@ const Step = z.union([
   z.object({ capture: z.string().min(1).max(100) }), // from here on, log requests whose URL matches: method, post body, response (no headers)
   z.object({ jsClick: z.string().min(1).max(200) }), // element.click() in the page (web components Playwright calls hidden)
   z.object({ html: z.string().min(1).max(200) }), // outerHTML of the first match (svg bodies cut), to learn markup
+  z.object({ frames: z.literal(true) }), // every frame: url + its form controls (pages that render inside iframes)
+  z.object({ frameFill: z.string().min(1).max(200), value: z.string().max(4000) }), // fill a control in any frame
+  z.object({ frameClick: z.string().min(1).max(200) }), // click a selector in any frame
   z.object({ links: z.string().max(100) }), // every link whose text or URL matches (case-insensitive): "text => href"
   z.object({ hover: z.string().min(1).max(300) }),
   z.object({ fields: z.literal(true) }),
@@ -188,6 +191,9 @@ export class PortalBotService {
         const act = async () => {
           if ('login' in s) await (s.login === 'AMAZON' ? this.amazonLogin(page) : this.flipkartLogin(page));
           else if ('clickAt' in s) await page.mouse.click(s.clickAt.x, s.clickAt.y);
+          else if ('frames' in s) inspected = (await Promise.all(page.frames().map(async (f) => `FRAME ${f.url().slice(0, 150)}\n` + (await f.evaluate(() => Array.from(document.querySelectorAll('input,textarea,select,button,kat-textarea,kat-input,kat-button')).slice(0, 60).map((e) => `${e.tagName.toLowerCase()} name=${e.getAttribute('name') ?? ''} id=${e.id} ph=${(e.getAttribute('placeholder') ?? '').slice(0, 40)} label=${(e.getAttribute('label') ?? e.textContent ?? '').trim().slice(0, 40)}`).join('\n')).catch((er: Error) => `err ${er.message.slice(0, 80)}`))))).join('\n').slice(0, 6000);
+          else if ('frameFill' in s) { const fr = page.frames().find((f) => f !== page.mainFrame() && f.url() !== 'about:blank') ?? page.mainFrame(); let done = false; for (const f of page.frames()) { const l = f.locator(s.frameFill).first(); if (await l.count()) { await l.fill(s.value); done = true; break; } } if (!done) await fr.locator(s.frameFill).first().fill(s.value, { timeout: 10_000 }); }
+          else if ('frameClick' in s) { let done = false; for (const f of page.frames()) { const l = f.locator(s.frameClick).first(); if (await l.count()) { await l.click({ timeout: 15_000 }); done = true; break; } } if (!done) throw new Error(`frameClick: ${s.frameClick} not found in any frame`); }
           else if ('fields' in s) inspected = await page.evaluate(() => {
             // Every form control with its visible label, name, type, required flag and the options of selects.
             const rows: string[] = [];
