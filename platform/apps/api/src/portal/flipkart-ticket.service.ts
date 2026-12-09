@@ -277,11 +277,11 @@ export class FlipkartTicketService implements OnModuleInit {
 
   /** Client: their raised Flipkart tickets with the whole conversation (Notifications → Tickets). */
   async listForClient(orgId: string) {
-    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
+    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] }, status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
     return runs.map((run) => {
       const tr = trackOf(run);
       const thread = tr?.thread?.length ? tr.thread : firstThread(run);
-      return { id: run.id, marketplace: 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread };
+      return { id: run.id, marketplace: run.kind === 'AMAZON_TICKET' ? 'AMAZON' : 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread };
     });
   }
 

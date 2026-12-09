@@ -493,7 +493,7 @@ function PortalBotPanel({ onFlash }: { onFlash: (f: FlashMsg) => void }) {
           {open.status === 'READY' && (
             <div className="mt-3 flex justify-end gap-2">
               <button className="btn-ghost" disabled={busy} onClick={() => act(`/admin/portal-bot/runs/${open.id}/reject`, 'Rejected — nothing was submitted', { note: 'Rejected by the owner after review' })}>Reject</button>
-              <button className="btn-primary" disabled={busy} onClick={() => act(`/admin/portal-bot/runs/${open.id}/approve`, open.kind === 'FLIPKART_NEW_LISTING' ? 'Approved — the bot is sending it to Flipkart QC' : open.kind === 'FLIPKART_TICKET' ? 'Approved — the bot is raising the ticket on Flipkart' : 'Approved — the bot is submitting on Flipkart')}>{open.kind === 'FLIPKART_NEW_LISTING' ? 'Approve & Send to QC' : open.kind === 'FLIPKART_TICKET' ? 'Approve & raise ticket (Proceed)' : 'Approve & submit on Flipkart'}</button>
+              <button className="btn-primary" disabled={busy} onClick={() => act(`/admin/portal-bot/runs/${open.id}/approve`, open.kind === 'FLIPKART_NEW_LISTING' ? 'Approved — the bot is sending it to Flipkart QC' : open.kind === 'FLIPKART_TICKET' ? 'Approved — the bot is raising the ticket on Flipkart' : open.kind === 'AMAZON_TICKET' ? 'Approved — the bot is sending the case to Amazon' : 'Approved — the bot is submitting on Flipkart')}>{open.kind === 'FLIPKART_NEW_LISTING' ? 'Approve & Send to QC' : open.kind === 'FLIPKART_TICKET' ? 'Approve & raise ticket (Proceed)' : open.kind === 'AMAZON_TICKET' ? 'Approve & send case to Amazon' : 'Approve & submit on Flipkart'}</button>
             </div>
           )}
         </Modal>
