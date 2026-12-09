@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { uploadFile } from './Chat';
+import { Modal } from './ui';
 
 /**
  * Flipkart order-wise profit dashboard (owner, 24 Nov 2026): the month's orders → Flipkart bank settlement → minus purchase
@@ -52,9 +53,41 @@ function plWindow(_mp: Mp = 'FLIPKART') {
   return { first: shiftMonth(cur, -11), min: `${shiftMonth(cur, -11)}-01`, max: iso(ist), pending: ist.getUTCDate() < day ? shiftMonth(cur, -1) : null, readyOn: `${day} ${MONTH_NAMES[ist.getUTCMonth()]}` };
 }
 function PendingNote({ mp }: { mp?: Mp }) {
+  const [why, setWhy] = useState(false);
   const w = plWindow(mp);
   if (!w.pending) return null;
-  return <p className="rounded-xl border border-sun/30 bg-sun/10 px-4 py-2 text-sm text-ink-2" data-testid="pl-pending">{monthLabelOf(w.pending)} profit report: ready after {w.readyOn}. The marketplace settles {MONTH_NAMES[Number(w.pending.slice(5, 7)) - 1]} orders until the 20th; the report is built once every order is settled.</p>;
+  const [y, m] = w.pending.split('-').map(Number);
+  const pm = MONTH_NAMES[m - 1].slice(0, 3);
+  const nm = MONTH_NAMES[m % 12].slice(0, 3);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const steps = [
+    [`${pm} 24–${last}`, 'Dispatching', 'Late-month orders leave the warehouse and enter shipping.'],
+    [`${nm} 1–7`, 'Delivering', 'Shipments reach customers and delivery status settles.'],
+    [`${nm} 8–14`, 'Return window', 'Customers start returns and reverse pickups begin.'],
+    [`${nm} 15–20`, 'Settlements and claims', 'Payouts and adjustments post, so the final profit is reliable.'],
+  ];
+  return (
+    <>
+      <p className="rounded-xl border border-sun/30 bg-sun/10 px-4 py-2 text-sm text-ink-2" data-testid="pl-pending">
+        {monthLabelOf(w.pending)} profit report: ready after {w.readyOn}. The marketplace settles {MONTH_NAMES[m - 1]} orders until the 20th; the report is built once every order is settled.{' '}
+        <button type="button" className="font-semibold underline underline-offset-2 hover:text-ink" onClick={() => setWhy(true)} data-testid="pl-why">Why this date?</button>
+      </p>
+      {why && (
+        <Modal title="Why this date?" onClose={() => setWhy(false)}>
+          <p className="mb-4 text-sm text-ink-2">For {monthLabelOf(w.pending)}, the profit report is built on {w.readyOn}, after every order of the month has been delivered, returned or settled.</p>
+          <ol className="grid gap-3 sm:grid-cols-4">
+            {steps.map(([d, t, b]) => (
+              <li key={t} className="border-l-4 border-sun pl-3 text-sm">
+                <p className="font-semibold text-ink">{d}</p>
+                <p className="text-ink-2"><span className="font-semibold">{t}:</span> {b}</p>
+              </li>
+            ))}
+          </ol>
+          <div className="mt-5 flex justify-end"><button type="button" className="btn-primary" onClick={() => setWhy(false)}>Got it</button></div>
+        </Modal>
+      )}
+    </>
+  );
 }
 
 type Coverage = { ready: string[]; missing: string[]; fetching: string[]; review: string[]; empty: string[]; failed: string[]; pending: string | null };
