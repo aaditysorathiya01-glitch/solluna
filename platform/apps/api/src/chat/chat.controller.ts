@@ -103,6 +103,7 @@ export class AdminClientsController {
   /** Flipkart new listing (being built step by step): preview what the bot does so far for a request. */
   @Post('portal-bot/new-listing-try') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingTry(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartListingService['tryVertical']>[1]) { return this.fkListing.tryVertical(u, b); }
   @Post('portal-bot/new-listing/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingPreview(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string) { return this.fkListing.preview(u, requestId); }
+  @Post('agent/:orgId/nudge') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async nudge(@Param('orgId') orgId: string, @Body() b: { info?: string }) { await this.agent.enqueue(orgId, typeof b?.info === 'string' && b.info.trim() ? b.info.trim() : 'Continue the current pipeline step.'); return { queued: true }; }
   @Post('portal-bot/ticket-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartTicketService['test']>[1]) { return this.fkTicket.test(u, b); }
   @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs() { return this.fkMap.list(); }
   @Get('portal-bot/runs/:id') @StaffOnly('SUPER_ADMIN') run(@Param('id') id: string) { return this.fkMap.get(id); }
