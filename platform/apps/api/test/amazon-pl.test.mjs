@@ -49,3 +49,18 @@ test('Amazon files map to order lines whose components add up to Amazon\'s total
 test('file name gives the dates asked', () => {
   assert.deepEqual(a.rangeFromName('2026Oct1-2026Nov20CustomUnifiedTransaction.csv'), { from: '2026-10-01', to: '2026-11-20' });
 });
+
+test('a credit without an order ID that exactly reverses one order charge goes back to that order', () => {
+  const tx = a.parseAmazonTransactions(csv.replace(row('Service Fee', '111-4', '', '0', '0', '0', '0', '-28.32', '0', '-28.32'), row('Service Fee', '111-4', '', '0', '0', '0', '0', '-140.89', '0', '-140.89')));
+  const s = a.amazonToFlipkartShape(a.parseAmazonOrders(orders), tx);
+  assert.equal(tx.unassigned.length, 0, 'the matched credit is no longer unassigned');
+  const lines = f.buildLines(f.storeLines(s.orders, s.settle, '2026-10'), f.suggestItem, () => null);
+  const by = Object.fromEntries(lines.map((l) => [l.orderId, l]));
+  assert.equal(Math.round(by['111-4'].bank * 100) / 100, 0, 'cancellation charge and its reversal cancel out');
+});
+
+test('an unmatched credit stays reported', () => {
+  const tx = a.parseAmazonTransactions(csv);
+  a.amazonToFlipkartShape(a.parseAmazonOrders(orders), tx);
+  assert.deepEqual(tx.unassigned.map((u) => u.total), [140.89]);
+});

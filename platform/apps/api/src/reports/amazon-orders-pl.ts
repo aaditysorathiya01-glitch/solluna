@@ -53,7 +53,7 @@ export function parseAmazonOrders(text: string): AmazonOrder[] {
   return out;
 }
 
-export interface AmazonTransactions extends SettlementFile { byOrder: Record<string, SettlementSums>; refunds: Set<string>; unassigned: { type: string; description: string; total: number }[] }
+export interface AmazonTransactions extends SettlementFile { byOrder: Record<string, SettlementSums>; refunds: Set<string>; unassigned: { type: string; description: string; total: number }[]; charges: { oid: string; total: number }[] }
 
 /** Payments → Reports Repository → Transaction (All, Unified) .csv. */
 export function parseAmazonTransactions(text: string): AmazonTransactions {
@@ -71,6 +71,7 @@ export function parseAmazonTransactions(text: string): AmazonTransactions {
   const byItem: Record<string, SettlementSums> = {}, byOrder: Record<string, SettlementSums> = {};
   const refunds = new Set<string>();
   const unassigned: AmazonTransactions['unassigned'] = [];
+  const charges: AmazonTransactions['charges'] = [];
   let from: string | null = null, to: string | null = null, count = 0;
   for (const r of rows.slice(at + 1)) {
     if (r.length < h.length - 2) continue;
@@ -90,9 +91,10 @@ export function parseAmazonTransactions(text: string): AmazonTransactions {
     else { t.sale += buyer; t.addons += extras; t.offer += v(c.promo); }
     t.taxes += taxes; t.fee += fee; t.addons += v(c.other);
     t.bank += total; t.lines++;
+    if (total < 0 && !buyer && !extras) charges.push({ oid, total });
   }
   // Order-level lines (no SKU) are shared by the order's items later; the file's date range is its first and last posting.
-  return { from, to, byItem, byOrder, refunds, unassigned, rows: count };
+  return { from, to, byItem, byOrder, refunds, unassigned, charges, rows: count };
 }
 
 /** Amazon status → the Flipkart statuses the P&L buckets use. */
@@ -112,9 +114,23 @@ function status(o: AmazonOrder, settled: boolean, refunded: boolean): { st: stri
 export function amazonToFlipkartShape(orders: AmazonOrder[], tx: AmazonTransactions): { orders: OrderRow[]; settle: Record<string, SettlementSums> } {
   const settle: Record<string, SettlementSums> = {};
   for (const [k, v] of Object.entries(tx.byItem)) settle[k] = { ...v };
+  const byOrder: Record<string, SettlementSums> = {};
+  for (const [k, v] of Object.entries(tx.byOrder)) byOrder[k] = { ...v };
+  // A credit without an order ID that exactly reverses one charge of one order of this month (owner, 9 Dec 2026:
+  // e.g. "Adjustment - Other" +140.89 after a -140.89 cancellation charge) goes back to that order.
+  const reversed: AmazonTransactions['unassigned'] = [];
+  const thisMonth = new Set(orders.map((o) => o.orderId));
+  for (const u of tx.unassigned) {
+    const hits = [...new Set(tx.charges.filter((c) => thisMonth.has(c.oid) && Math.round((c.total + u.total) * 100) === 0).map((c) => c.oid))];
+    if (u.total <= 0 || hits.length !== 1) continue;
+    const t = (byOrder[hits[0]] ??= ZERO());
+    t.fee += u.total; t.bank += u.total; t.lines++;
+    reversed.push(u);
+  }
+  tx.unassigned = tx.unassigned.filter((u) => !reversed.includes(u));
   const keysOf = new Map<string, string[]>();
   for (const o of orders) { const k = amazonKey(o.orderId, o.sku); const ks = keysOf.get(o.orderId) ?? []; if (!ks.includes(k)) ks.push(k); keysOf.set(o.orderId, ks); }
-  for (const [oid, v] of Object.entries(tx.byOrder)) {
+  for (const [oid, v] of Object.entries(byOrder)) {
     const ks = keysOf.get(oid);
     if (!ks?.length) continue; // an order of another month
     for (const k of ks) {
@@ -144,13 +160,13 @@ export function rangeFromName(name: string): { from?: string; to?: string } {
 export function mergeAmazonTransactions(files: AmazonTransactions[]): AmazonTransactions {
   const sorted = [...files].sort((a, b) => (a.from ?? '').localeCompare(b.from ?? ''));
   for (let i = 1; i < sorted.length; i++) if (sorted[i - 1].to && sorted[i].from && sorted[i].from! <= sorted[i - 1].to!) throw new Error(`Amazon Transaction reports overlap (${sorted[i - 1].from}–${sorted[i - 1].to} and ${sorted[i].from}–${sorted[i].to})`);
-  const out: AmazonTransactions = { from: sorted[0]?.from ?? null, to: sorted.at(-1)?.to ?? null, byItem: {}, byOrder: {}, refunds: new Set(), unassigned: [], rows: 0 };
+  const out: AmazonTransactions = { from: sorted[0]?.from ?? null, to: sorted.at(-1)?.to ?? null, byItem: {}, byOrder: {}, refunds: new Set(), unassigned: [], charges: [], rows: 0 };
   for (const f of files) {
     for (const [src, dst] of [[f.byItem, out.byItem], [f.byOrder, out.byOrder]] as const) for (const [k, v] of Object.entries(src)) {
       const t = (dst[k] ??= ZERO());
       for (const x of Object.keys(t) as (keyof SettlementSums)[]) t[x] += v[x];
     }
-    f.refunds.forEach((r) => out.refunds.add(r)); out.unassigned.push(...f.unassigned); out.rows += f.rows;
+    f.refunds.forEach((r) => out.refunds.add(r)); out.unassigned.push(...f.unassigned); out.charges.push(...(f.charges ?? [])); out.rows += f.rows;
   }
   return out;
 }
