@@ -15,6 +15,7 @@ import { PortalBotService } from './portal-bot.service';
 import { dueMonth, FlipkartReportsService } from './flipkart-reports.service';
 import { allOrdersDay, amazonDay, amazonFilesFor, amazonPlFilesFor, invoiceMonth, type FileSpec, type Kind, type PlFileSpec } from './amazon-ca-files';
 import { OrdersPlService } from '../reports/orders-pl.service';
+import { PL_DAY } from '../reports/pl-window';
 
 /**
  * Amazon CA files by the portal bot (learned 8 Dec 2026 on the owner's account). From the 5th (IST), for last month:
@@ -93,9 +94,9 @@ export class AmazonReportsService implements OnModuleInit {
     if (this.running || !this.bot.configured || process.env.PORTAL_BOT_REPORTS === 'off') return;
     this.running = true;
     try {
-      // CA files from the 5th, P&L files from the 25th (owner, 8 Dec 2026), for last month.
+      // CA files from the 5th, P&L files from the 20th (owner, 9 Dec 2026), for last month.
       for (const purpose of ['CA', 'PL'] as const) {
-        const period = dueMonth(now, purpose);
+        const period = dueMonth(now, purpose, PL_DAY.AMAZON);
         if (!period) continue;
         const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'AMAZON', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
         const files = (purpose === 'CA' ? amazonFilesFor(period) : amazonPlFilesFor(period)) as unknown as Prisma.InputJsonValue;

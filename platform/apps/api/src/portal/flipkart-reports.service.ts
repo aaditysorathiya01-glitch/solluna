@@ -15,7 +15,7 @@ import { PortalBotService } from './portal-bot.service';
 import type { AmazonReportsService } from './amazon-reports.service';
 
 /**
- * Flipkart report files by the portal bot (owner, 25 Nov 2026). For month M, on/after the 25th of M+1 (IST):
+ * Flipkart report files by the portal bot (owner, 25 Nov 2026). For month M, on/after the 20th of M+1 (IST; was the 25th until 9 Dec 2026):
  *   Orders report (Fulfilment Reports → Orders) for M, Settled Transactions (Payment Reports) for M and for M+1 1st–20th.
  * Requested in Reports Centre through direct links (custom date range), then checked after 2, 10, 30 minutes and every
  * 30 minutes; each file is taken from Flipkart's own download response when its row says Generated. With all three the
@@ -45,10 +45,10 @@ const rowRange = (f: FileSpec) => { const a = ymd(f.from), b = ymd(f.to); return
 const WAIT_MIN = [2, 10, 30];
 
 
-/** The month to fetch on a given day (IST): last month — P&L files from the 25th (100% settled), CA files from the 5th. */
-export function dueMonth(now = new Date(), purpose: Purpose = 'PL') {
+/** The month to fetch on a given day (IST): last month — P&L files from the 20th (owner, 9 Dec 2026), CA files from the 5th. */
+export function dueMonth(now = new Date(), purpose: Purpose = 'PL', plDay = 20) {
   const ist = new Date(now.getTime() + 5.5 * 3_600_000);
-  if (ist.getUTCDate() < (purpose === 'CA' ? 5 : 25)) return null;
+  if (ist.getUTCDate() < (purpose === 'CA' ? 5 : plDay)) return null;
   return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
 }
 
@@ -69,7 +69,7 @@ export class FlipkartReportsService implements OnModuleInit {
     setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
   }
 
-  /** Every minute: open this month's fetches for connected Flipkart clients (from the 25th), then run what is due. */
+  /** Every minute: open this month's fetches for connected Flipkart clients (from the 20th), then run what is due. */
   async tick(now = new Date()) {
     if (this.running || !this.bot.configured || process.env.PORTAL_BOT_REPORTS === 'off') return;
     this.running = true;

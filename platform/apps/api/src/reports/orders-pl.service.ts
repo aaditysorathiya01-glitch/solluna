@@ -1,4 +1,4 @@
-import { plWindow } from './pl-window';
+import { PL_DAY, plWindow } from './pl-window';
 import { filesFor } from '../portal/flipkart-files';
 import { amazonPlFilesFor } from '../portal/amazon-ca-files';
 type Mp = 'FLIPKART' | 'AMAZON';
@@ -135,7 +135,7 @@ export class OrdersPlService implements OnModuleInit {
       const earlier = await this.db.ordersPl.findFirst({ where: { organizationId: row.organizationId, marketplace: row.marketplace, periodMonth: row.periodMonth, publishedAt: { not: null }, id: { not: id } } });
       // Older months the bot fetched (client asked for them, owner 8 Dec 2026) go straight to the client; last month is
       // still reviewed and published by the manager.
-      const auto = earlier || (row.startedById === 'portal-bot' && period < plWindow().lastDue);
+      const auto = earlier || (row.startedById === 'portal-bot' && period < plWindow(undefined, PL_DAY[row.marketplace] ?? 25).lastDue);
       await this.db.ordersPl.update({ where: { id }, data: { status: 'DONE', lines: lines as unknown as Prisma.InputJsonValue, meta, finishedAt: new Date(), ...(auto ? { publishedAt: new Date(), publishedById: row.startedById } : {}) } });
       const v = await this.compute(row.organizationId, row.periodMonth, lines);
       if (v.summary.missingCost.length) {
@@ -222,8 +222,9 @@ export class OrdersPlService implements OnModuleInit {
   async coverage(user: AuthUser, orgId: string, q: unknown) {
     await this.access.assertOrg(user, orgId);
     const d = parse(RangeSchema, q);
-    const w = plWindow();
-    const want = w.months.filter((p) => p >= d.from.slice(0, 7) && p <= d.to.slice(0, 7));
+    const w = plWindow(undefined, d.mp === 'AMAZON' ? PL_DAY.AMAZON : PL_DAY.FLIPKART);
+    const all = plWindow(undefined, Math.min(PL_DAY.AMAZON, PL_DAY.FLIPKART));
+    const want = (d.mp === 'ALL' ? all : w).months.filter((p) => p >= d.from.slice(0, 7) && p <= d.to.slice(0, 7));
     const out = { ready: [] as string[], missing: [] as string[], fetching: [] as string[], review: [] as string[], empty: [] as string[], failed: [] as string[], pending: w.pending && w.pending >= d.from.slice(0, 7) && w.pending <= d.to.slice(0, 7) ? w.pending : null, todo: [] as { mp: Mp; period: string; publish?: boolean }[] };
     if (!want.length) return out;
     // Only marketplaces the client has connected; Amazon too since 8 Dec 2026.
@@ -235,11 +236,13 @@ export class OrdersPlService implements OnModuleInit {
     ]);
     const add = (list: string[], p: string) => { if (!list.includes(p)) list.push(p); };
     for (const mp of mps) for (const p of want) {
+      const wm = plWindow(undefined, PL_DAY[mp]);
+      if (!wm.months.includes(p)) continue; // not settled yet on this marketplace
       const rs = reports.filter((r) => r.marketplace === mp && r.periodMonth.toISOString().slice(0, 7) === p);
       const f = fetches.find((x) => x.marketplace === mp && x.period === p);
       if (rs.some((r) => r.status === 'DONE' && r.publishedAt)) add(out.ready, p);
       else if (rs.some((r) => r.status === 'QUEUED' || r.status === 'RUNNING') || f?.status === 'REQUEST' || f?.status === 'WAITING') add(out.fetching, p);
-      else if (rs.some((r) => r.status === 'DONE')) { if (p < w.lastDue) { add(out.missing, p); out.todo.push({ mp, period: p, publish: true }); } else add(out.review, p); }
+      else if (rs.some((r) => r.status === 'DONE')) { if (p < wm.lastDue) { add(out.missing, p); out.todo.push({ mp, period: p, publish: true }); } else add(out.review, p); }
       else if (rs[0]?.status === 'FAILED' && /no orders?\b/i.test(rs[0].error ?? '')) add(out.empty, p);
       else if (rs[0]?.status === 'FAILED' || f?.status === 'FAILED') add(out.failed, p);
       else { add(out.missing, p); out.todo.push({ mp, period: p }); }

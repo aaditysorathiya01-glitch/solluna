@@ -43,14 +43,16 @@ const fyOf = (p: string) => { const y = Number(p.slice(0, 4)), m = Number(p.slic
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const monthLabelOf = (p: string) => `${MONTH_NAMES[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
-/** Last 12 months, this month included (owner, 8 Dec 2026); last month is pending until the 25th (same rule as the API). */
-function plWindow() {
+/** Last 12 months, this month included (owner, 8 Dec 2026); last month is pending until the 20th (same rule as the API). */
+/** Last month's report comes from the 20th, Amazon and Flipkart (owner, 9 Dec 2026). */
+function plWindow(_mp: Mp = 'FLIPKART') {
+  const day = 20;
   const ist = new Date(Date.now() + 5.5 * 3_600_000);
   const cur = iso(ist).slice(0, 7);
-  return { first: shiftMonth(cur, -11), min: `${shiftMonth(cur, -11)}-01`, max: iso(ist), pending: ist.getUTCDate() < 25 ? shiftMonth(cur, -1) : null, readyOn: `25 ${MONTH_NAMES[ist.getUTCMonth()]}` };
+  return { first: shiftMonth(cur, -11), min: `${shiftMonth(cur, -11)}-01`, max: iso(ist), pending: ist.getUTCDate() < day ? shiftMonth(cur, -1) : null, readyOn: `${day} ${MONTH_NAMES[ist.getUTCMonth()]}` };
 }
-function PendingNote() {
-  const w = plWindow();
+function PendingNote({ mp }: { mp?: Mp }) {
+  const w = plWindow(mp);
   if (!w.pending) return null;
   return <p className="rounded-xl border border-sun/30 bg-sun/10 px-4 py-2 text-sm text-ink-2" data-testid="pl-pending">{monthLabelOf(w.pending)} profit report: ready after {w.readyOn}. The marketplace settles {MONTH_NAMES[Number(w.pending.slice(5, 7)) - 1]} orders until the 20th; the report is built once every order is settled.</p>;
 }
@@ -160,7 +162,7 @@ export function ClientFlipkartProfit() {
           </div>
         )}
       </div>
-      <PendingNote />
+      <PendingNote mp={mp} />
       <MonthFetchNote cov={cov} err={err} source={mp === 'AMAZON' ? 'Amazon' : mp === 'ALL' ? 'Amazon and Flipkart' : 'Flipkart'} />
       {clamped && <OrdersPlDashboard key={q} reloadKey={reload} paths={{ view: `/reports/orders-pl/range?${q}`, xlsx: `/api/reports/orders-pl/range.xlsx?${q}`, cost: `/reports/orders-pl/cost?period=${clamped.to.slice(0, 7)}`, sku: '/reports/orders-pl/sku-item' }} period={clamped.to.slice(0, 7)} />}
     </div>
