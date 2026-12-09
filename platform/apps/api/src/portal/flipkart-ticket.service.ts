@@ -7,6 +7,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { StorageService } from '../documents/storage.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { PipelineService } from '../chat/pipeline.service';
+import { ChatService } from '../chat/chat.service';
 import { PortalBotService } from './portal-bot.service';
 
 /**
@@ -20,6 +21,7 @@ import { PortalBotService } from './portal-bot.service';
 export const FK_TICKET_PAGE = 'https://seller.flipkart.com/index.html#dashboard/assistance/node/I_WANT_TO_RESCHEDULE_MY_PICK_UP';
 const MAX_FILE = 9 * 1024 * 1024; // Flipkart: max 9 MB
 const MAX_FILES = 5;
+const FILE_WORDS = /attach|enclos|\bNOC\b|declaration|screenshot|photo|image|document|proof|invoice|letter|certificate/i;
 
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
@@ -28,7 +30,7 @@ export class FlipkartTicketService implements OnModuleInit {
   private readonly log = new Logger('FlipkartTicketBot');
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
-    private readonly dispatch: DispatcherService, private readonly pipelines: PipelineService, private readonly bot: PortalBotService,
+    private readonly dispatch: DispatcherService, private readonly pipelines: PipelineService, private readonly bot: PortalBotService, private readonly chat: ChatService,
   ) {}
 
   onModuleInit() {
@@ -37,14 +39,34 @@ export class FlipkartTicketService implements OnModuleInit {
       if (!this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return;
       await this.fromPipeline(run.id).catch((e) => this.log.warn(`ticket ${run.id}: ${(e as Error).message}`));
     });
+    // The file the ticket needs arrived in chat: raise it now.
+    this.chat.clientMessageListeners.push(async (orgId) => {
+      const runs = await this.db.pipelineRun.findMany({ where: { organizationId: orgId, pipeline: 'MARKETPLACE_SUPPORT', branch: 'FLIPKART_SUPPORT', status: 'ACTIVE' } });
+      for (const pr of runs) {
+        if ((pr.data as Record<string, string>).ticket_waiting_file !== 'yes') continue;
+        if (!(await this.clientDocs(pr)).length) continue;
+        await this.db.pipelineRun.update({ where: { id: pr.id }, data: { data: { ...(pr.data as object), ticket_waiting_file: 'no' } } });
+        await this.fromPipeline(pr.id).catch((e) => this.log.warn(`ticket ${pr.id}: ${(e as Error).message}`));
+      }
+    });
+  }
+
+  private async clientDocs(pr: { organizationId: string; createdAt: Date }) {
+    const clientUsers = (await this.db.user.findMany({ where: { organizationId: pr.organizationId }, select: { id: true } })).map((u) => u.id);
+    return this.db.document.findMany({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: pr.createdAt }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'asc' }, select: { id: true } });
   }
 
   /** The pipeline's draft + every file the client uploaded in chat since the run started. */
   async fromPipeline(pipelineRunId: string) {
     const pr = await this.db.pipelineRun.findUniqueOrThrow({ where: { id: pipelineRunId } });
     const d = pr.data as Record<string, string>;
-    const clientUsers = (await this.db.user.findMany({ where: { organizationId: pr.organizationId }, select: { id: true } })).map((u) => u.id);
-    const docs = await this.db.document.findMany({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: pr.createdAt }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+    const docs = await this.clientDocs(pr);
+    // The draft speaks of a file (NOC, screenshot, invoice…) but the client uploaded none: ask for it, never raise without it.
+    if (!docs.length && FILE_WORDS.test(`${d.ticket_description ?? ''} ${d.issue_summary ?? ''}`)) {
+      await this.db.pipelineRun.update({ where: { id: pr.id }, data: { data: { ...d, ticket_waiting_file: 'yes' } } });
+      for (const l of this.pipelines.clientTurnListeners) await l(pr.organizationId, 'The Flipkart ticket mentions a file (document, NOC, screenshot or invoice), but the client has NOT uploaded any file here in chat since this request started, so nothing can be attached. If you said the files are attached, correct it now. Ask the client to upload that file here in chat (the paperclip). The ticket is raised automatically as soon as the file arrives.').catch(() => undefined);
+      return { waitingForFile: true };
+    }
     return this.prepare(pr.organizationId, { subject: d.ticket_subject ?? '', description: d.ticket_description ?? '', documentIds: docs.map((x) => x.id), pipelineRunId });
   }
 
