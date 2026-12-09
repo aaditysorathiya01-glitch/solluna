@@ -41,7 +41,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     const data = pr.data as Record<string, string>;
     // The client's document: the newest file they uploaded in chat since this run started.
     const clientUsers = (await this.db.user.findMany({ where: { organizationId: pr.organizationId }, select: { id: true } })).map((u) => u.id);
-    const doc = await this.db.document.findFirst({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: pr.createdAt }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'desc' } });
+    const doc = await this.db.document.findFirst({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: new Date(pr.createdAt.getTime() - 30 * 60_000) }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'desc' } });
     const run = await this.db.portalRun.create({ data: { organizationId: pr.organizationId, kind: 'FLIPKART_BRAND_APPROVAL', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `Brand approval: ${data.brand_name ?? ''}`, fsn: data.fsn, values: { brand: data.brand_name, docType: data.doc_type, documentId: doc?.id ?? '' } } as Prisma.InputJsonValue } });
     const shots: { step: string; png: string }[] = [];
     let close: (() => Promise<void>) | undefined;

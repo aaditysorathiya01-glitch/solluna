@@ -21,6 +21,8 @@ import { PortalBotService } from './portal-bot.service';
 export const FK_TICKET_PAGE = 'https://seller.flipkart.com/index.html#dashboard/assistance/node/I_WANT_TO_RESCHEDULE_MY_PICK_UP';
 const MAX_FILE = 9 * 1024 * 1024; // Flipkart: max 9 MB
 const MAX_FILES = 5;
+// The client often attaches the file to the very message that starts the request, i.e. before the run exists.
+const FILE_LOOKBACK_MS = 30 * 60_000;
 const FILE_WORDS = /attach|enclos|\bNOC\b|declaration|screenshot|photo|image|document|proof|invoice|letter|certificate/i;
 
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
@@ -53,7 +55,7 @@ export class FlipkartTicketService implements OnModuleInit {
 
   private async clientDocs(pr: { organizationId: string; createdAt: Date }) {
     const clientUsers = (await this.db.user.findMany({ where: { organizationId: pr.organizationId }, select: { id: true } })).map((u) => u.id);
-    return this.db.document.findMany({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: pr.createdAt }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+    return this.db.document.findMany({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: new Date(pr.createdAt.getTime() - FILE_LOOKBACK_MS) }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'asc' }, select: { id: true } });
   }
 
   /** The pipeline's draft + every file the client uploaded in chat since the run started. */
