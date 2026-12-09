@@ -8,7 +8,9 @@ import { StorageService } from '../documents/storage.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { ChatService } from '../chat/chat.service';
+import Anthropic from '@anthropic-ai/sdk';
 import { PortalBotService } from './portal-bot.service';
+import { AGENT_MODEL, PRICE } from '../chat/manager-agent.service';
 
 /**
  * Flipkart seller-support ticket by the portal bot (owner, 9 Dec 2026). The manager understands the issue in Manager
@@ -25,6 +27,9 @@ const MAX_FILES = 5;
 const FILE_LOOKBACK_MS = 30 * 60_000;
 const FILE_WORDS = /attach|enclos|\bNOC\b|declaration|screenshot|photo|image|document|proof|invoice|letter|certificate/i;
 
+/** Runs raised before tracking existed carry the ticket ID only in listingRef. */
+const trackOf = (run: { input: unknown; listingRef: string | null }): Track | undefined => (run.input as { track?: Track }).track ?? (/Flipkart ticket (\S+)/.exec(run.listingRef ?? '') ? { ticketId: /Flipkart ticket (\S+)/.exec(run.listingRef ?? '')![1], status: 'Open', lastAgentAt: '', closed: false, slot: '' } : undefined);
+interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string }
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
 @Injectable()
@@ -36,6 +41,7 @@ export class FlipkartTicketService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
+    if (process.env.TICKET_WATCH !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)), 10 * 60_000).unref();
     this.pipelines.teamStepListeners.push(async (run, stepKey) => {
       if (run.pipeline !== 'MARKETPLACE_SUPPORT' || run.branch !== 'FLIPKART_SUPPORT' || stepKey !== 'raise') return;
       if (!this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return;
@@ -144,9 +150,15 @@ export class FlipkartTicketService implements OnModuleInit {
       const ticketId = /(?:ticket|request|reference)\s*(?:id|no\.?|number)?\s*[:#-]?\s*([A-Z0-9][A-Z0-9-]{5,})/i.exec(text)?.[1];
       await this.db.portalRun.update({ where: { id }, data: { status: ticketId ? 'SUBMITTED' : 'FAILED', error: ticketId ? null : 'Proceed clicked, but no ticket ID on the page; check the screenshot and Help Center → My Tickets', listingRef: ticketId ? `Flipkart ticket ${ticketId}` : null, filled, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'portal_bot.ticket_raised', entity: 'PortalRun', entityId: id, organizationId: run.organizationId, after: { subject, ticketId: ticketId ?? null, files: files.length } });
+      if (ticketId) {
+        // Updates live in Notifications → Tickets, not in chat (owner, 9 Dec 2026).
+        await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${ticketId}`, body: `${subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` }).catch(() => undefined);
+        await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '' } } as Prisma.InputJsonValue } });
+      }
       if (ticketId && t.pipelineRunId) {
-        await this.pipelines.teamAdvance(null, run.organizationId, t.pipelineRunId, { fields: { ticket_id: ticketId } });
-        for (const l of this.pipelines.clientTurnListeners) await l(run.organizationId, `The Flipkart support ticket "${subject}" was raised. Ticket ID: ${ticketId}. Tell the client it is with Flipkart and you will update them when Flipkart replies. Do not promise a result or a date.`).catch(() => undefined);
+        await this.pipelines.teamAdvance(null, run.organizationId, t.pipelineRunId, { fields: { ticket_id: ticketId } }).catch(() => undefined);
+        await this.db.pipelineRun.updateMany({ where: { id: t.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
+        for (const l of this.pipelines.clientTurnListeners) await l(run.organizationId, `The Flipkart support ticket "${subject}" was raised. Ticket ID: ${ticketId}. Tell the client in one or two lines: this is their ticket ID, and every update from Flipkart will appear in Notifications → Tickets (not in this chat). Do not promise a result or a date.`).catch(() => undefined);
       }
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 400);
@@ -174,5 +186,94 @@ export class FlipkartTicketService implements OnModuleInit {
       await chooser.setFiles(files);
     }
     await page.waitForTimeout(3000 + 1500 * files.length);
+  }
+
+  // ───────── Ticket replies (owner, 9 Dec 2026): every day at 10 AM and 6 PM IST ─────────
+
+  private watching = false;
+  /** Called every 10 minutes; works in the 10:00 and 18:00 IST hours, once per ticket per slot. */
+  async tick(now = new Date()) {
+    const ist = new Date(now.getTime() + 5.5 * 3_600_000);
+    const h = ist.getUTCHours();
+    if (h !== 10 && h !== 18) return;
+    await this.checkAll(`${ist.toISOString().slice(0, 10)}-${h}`);
+  }
+
+  /** Every open Flipkart ticket, one by one. `slot` = once per slot; null = now (admin). */
+  async checkAll(slot: string | null) {
+    if (this.watching || !this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return { checked: 0 };
+    this.watching = true;
+    let checked = 0;
+    try {
+      const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_TICKET', status: 'SUBMITTED' }, orderBy: { createdAt: 'asc' } });
+      for (const run of runs) {
+        const tr = trackOf(run);
+        if (!tr?.ticketId || tr.closed || (slot && tr.slot === slot)) continue;
+        await this.checkOne(run.id, slot ?? `manual-${Date.now()}`).catch((e) => this.log.warn(`ticket check ${tr.ticketId}: ${(e as Error).message}`));
+        checked++;
+      }
+    } finally { this.watching = false; }
+    return { checked };
+  }
+
+  async checkOne(id: string, slot: string) {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
+    const input = run.input as unknown as { values: TicketInput; track: Track };
+    const tr = trackOf(run)!;
+    // Flipkart support pipelines end once the ticket is raised; older runs still waiting on a review step are closed here.
+    if (input.values.pipelineRunId) await this.db.pipelineRun.updateMany({ where: { id: input.values.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
+    const opened = await this.bot.openPage('ops-flipkart');
+    const page = () => opened.holder.page;
+    try {
+      await this.bot.flipkartLogin(page());
+      await page().goto(`https://seller.flipkart.com/index.html#dashboard/viewIssueManagementTicket/${tr.ticketId}/SELLER_SELF_SERVE`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      await page().getByText(/reference number/i).first().waitFor({ timeout: 30_000 });
+      await page().waitForTimeout(3000);
+      const text = await page().locator('body').innerText();
+      const status = /Status:\s*\n?\s*([^\n]+)/i.exec(text)?.[1]?.trim() ?? '';
+      const latest = /Latest Reply\s*\n?\s*From:\s*(Agent|Seller)\s*\|\s*([^\n]+)\n([\s\S]{0,4000}?)(?=\n\s*(Previous Ticket Sessions|Please describe your issue|Upload Attachments|max 4000 characters)|$)/i.exec(text);
+      const from = latest?.[1] ?? '', at = latest?.[2]?.trim() ?? '', body = (latest?.[3] ?? '').trim();
+      const newAgentReply = from.toLowerCase() === 'agent' && at && at !== tr.lastAgentAt;
+      const next: Track = { ...tr, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
+      if (newAgentReply) {
+        const a = await this.understand(run.organizationId, input.values, status, body);
+        let replied = false;
+        const box = page().locator('textarea.reply-textarea');
+        if (a.reply_to_flipkart && (await box.count())) {
+          await box.fill(a.reply_to_flipkart.slice(0, 3900));
+          await page().getByRole('button', { name: /^submit$/i }).first().click({ timeout: 15_000 });
+          await page().waitForTimeout(5000);
+          replied = true;
+          await this.audit.log({ action: 'portal_bot.ticket_replied', entity: 'PortalRun', entityId: id, organizationId: run.organizationId, after: { ticketId: tr.ticketId, reply: a.reply_to_flipkart.slice(0, 500) } });
+        }
+        const ask = a.missing_from_client ? ` Flipkart needs from you: ${a.missing_from_client} Please send it in Manager Chat.` : '';
+        await this.dispatch.emit({ type: 'ticket.reply', organizationId: run.organizationId, title: `Flipkart replied · ${tr.ticketId} · ${a.state.replace('_', ' ').toLowerCase()}`, body: `${a.client_update}${replied ? ' SOLLUNA has answered Flipkart on the ticket.' : ''}${ask}` });
+        if (a.missing_from_client) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `Flipkart ticket ${tr.ticketId} needs client info`, body: `${a.missing_from_client} — reply on the ticket once the client sends it.` }).catch(() => undefined);
+        if (/resolved|closed/i.test(status) && !replied) next.closed = true;
+      } else if (status && status !== tr.status) {
+        await this.dispatch.emit({ type: 'ticket.status_changed', organizationId: run.organizationId, title: `Flipkart ticket ${tr.ticketId}: ${status}`, body: `Flipkart changed the status of "${input.values.subject}" to ${status}.` });
+        if (/resolved|closed/i.test(status)) next.closed = true;
+      }
+      await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: next } as unknown as Prisma.InputJsonValue } });
+      return next;
+    } finally { await opened.close(); }
+  }
+
+  /** Haiku reads Flipkart's reply: what it means for the client, and whether SOLLUNA can answer it from the ticket's facts. */
+  private async understand(orgId: string, t: TicketInput, status: string, reply: string) {
+    const system = [
+      'You handle a Flipkart seller-support ticket for SOLLUNA, a marketplace management agency acting for the seller.',
+      'Read Flipkart support\'s latest reply. Answer ONLY with JSON: {"state":"RESOLVED|NEEDS_INFO|IN_PROGRESS|CLOSED","client_update":"...","reply_to_flipkart":"..." or null,"missing_from_client":"..." or null}.',
+      'client_update: 1-3 short sentences in simple English for the seller: what Flipkart said and what happens next. No promises.',
+      'reply_to_flipkart: polite English answer to Flipkart ONLY when Flipkart asks a question or for details that the original ticket already contains, or when Flipkart closed or rejected it without solving the issue (then restate the issue and ask them to act). Use ONLY facts from the ticket; never invent an ID, date, document or fact. null when no answer is needed or the facts are not in the ticket.',
+      'missing_from_client: what exactly Flipkart asked for that is not in the ticket (e.g. "invoice for order OD…"); otherwise null.',
+    ].join('\n');
+    const user = `Ticket subject: ${t.subject}\nTicket description:\n${t.description}\n\nFlipkart status: ${status}\nFlipkart latest reply:\n${reply.slice(0, 3500)}`;
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 1200, system, messages: [{ role: 'user', content: user }] });
+    const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
+    const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
+    await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'ticket reply', finishedAt: new Date(), trace: { kind: 'ticket_reply', answer: text.slice(0, 1500) } } }).catch(() => undefined);
+    const j = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { state?: string; client_update?: string; reply_to_flipkart?: string | null; missing_from_client?: string | null };
+    return { state: ['RESOLVED', 'NEEDS_INFO', 'IN_PROGRESS', 'CLOSED'].includes(j.state ?? '') ? j.state! : 'IN_PROGRESS', client_update: (j.client_update ?? 'Flipkart replied to your ticket.').trim(), reply_to_flipkart: j.reply_to_flipkart?.trim() || null, missing_from_client: j.missing_from_client?.trim() || null };
   }
 }
