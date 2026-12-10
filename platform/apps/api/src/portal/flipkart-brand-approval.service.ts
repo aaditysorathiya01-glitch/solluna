@@ -25,7 +25,7 @@ import { PortalBotService } from './portal-bot.service';
 const LISTINGS = 'https://seller.flipkart.com/index.html#dashboard/listingsInProgress';
 const MAX_TURNS = 24;
 const MAX_FILE = 9 * 1024 * 1024;
-const FORBIDDEN = /bank|payment|settlement|payout|account settings|user permission|deactivat/i;
+const FORBIDDEN = /bank|payment|settlement|payout|account settings|user permission|deactivat|^\s*delete\s*$/i;
 
 interface Control { i: number; tag: string; type: string; text: string; question: string; value: string; checked: boolean; disabled: boolean; hidden: boolean }
 interface ClientFile { id: string; name: string; mimeType: string; fileKey: string; size: number }
@@ -236,7 +236,8 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       }
       if (!c) throw new Error(`Control ${String(act.index)} is not on the form`);
       if (FORBIDDEN.test(c.text)) throw new Error(`Refused to touch "${c.text}"`);
-      if (act.action === 'click') { await loc.click({ timeout: 10_000 }); done.push({ field: c.question.slice(0, 80) || c.text, value: `chose "${c.text}"` }); }
+      const trail = () => done.slice(-5).map((d) => `${d.field.slice(0, 40)} = ${d.value}`).join(' | ');
+      if (act.action === 'click') { await loc.click({ timeout: 8000 }).catch(() => loc.evaluate((e) => (e as HTMLElement).click())).catch((e: Error) => { throw new Error(`Could not click "${c.text}" (${e.message.split('\n')[0]}). Before: ${trail()}`); }); done.push({ field: c.question.slice(0, 80) || c.text, value: `chose "${c.text}"` }); }
       else if (act.action === 'fill') { await loc.fill(act.value ?? '', { timeout: 10_000 }); done.push({ field: c.question.slice(0, 80) || c.text, value: act.value ?? '' }); }
       else if (act.action === 'upload') {
         const f = ctx.files.find((x) => x.name === act.file) ?? (ctx.files.length === 1 ? ctx.files[0] : undefined);
