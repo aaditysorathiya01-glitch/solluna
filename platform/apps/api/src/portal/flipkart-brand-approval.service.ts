@@ -277,7 +277,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   private async decide(ctx: Ctx, screen: string, controls: Control[], done: { field: string; value: string }[]): Promise<Act> {
     const system = [
       'You fill ONE Flipkart Seller Hub approval form (brand or category approval) for SOLLUNA, an agency acting for the seller. Each turn you get the form text, its numbered controls and what was done so far.',
-      'Reply ONLY with JSON: {"action":"click|fill|upload|apply|stop","index":<control number>,"value":"text for fill","file":"exact client file name for upload","reason":"short","needs_from_client":"with stop only: the exact item Flipkart asks that the client has not given, as a short question"}.',
+      'Reply ONLY with JSON: {"action":"click|fill|upload|apply|stop","index":<control number>,"value":"text for fill","file":"exact client file name for upload","reason":"max 8 words, no quotes","needs_from_client":"with stop only: the exact item Flipkart asks that the client has not given, as a short question"}.',
       'One action per turn. Answer every question ONLY from CLIENT ANSWERS. Never assume a Yes/No answer, a licence number or a document: if a required item has no client answer or matching file, stop with needs_from_client. Choose radio options by clicking the option of the right question. For a dropdown, click it, then click the option on the next turn. Upload a client file only where it fits what that upload asks (by its name and the client answers); never upload the same file twice to one item unless the client said so.',
       'Skip items already done (see DONE and checked/value). Never click anything about bank, payment, settlement, payout or account settings. When every required item is done, use "apply" with the index of the form\'s Apply button.',
     ].join('\n');
@@ -301,7 +301,14 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'flipkart_approval', answer: text.slice(0, 800) } } }).catch(() => undefined);
       last = text;
       const a = text.indexOf('{'); const b = text.lastIndexOf('}');
-      if (a >= 0 && b > a) { try { return JSON.parse(text.slice(a, b + 1)) as T; } catch { /* retry */ } }
+      if (a >= 0 && b > a) { try { return JSON.parse(text.slice(a, b + 1)) as T; } catch { /* lenient below */ } }
+      // Lenient: an unescaped quote inside "reason" breaks JSON; pick the simple keys one by one.
+      const str = (k: string) => new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(text)?.[1];
+      const action = str('action');
+      if (action) {
+        const index = /"index"\s*:\s*(\d+)/.exec(text)?.[1];
+        return { action, index: index ? Number(index) : undefined, value: str('value'), file: str('file'), needs_from_client: str('needs_from_client'), reason: str('reason') } as unknown as T;
+      }
     }
     throw new Error(`Haiku reply was not JSON (${note}): ${last.slice(0, 200)}`);
   }
