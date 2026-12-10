@@ -151,7 +151,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     try {
       const page = opened.holder.page;
       const snap = async (step: string) => { const png = await opened.holder.page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-      await this.bot.flipkartLogin(page, orgId);
+      await this.bot.flipkartLogin(page, orgId).catch(async (e) => { await snap('Sign-in stopped here'); throw e; });
       return await fn(opened.holder.page, snap);
     } finally { await opened.close(); }
   }
