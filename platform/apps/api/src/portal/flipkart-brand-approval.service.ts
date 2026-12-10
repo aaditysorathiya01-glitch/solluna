@@ -292,11 +292,12 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   }
 
   private async haiku<T>(orgId: string, system: string, user: string, note: string, maxTokens: number): Promise<T> {
-    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] });
-    const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
+    // The reply is started with "{" so Haiku answers with the JSON object only.
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }, { role: 'assistant', content: '{' }] });
+    const text = '{' + res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'flipkart_approval', answer: text.slice(0, 800) } } }).catch(() => undefined);
-    return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as T;
+    try { return JSON.parse(text.slice(0, text.lastIndexOf('}') + 1)) as T; } catch { throw new Error(`Haiku reply was not JSON (${note}): ${text.slice(0, 160)}`); }
   }
 
   // ───────────────────────── helpers ─────────────────────────
