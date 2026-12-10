@@ -1,4 +1,5 @@
 import { FlipkartTicketService } from '../portal/flipkart-ticket.service';
+import { FlipkartBrandApprovalService } from '../portal/flipkart-brand-approval.service';
 import { AmazonTicketService } from '../portal/amazon-ticket.service';
 import { PortalBotService } from '../portal/portal-bot.service';
 import { FlipkartMappingService } from '../portal/flipkart-mapping.service';
@@ -6,7 +7,7 @@ import { FlipkartReportsService } from '../portal/flipkart-reports.service';
 import { AmazonReportsService } from '../portal/amazon-reports.service';
 import { FlipkartListingService } from '../portal/flipkart-listing.service';
 import { TestClientPurgeService } from '../admin/test-client-purge.service';
-import { Body, Controller, Get, HttpCode, MessageEvent, Param, Patch, Post, Query, Sse } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, MessageEvent, Param, Patch, Post, Query, Sse } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { filter, from, interval, map, merge, Observable, switchMap } from 'rxjs';
 import { CurrentUser, CustomerOnly, StaffOnly } from '../auth/decorators';
@@ -88,7 +89,7 @@ export class OpsChatController {
 @Controller('admin')
 @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER')
 export class AdminClientsController {
-  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService, private readonly amzTicket: AmazonTicketService) {}
+  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService, private readonly amzTicket: AmazonTicketService, private readonly fkBrand: FlipkartBrandApprovalService) {}
 
   /** Portal bot probe (super admin): run a few steps in Seller Hub / Seller Central and get screenshots back. */
   @Post('portal-bot/probe') @HttpCode(200) @StaffOnly('SUPER_ADMIN') probe(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.bot.startProbe(u, body); }
@@ -111,10 +112,11 @@ export class AdminClientsController {
   @Post('portal-bot/ticket-check') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketCheck() { return this.fkTicket.checkAll(null); }
   @Post('portal-bot/amazon-case-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') amazonCaseTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<AmazonTicketService['test']>[1]) { return this.amzTicket.test(u, b); }
   @Post('portal-bot/ticket-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartTicketService['test']>[1]) { return this.fkTicket.test(u, b); }
+  @Post('portal-bot/brand-approval-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') brandTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartBrandApprovalService['test']>[1]) { return this.fkBrand.test(u, b); }
   @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs() { return this.fkMap.list(); }
   @Get('portal-bot/runs/:id') @StaffOnly('SUPER_ADMIN') run(@Param('id') id: string) { return this.fkMap.get(id); }
   @Post('portal-bot/mapping/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') prepareMapping(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string, @Query('review') review?: string) { return this.fkMap.prepare(u, requestId, review === '1'); }
-  @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { const k = (await this.fkMap.get(id)).kind; return k === 'AMAZON_TICKET' ? this.amzTicket.approve(u, id) : k === 'FLIPKART_TICKET' ? this.fkTicket.approve(u, id) : k === 'FLIPKART_NEW_LISTING' ? this.fkListing.approve(u, id) : this.fkMap.approve(u, id); }
+  @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { const k = (await this.fkMap.get(id)).kind; if (k === 'FLIPKART_BRAND_APPROVAL') throw new BadRequestException('Brand approval runs are not approved here (dry runs never submit)'); return k === 'AMAZON_TICKET' ? this.amzTicket.approve(u, id) : k === 'FLIPKART_TICKET' ? this.fkTicket.approve(u, id) : k === 'FLIPKART_NEW_LISTING' ? this.fkListing.approve(u, id) : this.fkMap.approve(u, id); }
   @Post('portal-bot/runs/:id/confirm') @HttpCode(200) @StaffOnly('SUPER_ADMIN') confirmRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.confirm(u, id); }
   @Post('portal-bot/runs/:id/check-live') @HttpCode(200) @StaffOnly('SUPER_ADMIN') checkLive(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.checkLive(u, [id]); }
   @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { const note = typeof body?.note === 'string' ? body.note : undefined; return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.reject(u, id, note) : this.fkMap.reject(u, id, note); }

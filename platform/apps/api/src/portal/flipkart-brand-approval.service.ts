@@ -1,4 +1,6 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import type { AuthUser } from '../auth/auth.types';
 import { Prisma } from '@prisma/client';
 import type { Page } from 'playwright-core';
 import { PrismaService } from '../common/prisma.service';
@@ -53,15 +55,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       const page = () => opened.holder.page;
       const snap = async (step: string) => { const png = await page().screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
       await this.bot.flipkartLogin(page());
-      await this.openApply(page(), data.fsn);
-      await snap('Apply for Brand Approval');
-      // Document type (custom dropdown), then the file.
-      await page().getByText(/please select the document/i).first().locator('xpath=following::*[self::select or @role="combobox" or contains(@class,"Select") or contains(@class,"select")][1]').first().click({ timeout: 10_000 });
-      await page().getByText(DOC_OPTION[data.doc_type]).last().click({ timeout: 10_000 });
-      const buf = await this.storage.get(doc.fileKey);
-      await page().locator('input[type="file"]').first().setInputFiles({ name: doc.fileName, mimeType: doc.mimeType, buffer: buf }, { timeout: 15_000 });
-      await page().waitForTimeout(4000);
-      await snap('Document attached');
+      await this.fillForm(page(), data.fsn, data.doc_type, { name: doc.fileName, mimeType: doc.mimeType, buffer: await this.storage.get(doc.fileKey) }, snap);
       await page().getByRole('button', { name: /^apply$/i }).first().click({ timeout: 15_000 });
       await page().waitForTimeout(6000);
       await snap('After Apply');
@@ -78,6 +72,47 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
       await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: pr.organizationId, type: 'pipeline.team_step', title: 'Brand approval: the bot could not apply', body: `${msg}. Please apply by hand (client's chat → Pipelines) — screenshots in Admin → Portal bot.` });
     } finally { await close?.(); }
+  }
+
+  /**
+   * Dry run (admin test): the same steps on a real FSN with a placeholder PDF, stopping BEFORE "Apply".
+   * Nothing is sent to Flipkart; the run ends READY with screenshots and cannot be approved.
+   */
+  async test(u: AuthUser, b: { organizationId?: string; fsn?: string; docType?: string; brand?: string }) {
+    if (!b?.organizationId || !/^[A-Z0-9]{16}$/.test(b.fsn ?? '') || !DOC_OPTION[b.docType ?? '']) throw new BadRequestException('organizationId, a 16-character FSN and docType (TMC | BAL | INVOICE) are required');
+    const run = await this.db.portalRun.create({ data: { organizationId: b.organizationId, kind: 'FLIPKART_BRAND_APPROVAL', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `Brand approval DRY RUN: ${b.brand ?? b.fsn}`, fsn: b.fsn, values: { brand: b.brand ?? '', docType: b.docType, dryRun: true } } as Prisma.InputJsonValue } });
+    await this.audit.log({ actor: u, action: 'portal_bot.brand_approval_test', entity: 'PortalRun', entityId: run.id, organizationId: b.organizationId, after: { fsn: b.fsn, docType: b.docType } });
+    void (async () => {
+      const shots: { step: string; png: string }[] = [];
+      let close: (() => Promise<void>) | undefined;
+      try {
+        const opened = await this.bot.openPage('ops-flipkart');
+        close = opened.close;
+        const page = () => opened.holder.page;
+        const snap = async (step: string) => { const png = await page().screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
+        await this.bot.flipkartLogin(page());
+        await this.fillForm(page(), b.fsn!, b.docType!, { name: 'solluna-dry-run.pdf', mimeType: 'application/pdf', buffer: await placeholderPdf() }, snap);
+        const apply = page().getByRole('button', { name: /^apply$/i }).first();
+        const ready = await apply.isVisible({ timeout: 5000 }).catch(() => false);
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'READY', error: ready ? 'Dry run: stopped before Apply (nothing sent to Flipkart)' : 'Dry run: form filled, but the Apply button was not found; check the screenshot', shots: shots as unknown as Prisma.InputJsonValue, filled: [{ field: 'FSN', value: b.fsn }, { field: 'Document type', value: DOC_NAME[b.docType!] }, { field: 'File', value: 'solluna-dry-run.pdf (placeholder)' }, { field: 'Apply button', value: ready ? 'found, NOT clicked' : 'not found' }] } });
+      } catch (e) {
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: (e as Error).message.split('\n')[0].slice(0, 400), shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      } finally { await close?.(); }
+    })().catch((e) => this.log.warn(`brand dry run ${run.id}: ${(e as Error).message}`));
+    return { id: run.id, status: 'RUNNING' };
+  }
+
+  /** FSN → Apply for Approval → document type → upload. Stops before "Apply". */
+  private async fillForm(page: Page, fsn: string, docType: string, file: { name: string; mimeType: string; buffer: Buffer }, snap: (step: string) => Promise<void>) {
+    await this.openApply(page, fsn);
+    await snap('Apply for Brand Approval');
+    // Document type (custom dropdown), then the file.
+    await page.getByText(/please select the document/i).first().locator('xpath=following::*[self::select or @role="combobox" or contains(@class,"Select") or contains(@class,"select")][1]').first().click({ timeout: 10_000 });
+    await snap('Document type list');
+    await page.getByText(DOC_OPTION[docType]).last().click({ timeout: 10_000 });
+    await page.locator('input[type="file"]').first().setInputFiles(file, { timeout: 15_000 });
+    await page.waitForTimeout(4000);
+    await snap('Document attached');
   }
 
   /** Listings in Progress → the FSN → "Apply for Approval" (as the owner taught). */
@@ -101,4 +136,12 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     await page.getByText(/apply for brand approval/i).first().waitFor({ timeout: 30_000 });
     await page.waitForTimeout(2000);
   }
+}
+
+/** One-page placeholder PDF for dry runs (never submitted). */
+async function placeholderPdf(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const pg = doc.addPage([595, 842]);
+  pg.drawText('SOLLUNA dry run - not a real document', { x: 60, y: 760, size: 16, font: await doc.embedFont(StandardFonts.Helvetica) });
+  return Buffer.from(await doc.save());
 }
