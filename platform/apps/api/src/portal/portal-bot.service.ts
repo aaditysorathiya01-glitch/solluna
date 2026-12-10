@@ -363,19 +363,20 @@ export class PortalBotService {
     }
     let display = '';
     if (await picker.isVisible().catch(() => false)) {
-      // Each row: display name, legal name, "2-Step Login".
-      const rows: { display: string; legal: string }[] = await page.evaluate(() => {
-        const card = Array.from(document.querySelectorAll('div')).filter((d) => /^\s*Choose Seller Account/i.test(d.innerText ?? '') && /2-Step|Access/i.test(d.innerText ?? '')).sort((a, b) => a.innerText.length - b.innerText.length)[0];
-        const lines = (card?.innerText ?? '').split('\n').map((x) => x.trim()).filter((x) => x && !/choose seller account|2-step login|^access$|^[?i]$/i.test(x) && /[a-z0-9]{2}/i.test(x));
-        const out: { display: string; legal: string }[] = [];
-        for (let i = 0; i + 1 < lines.length; i += 2) out.push({ display: lines[i], legal: lines[i + 1] });
-        return out;
-      });
+      // Each row (.item-content): .displayName and .businessName (learned 10 Dec 2026).
+      await page.locator('.item-content .displayName').first().waitFor({ timeout: 10_000 }).catch(() => undefined);
+      const rows: { display: string; legal: string }[] = await page.locator('.item-content').evaluateAll((els) => els.map((e) => ({
+        display: ((e.querySelector('.displayName') as HTMLElement | null)?.innerText ?? '').trim(),
+        legal: ((e.querySelector('.businessName') as HTMLElement | null)?.innerText ?? '').trim(),
+      })).filter((r) => r.display));
       const hits = rows.filter((r) => matchSeller(wanted, [r.display, r.legal]));
       if (hits.length !== 1) throw new Error(`Flipkart seller account for this client: ${hits.length ? 'more than one' : 'none'} of [${rows.map((r) => r.display).join(', ')}] matches ${wanted.join(' / ') || '(no store name)'}. Set the client's Flipkart store name.`);
       display = hits[0].display;
-      await page.getByText(display, { exact: true }).first().click({ timeout: 10_000 });
-      await page.getByRole('button', { name: /^access$/i }).first().click({ timeout: 10_000 });
+      const row = page.locator('.item-content').filter({ has: page.locator('.displayName', { hasText: new RegExp(`^\\s*${display.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) }) }).first();
+      await row.click({ timeout: 10_000 }).catch(() => row.evaluate((e) => (e as HTMLElement).click()));
+      const access = page.getByRole('button', { name: /^\s*access\s*$/i }).first();
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).some((b) => /^\s*access\s*$/i.test(b.innerText) && !b.disabled), undefined, { timeout: 10_000 });
+      await access.click({ timeout: 10_000 });
     }
     const otpAsked = await boxes.first().waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
     if (otpAsked) {
