@@ -259,8 +259,9 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
         return { done, requestId };
       }
       await page.waitForTimeout(1500);
+      if (turn % 4 === 3) await snap(`After step ${turn + 1}`);
     }
-    throw new Error(`Form not finished after ${MAX_TURNS} steps; check the screenshots`);
+    throw new Error(`Form not finished after ${MAX_TURNS} steps. Last steps: ${done.slice(-6).map((d) => `${d.field.slice(0, 40)} = ${d.value}`).join(' | ')}`.slice(0, 600));
   }
 
   /** A real file input gets the file directly; an "Upload" button opens a file chooser. */
