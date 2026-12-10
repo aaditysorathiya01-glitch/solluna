@@ -183,7 +183,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       const NOISE = /ask setu|setu ai|voice search|^help$|history|deep dive|which keywords|optimise ads|competition ke|growth opportunity|see more queries|^home$|my listings|add new listings|add listings in bulk/i;
       document.querySelectorAll('[data-sb]').forEach((e) => e.removeAttribute('data-sb'));
       const out: { i: number; tag: string; type: string; text: string; question: string; value: string; checked: boolean; disabled: boolean; hidden: boolean }[] = [];
-      const els = Array.from(document.querySelectorAll('input:not([type=hidden]), textarea, select, button, [role=button], [role=option], [role=radio], [role=checkbox], [role=combobox], li[class*=option], div[class*=option]'));
+      const els = Array.from(document.querySelectorAll('input:not([type=hidden]), textarea, select, button, [role=button], [role=option], [role=radio], [role=checkbox], [role=combobox], .Select-control, li[class*=option], div[class*=option]'));
       for (const el of els) {
         const h = el as HTMLElement;
         const r = h.getBoundingClientRect();
@@ -195,13 +195,17 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
         const label = (el.id && document.querySelector(`label[for="${el.id}"]`)?.textContent) || el.closest('label')?.textContent || '';
         const text = (label + ' ' + (h.innerText ?? '') + ' ' + (el.getAttribute('placeholder') ?? '') + ' ' + (el.getAttribute('aria-label') ?? '') + ' ' + ((el as HTMLInputElement).type === 'radio' || (el as HTMLInputElement).type === 'checkbox' ? (el as HTMLInputElement).value : '')).replace(/\s+/g, ' ').trim().slice(0, 120);
         if (NOISE.test(text)) continue;
+        if (el.matches('[role=combobox]') && el.closest('.Select-control')) continue; // the react-select control itself is listed
+        // Flipkart radios share one native group name, so .checked is unreliable: the icon shows the choice.
+        const icon = (el.closest('label') ?? el).querySelector('[class*=RadioIcon], [class*=CheckboxIcon]');
+        const picked = icon ? !/fa-circle-o(\s|$)|fa-square-o/.test(icon.className) : Boolean((el as HTMLInputElement).checked) || el.getAttribute('aria-checked') === 'true';
         // The question this control belongs to: the nearest ancestor with noticeably more text.
         let q = '';
         let a: HTMLElement | null = h.parentElement;
         for (let k = 0; k < 8 && a; k++, a = a.parentElement) { const t = (a.innerText ?? '').replace(/\s+/g, ' ').trim(); if (t.length > text.length + 12) { q = t.slice(0, 200); break; } }
         const i = out.length;
         el.setAttribute('data-sb', String(i));
-        out.push({ i, tag: el.tagName.toLowerCase(), type: (el as HTMLInputElement).type ?? el.getAttribute('role') ?? '', text, question: q, value: String((el as HTMLInputElement).value ?? '').slice(0, 80), checked: Boolean((el as HTMLInputElement).checked) || el.getAttribute('aria-checked') === 'true', disabled: Boolean((el as HTMLButtonElement).disabled) || el.getAttribute('aria-disabled') === 'true', hidden });
+        out.push({ i, tag: el.tagName.toLowerCase(), type: (el as HTMLInputElement).type ?? el.getAttribute('role') ?? '', text, question: q, value: String((el as HTMLInputElement).value ?? (el.matches('.Select-control') ? (el.querySelector('.Select-value-label') as HTMLElement | null)?.innerText ?? '' : '')).slice(0, 80), checked: picked, disabled: Boolean((el as HTMLButtonElement).disabled) || el.getAttribute('aria-disabled') === 'true', hidden });
         if (out.length >= 140) break;
       }
       const body = (document.body.innerText ?? '').replace(/[ \t]+/g, ' ');
