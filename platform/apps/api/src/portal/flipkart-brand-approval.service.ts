@@ -11,6 +11,7 @@ import { DispatcherService } from '../connectors/dispatcher.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { AGENT_MODEL, PRICE } from '../chat/manager-agent.service';
 import { PortalBotService } from './portal-bot.service';
+import { FlipkartListingService } from './flipkart-listing.service';
 
 /**
  * Flipkart brand / category approval by the portal bot (owner, 29 Nov 2026; Haiku-driven form, owner 10 Dec 2026).
@@ -29,6 +30,8 @@ const FORBIDDEN = /bank|payment|settlement|payout|account settings|user permissi
 
 interface Control { i: number; tag: string; type: string; text: string; question: string; value: string; checked: boolean; disabled: boolean; hidden: boolean }
 interface ClientFile { id: string; name: string; mimeType: string; fileKey: string; size: number }
+/** An existing product (FSN), or a NEW product (no FSN yet): its product type, found through Add a Single Listing. */
+interface Target { orgId: string; brand: string; fsn?: string; product?: string }
 interface Ctx { orgId: string; brand: string; fsn: string; answers: string; form: string; files: ClientFile[] }
 interface Act { action: 'click' | 'fill' | 'upload' | 'apply' | 'stop'; index?: number; value?: string; file?: string; reason?: string; needs_from_client?: string }
 type Shots = { step: string; png: string }[];
@@ -39,6 +42,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
     private readonly dispatch: DispatcherService, private readonly pipelines: PipelineService, private readonly bot: PortalBotService,
+    private readonly listing: FlipkartListingService,
   ) {}
 
   onModuleInit() {
@@ -56,17 +60,27 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   async checkForm(pipelineRunId: string) {
     const pr = await this.db.pipelineRun.findUniqueOrThrow({ where: { id: pipelineRunId } });
     const data = pr.data as Record<string, string>;
-    const run = await this.newRun(pr.organizationId, data.fsn, `Approval form check: ${data.brand_name ?? data.fsn}`, { brand: data.brand_name, mode: 'read' });
+    const t: Target = { orgId: pr.organizationId, brand: data.brand_name ?? '', fsn: data.fsn || undefined, product: data.product_name || undefined };
+    const run = await this.newRun(pr.organizationId, data.fsn ?? '', `Approval form check: ${data.brand_name ?? data.fsn}`, { brand: data.brand_name, product: data.product_name, mode: 'read' });
     const shots: Shots = [];
     try {
       const items = await this.withPage(shots, async (page, snap) => {
-        await this.openForm(page, data.fsn, snap);
+        await this.openForm(page, t, snap);
         return this.readForm(pr.organizationId, page);
       });
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', listingRef: 'Approval form read', shots: shots as unknown as Prisma.InputJsonValue, filled: items.list.map((x, i) => ({ field: `Item ${i + 1}`, value: x })) } });
       await this.pipelines.teamAdvance(null, pr.organizationId, pr.id, { fields: { approval_form: items.text } });
-      for (const l of this.pipelines.clientTurnListeners) await l(pr.organizationId, `Flipkart's approval form for "${data.brand_name}" (FSN ${data.fsn}) asks for: ${items.text}. Tell the client in simple words what Flipkart needs and ask for the first one or two items now. Yes/No questions must be answered by the client; documents are uploaded here in chat.`).catch(() => undefined);
-    } catch (e) { await this.failed(run.id, pr.organizationId, shots, e, 'Brand approval: the bot could not read Flipkart\'s form'); }
+      for (const l of this.pipelines.clientTurnListeners) await l(pr.organizationId, `Flipkart's approval form for "${data.brand_name}" (${data.fsn ? `FSN ${data.fsn}` : data.product_name}) asks for: ${items.text}. Tell the client in simple words what Flipkart needs and ask for the first one or two items now. Yes/No questions must be answered by the client; documents are uploaded here in chat.`).catch(() => undefined);
+    } catch (e) {
+      const m = (e as Error).message;
+      if (m.startsWith('NO_APPROVAL_NEEDED')) {
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', listingRef: 'No approval needed', error: m, shots: shots as unknown as Prisma.InputJsonValue } });
+        await this.db.pipelineRun.update({ where: { id: pr.id }, data: { status: 'DONE' } });
+        for (const l of this.pipelines.clientTurnListeners) await l(pr.organizationId, `Good news: Flipkart says the brand "${data.brand_name}" can be listed for "${data.product_name}" without any approval. Tell the client no brand approval is needed, and offer to start the new listing (start_pipeline NEW_LISTING).`).catch(() => undefined);
+        return;
+      }
+      await this.failed(run.id, pr.organizationId, shots, e, 'Brand approval: the bot could not read Flipkart\'s form');
+    }
   }
 
   /** Step "apply": fill the form from the client's answers and files, click Apply, save the request ID. */
@@ -74,12 +88,13 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     const pr = await this.db.pipelineRun.findUniqueOrThrow({ where: { id: pipelineRunId } });
     const data = pr.data as Record<string, string>;
     const submit = process.env.PORTAL_BOT_BRAND_REVIEW !== 'on';
-    const ctx: Ctx = { orgId: pr.organizationId, brand: data.brand_name ?? '', fsn: data.fsn, answers: data.approval_answers ?? '', form: data.approval_form ?? '', files: await this.clientFiles(pr.organizationId, pr.createdAt) };
-    const run = await this.newRun(pr.organizationId, data.fsn, `Brand approval: ${ctx.brand}`, { brand: ctx.brand, mode: submit ? 'submit' : 'review', files: ctx.files.map((f) => f.name) });
+    const ctx: Ctx = { orgId: pr.organizationId, brand: data.brand_name ?? '', fsn: data.fsn || data.product_name || '', answers: data.approval_answers ?? '', form: data.approval_form ?? '', files: await this.clientFiles(pr.organizationId, pr.createdAt) };
+    const t: Target = { orgId: pr.organizationId, brand: ctx.brand, fsn: data.fsn || undefined, product: data.product_name || undefined };
+    const run = await this.newRun(pr.organizationId, data.fsn ?? '', `Brand approval: ${ctx.brand}`, { brand: ctx.brand, mode: submit ? 'submit' : 'review', files: ctx.files.map((f) => f.name) });
     const shots: Shots = [];
     try {
       const out = await this.withPage(shots, async (page, snap) => {
-        await this.openForm(page, ctx.fsn, snap);
+        await this.openForm(page, t, snap);
         return this.fill(page, ctx, submit, snap);
       });
       if (out.needs) {
@@ -103,19 +118,20 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
    * Admin dry run on a real FSN. mode "read": what the form asks. mode "fill": fill from the given answers (and files,
    * or a placeholder PDF) and stop BEFORE Apply. Nothing is submitted; the run cannot be approved.
    */
-  async test(u: AuthUser, b: { organizationId?: string; fsn?: string; mode?: 'read' | 'fill'; brand?: string; answers?: string; documentIds?: string[] }) {
-    if (!b?.organizationId || !/^[A-Z0-9]{16}$/.test(b.fsn ?? '')) throw new BadRequestException('organizationId and a 16-character FSN are required');
+  async test(u: AuthUser, b: { organizationId?: string; fsn?: string; product?: string; mode?: 'read' | 'fill'; brand?: string; answers?: string; documentIds?: string[] }) {
+    if (!b?.organizationId || !(/^[A-Z0-9]{16}$/.test(b.fsn ?? '') || (b.product?.trim() && b.brand?.trim()))) throw new BadRequestException('organizationId and a 16-character FSN (or product + brand for a new product) are required');
     const mode = b.mode === 'fill' ? 'fill' : 'read';
-    const run = await this.newRun(b.organizationId, b.fsn!, `Approval DRY RUN (${mode}): ${b.brand ?? b.fsn}`, { brand: b.brand ?? '', mode: `dry-${mode}`, dryRun: true });
+    const run = await this.newRun(b.organizationId, b.fsn ?? '', `Approval DRY RUN (${mode}): ${b.brand ?? b.fsn}`, { brand: b.brand ?? '', mode: `dry-${mode}`, dryRun: true });
     await this.audit.log({ actor: u, action: 'portal_bot.brand_approval_test', entity: 'PortalRun', entityId: run.id, organizationId: b.organizationId, after: { fsn: b.fsn, mode } });
     void (async () => {
       const shots: Shots = [];
       try {
         let files = (await this.db.document.findMany({ where: { organizationId: b.organizationId, id: { in: b.documentIds ?? [] }, deletedAt: null } })).map((d) => ({ id: d.id, name: d.fileName, mimeType: d.mimeType, fileKey: d.fileKey, size: d.sizeBytes ?? 0 }));
         if (!files.length) files = [{ id: 'placeholder', name: 'solluna-dry-run.pdf', mimeType: 'application/pdf', fileKey: '', size: 1000 }];
-        const ctx: Ctx = { orgId: b.organizationId!, brand: b.brand ?? '', fsn: b.fsn!, answers: b.answers ?? '', form: '', files };
+        const t: Target = { orgId: b.organizationId!, brand: b.brand ?? '', fsn: b.fsn || undefined, product: b.product || undefined };
+        const ctx: Ctx = { orgId: b.organizationId!, brand: b.brand ?? '', fsn: b.fsn || b.product || '', answers: b.answers ?? '', form: '', files };
         const res = await this.withPage(shots, async (page, snap) => {
-          await this.openForm(page, b.fsn!, snap);
+          await this.openForm(page, t, snap);
           if (mode === 'read') { const r = await this.readForm(ctx.orgId, page); return { done: r.list.map((x, i) => ({ field: `Item ${i + 1}`, value: x })), note: 'Dry run: form read, nothing filled' }; }
           const out = await this.fill(page, ctx, false, snap);
           return { done: out.done, note: out.needs ? `Dry run: would ask the client for: ${out.needs}` : 'Dry run: filled, stopped BEFORE Apply (nothing sent to Flipkart)' };
@@ -141,7 +157,37 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   }
 
   /** Listings → search the FSN → "Apply for Approval" (as the owner taught), then wait for the form's fields. */
-  private async openForm(page: Page, fsn: string, snap: (step: string) => Promise<void>) {
+  private async openForm(page: Page, t: Target, snap: (step: string) => Promise<void>) {
+    if (t.fsn) await this.openFromFsn(page, t.fsn, snap);
+    else await this.openFromNewProduct(page, t, snap);
+    // The form's fields load a while after the heading (sometimes 20 s+).
+    let loaded = false;
+    for (let k = 0; k < 30 && !loaded; k++) {
+      // The form's own question blocks (the Setu AI panel also has a textarea, so generic fields are not proof).
+      loaded = (await page.locator('[class*=QuestionNaire], [class*=QuestionLabel]').count().catch(() => 0)) > 0 || (await page.getByText(/select the document/i).count().catch(() => 0)) > 0;
+      if (!loaded) await page.waitForTimeout(2000);
+    }
+    await page.waitForTimeout(2000);
+    await snap('Approval form');
+    if (!loaded) throw new Error(`Flipkart's approval form for ${t.fsn ? `FSN ${t.fsn}` : `"${t.brand}"`} did not load (blank after 60 s)`);
+  }
+
+  /**
+   * New product, no FSN yet (owner, 10 Dec 2026): Add a Single Listing → the product's vertical → Select Brand → Check Brand.
+   * A gated brand shows "Continue with '<brand>'", which leads to the approval form. An open brand needs no approval.
+   */
+  private async openFromNewProduct(page: Page, t: Target, snap: (step: string) => Promise<void>) {
+    if (!t.product || !t.brand) throw new Error('A new product needs its product type and brand');
+    const v = await this.listing.chooseVertical(page, { vertical: t.product, title: t.product, description: '', orgId: t.orgId, brand: t.brand });
+    const b = await this.listing.checkBrand(page, t.brand);
+    await snap(`Brand check: ${t.brand} in ${v.path} → ${b.status}`);
+    if (b.status === 'OK') throw new Error(`NO_APPROVAL_NEEDED: Flipkart says "${t.brand}" can be listed in ${v.path} without approval`);
+    if (b.status !== 'GATED') throw new Error(`Flipkart's brand check for "${t.brand}": ${b.message}`);
+    await page.getByRole('button', { name: /continue with/i }).first().click({ timeout: 15_000 });
+    await page.waitForTimeout(5000);
+  }
+
+  private async openFromFsn(page: Page, fsn: string, snap: (step: string) => Promise<void>) {
     await page.goto(LISTINGS, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.waitForTimeout(8000);
     await this.bot.dismissPopups(page);
@@ -165,17 +211,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       throw new Error(`"Apply for Approval" not found for FSN ${fsn}`);
     }
     await apply.click({ timeout: 10_000 });
-    await page.getByText(/apply for (brand |vertical )?approval/i).first().waitFor({ timeout: 30_000 });
-    // The form's fields load a while after the heading (sometimes 20 s+).
-    let loaded = false;
-    for (let k = 0; k < 30 && !loaded; k++) {
-      // The form's own question blocks (the Setu AI panel also has a textarea, so generic fields are not proof).
-      loaded = (await page.locator('[class*=QuestionNaire], [class*=QuestionLabel]').count().catch(() => 0)) > 0 || (await page.getByText(/select the document/i).count().catch(() => 0)) > 0;
-      if (!loaded) await page.waitForTimeout(2000);
-    }
-    await page.waitForTimeout(2000);
-    await snap('Approval form');
-    if (!loaded) throw new Error(`Flipkart's approval form for FSN ${fsn} did not load (blank after 60 s)`);
+    await page.getByText(/apply for (brand |vertical )?approval/i).first().waitFor({ timeout: 30_000 }).catch(() => undefined);
   }
 
   /** Every control of the form (not the header, side menu or Setu AI panel), tagged data-sb=<n>. */

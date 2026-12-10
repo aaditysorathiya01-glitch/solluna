@@ -92,10 +92,11 @@ const FSN = /^[A-Z0-9]{16}$/;
 
 const brandApprovalFlipkart: PipeStep[] = [
   { key: 'brand_details', title: 'Brand and a product of that brand', by: 'client',
-    instructions: 'Ask which brand they want approval for and the FSN (or Flipkart link) of ANY product of that brand. Do not ask for documents yet: Flipkart\'s approval form differs by product, so SOLLUNA first checks exactly what Flipkart asks for this FSN.',
+    instructions: 'Ask which brand they want approval for. If the brand\'s product is already on Flipkart, ask for the FSN (or Flipkart link) of ANY product of that brand and save fsn. If it is a NEW product that is not on Flipkart yet (they want a new listing), save product_name instead: what the product is, e.g. "men slides" or "soyabean oil 1 L". One of fsn or product_name is needed. Do not ask for documents yet: Flipkart\'s approval form differs by product, so SOLLUNA first checks exactly what Flipkart asks.',
     fields: [
       { key: 'brand_name', label: 'Brand name', kind: 'text', required: true },
-      { key: 'fsn', label: 'FSN of a product of the brand', kind: 'text', required: true, pattern: FSN, hint: '16-character FSN or a Flipkart product link' },
+      { key: 'fsn', label: 'FSN of a product of the brand (if it is on Flipkart)', kind: 'text', pattern: FSN, hint: '16-character FSN or a Flipkart product link' },
+      { key: 'product_name', label: 'New product type (if not on Flipkart yet)', kind: 'text', hint: 'e.g. men slides, soyabean oil 1 L' },
     ] },
   { key: 'form_check', title: 'SOLLUNA checks what Flipkart asks for this product', by: 'team',
     instructions: 'SOLLUNA is opening Flipkart\'s approval form for this FSN to see exactly what it asks. Tell the client you are checking and will tell them in a few minutes what Flipkart needs.',

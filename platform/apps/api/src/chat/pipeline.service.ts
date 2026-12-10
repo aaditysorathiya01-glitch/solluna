@@ -119,6 +119,7 @@ export class PipelineService {
     const data = run.data as Record<string, string>;
     const missing = step.fields.filter((f) => f.required && !data[f.key]).map((f) => f.label);
     if (missing.length) throw new BadRequestException(`Still needed for this step: ${missing.join(', ')}.`);
+    if (step.key === 'brand_details' && run.branch === 'FLIPKART_BRAND' && !data.fsn && !data.product_name) throw new BadRequestException('Still needed: the FSN of a product of the brand, or (for a new product not on Flipkart) product_name.');
     return this.advanceRun(run, null);
   }
 
