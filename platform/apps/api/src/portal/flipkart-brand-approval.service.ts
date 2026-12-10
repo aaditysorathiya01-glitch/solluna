@@ -133,7 +133,15 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       throw new Error(`"Apply for Approval" not found for FSN ${fsn}`);
     }
     await apply.click({ timeout: 10_000 });
-    await page.getByText(/apply for brand approval/i).first().waitFor({ timeout: 30_000 });
+    // Flipkart opens either the brand form or, for gated categories (e.g. edible oil), "Apply for Vertical Approval"
+    // with category-specific questions. The bot handles only the brand form.
+    const brand = page.getByText(/apply for brand approval/i).first();
+    const vertical = page.getByText(/apply for vertical approval/i).first();
+    await brand.or(vertical).first().waitFor({ timeout: 30_000 });
+    if (await vertical.isVisible().catch(() => false)) {
+      const v = /\bVertical\s+(?!approval)([a-z][a-z_ ]{1,40}?)(?=\s+[A-Z]|$)/.exec((await page.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' '))?.[1]?.trim();
+      throw new Error(`FSN ${fsn} needs CATEGORY approval${v ? ` (${v})` : ''}, not brand approval: Flipkart asks category questions and documents. Please do it by hand`);
+    }
     await page.waitForTimeout(2000);
   }
 }
