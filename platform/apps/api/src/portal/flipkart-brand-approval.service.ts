@@ -152,8 +152,14 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     await page.keyboard.press('Enter');
     await page.waitForTimeout(7000);
     await this.bot.dismissPopups(page);
-    const apply = page.getByRole('button', { name: /apply for (brand )?approval/i }).or(page.getByText(/^apply for (brand )?approval$/i)).last();
-    if (!(await apply.isVisible({ timeout: 10_000 }).catch(() => false))) {
+    // The product card's "APPLY FOR APPROVAL" (a link or a button); the first visible one.
+    const cands = page.locator('a, button, [role=button]').filter({ hasText: /^\s*apply for (brand )?approval\s*$/i });
+    let apply: Locator | undefined;
+    for (let k = 0; k < 10 && !apply; k++) {
+      for (let n = 0; n < (await cands.count()); n++) if (await cands.nth(n).isVisible().catch(() => false)) { apply = cands.nth(n); break; }
+      if (!apply) await page.waitForTimeout(1000);
+    }
+    if (!apply) {
       await snap('FSN search');
       if (await page.getByText(/start selling/i).first().isVisible().catch(() => false)) throw new Error(`FSN ${fsn} shows START SELLING: this seller is already approved for it`);
       throw new Error(`"Apply for Approval" not found for FSN ${fsn}`);
