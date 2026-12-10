@@ -300,7 +300,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
       const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
       const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
       await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'flipkart_approval', answer: text.slice(0, 800) } } }).catch(() => undefined);
-      last = text;
+      last = `${text}`.trim() || `(empty reply, stop_reason ${res.stop_reason}, output tokens ${res.usage.output_tokens})`;
       const a = text.indexOf('{'); const b = text.lastIndexOf('}');
       if (a >= 0 && b > a) { try { return JSON.parse(text.slice(a, b + 1)) as T; } catch { /* lenient below */ } }
       // Lenient: an unescaped quote inside "reason" breaks JSON; pick the simple keys one by one.
