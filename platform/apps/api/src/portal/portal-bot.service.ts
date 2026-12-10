@@ -374,11 +374,19 @@ export class PortalBotService {
       display = hits[0].display;
       const row = page.locator('.item-content').filter({ has: page.locator('.displayName', { hasText: new RegExp(`^\\s*${display.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) }) }).first();
       await row.click({ timeout: 10_000 }).catch(() => row.evaluate((e) => (e as HTMLElement).click()));
-      const access = page.getByRole('button', { name: /^\s*access\s*$/i }).first();
-      await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).some((b) => /^\s*access\s*$/i.test(b.innerText) && !b.disabled), undefined, { timeout: 10_000 });
-      await access.click({ timeout: 10_000 });
+      // The chosen row opens its own 2-step login: Send OTP → code from the ops mailbox → Access (learned 10 Dec 2026).
+      const sendOtp = page.getByRole('button', { name: /^\s*send otp\s*$/i }).first();
+      await sendOtp.waitFor({ timeout: 10_000 });
+      const otpFrom = new Date();
+      await sendOtp.click({ timeout: 10_000 });
+      const code = await this.mail.waitForOtp('FLIPKART', otpFrom);
+      if (!code) throw new Error('Flipkart sent no OTP to the ops mailbox in 2 minutes (seller picker)');
+      for (let i = 0; i < code.length; i++) await boxes.nth(i).fill(code[i]);
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).some((b) => /^\s*access\s*$/i.test(b.innerText) && !b.disabled), undefined, { timeout: 15_000 });
+      await page.getByRole('button', { name: /^\s*access\s*$/i }).first().click({ timeout: 10_000 });
+      await page.waitForURL(/#dashboard/, { timeout: 45_000 });
     }
-    const otpAsked = await boxes.first().waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
+    const otpAsked = !display && await boxes.first().waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
     if (otpAsked) {
       const code = await this.mail.waitForOtp('FLIPKART', started);
       if (!code) throw new Error('Flipkart asked for an OTP but none reached the ops mailbox in 2 minutes');
