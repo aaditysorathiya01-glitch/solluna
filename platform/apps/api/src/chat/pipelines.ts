@@ -91,22 +91,25 @@ export const BRAND_DOCS = {
 const FSN = /^[A-Z0-9]{16}$/;
 
 const brandApprovalFlipkart: PipeStep[] = [
-  { key: 'brand_details', title: 'Brand, a product of that brand, and which document they have', by: 'client',
-    instructions: 'Ask which brand they want approval for and the FSN (or Flipkart link) of ANY product of that brand. Then explain the three documents Flipkart accepts — a Trademark Certificate (TMC), a Brand Authorization Letter (BAL) from the brand owner, or a purchase invoice from their supplier — and ask which one they have. Save doc_type as TMC, BAL or INVOICE.',
+  { key: 'brand_details', title: 'Brand and a product of that brand', by: 'client',
+    instructions: 'Ask which brand they want approval for and the FSN (or Flipkart link) of ANY product of that brand. Do not ask for documents yet: Flipkart\'s approval form differs by product, so SOLLUNA first checks exactly what Flipkart asks for this FSN.',
     fields: [
       { key: 'brand_name', label: 'Brand name', kind: 'text', required: true },
       { key: 'fsn', label: 'FSN of a product of the brand', kind: 'text', required: true, pattern: FSN, hint: '16-character FSN or a Flipkart product link' },
-      { key: 'doc_type', label: 'Document type', kind: 'text', required: true, pattern: /^(TMC|BAL|INVOICE)$/, hint: 'TMC, BAL or INVOICE' },
     ] },
-  { key: 'document', title: 'Client uploads the document; check it meets Flipkart\'s requirements', by: 'client',
-    instructions: `Ask the client to upload the chosen document here in chat. Then go through the requirements of THAT document type (doc_type) with them, one or two points at a time, and ask them to confirm each one. If a point is not met, explain what to fix or suggest another document type. Save requirements_ok = yes only when every point is confirmed. Requirements — ${BRAND_DOCS.TMC} ${BRAND_DOCS.BAL} ${BRAND_DOCS.INVOICE}`,
+  { key: 'form_check', title: 'SOLLUNA checks what Flipkart asks for this product', by: 'team',
+    instructions: 'SOLLUNA is opening Flipkart\'s approval form for this FSN to see exactly what it asks. Tell the client you are checking and will tell them in a few minutes what Flipkart needs.',
+    fields: [{ key: 'approval_form', label: 'What Flipkart\'s form asks', kind: 'text', required: true }] },
+  { key: 'client_info', title: 'Client gives what Flipkart asks', by: 'client',
+    instructions: `Flipkart's approval form for this product asks for the items in approval_form (shown in the step fields). Ask the client for them one or two at a time, in simple words. Yes/No questions (e.g. "Do all your products have FSSAI mark?") must be answered by the client; never assume. For documents, ask them to upload here in chat. If the form lets the seller choose a brand document, explain the requirements of the one they have: ${BRAND_DOCS.TMC} ${BRAND_DOCS.BAL} ${BRAND_DOCS.INVOICE} If approval_needs is set, SOLLUNA found that Flipkart still needs exactly that: ask for it. Save approval_answers as one line per item, "item → client's answer" (for documents: "item → file name"). Save requirements_ok = yes when every item is answered or uploaded, then call pipeline_next.`,
     fields: [
-      { key: 'document', label: 'Document uploaded', kind: 'document', required: true, minDocs: 1, hint: 'Ask the client to upload the document here in chat first.' },
-      { key: 'requirements_ok', label: 'All requirements confirmed', kind: 'confirm', required: true },
+      { key: 'approval_answers', label: 'Client answers to Flipkart\'s form', kind: 'text', required: true },
+      { key: 'document', label: 'Documents uploaded', kind: 'document', required: true, minDocs: 1, hint: 'Ask the client to upload the documents here in chat first.' },
+      { key: 'requirements_ok', label: 'Everything Flipkart asks is ready', kind: 'confirm', required: true },
     ] },
-  { key: 'apply', title: 'SOLLUNA applies for brand approval on Flipkart', by: 'team',
-    instructions: 'The team is applying on Flipkart now. Tell the client it is being submitted and you will share the request number.',
-    fields: [{ key: 'request_id', label: 'Flipkart request ID', kind: 'text', required: true, hint: 'Seller Hub: Home → Listings → Add New Listings → search the FSN → Apply for Approval → choose the document type → upload → Apply' }] },
+  { key: 'apply', title: 'SOLLUNA applies for approval on Flipkart', by: 'team',
+    instructions: 'SOLLUNA is filling and submitting Flipkart\'s approval form now. Tell the client it is being submitted and you will share the request number.',
+    fields: [{ key: 'request_id', label: 'Flipkart request ID', kind: 'text', required: true, hint: 'Seller Hub: Listings → Add New Listings → search the FSN → Apply for Approval → fill every item → Apply' }] },
   { key: 'decision', title: 'Flipkart reviews the request', by: 'team',
     instructions: 'Flipkart is reviewing the request (request_id). Tell the client it is under review and you will update them as soon as Flipkart decides. Do not promise approval or a date.',
     fields: [

@@ -194,6 +194,8 @@ export class PipelineService {
         `Current step ${run.stepIndex + 1}/${steps.length}: ${step.title} [${step.by === 'team' ? 'SOLLUNA team is doing this' : 'with the client'}]`,
         `Step instructions: ${withDates(step.instructions)}`,
         fields.length ? `Step fields: ${fields.join('; ')}` : '',
+        step.key === 'client_info' && data.approval_form ? `Flipkart's form asks: ${data.approval_form}` : '',
+        step.key === 'client_info' && data.approval_needs ? `Flipkart still needs: ${data.approval_needs}` : '',
         step.by === 'client' ? 'When every required field is saved, call pipeline_next.' : '',
       ].filter(Boolean).join('\n');
     })].filter(Boolean).join('\n\n');
