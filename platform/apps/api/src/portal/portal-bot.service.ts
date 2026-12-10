@@ -366,7 +366,7 @@ export class PortalBotService {
       // Each row: display name, legal name, "2-Step Login".
       const rows: { display: string; legal: string }[] = await page.evaluate(() => {
         const card = Array.from(document.querySelectorAll('div')).filter((d) => /^\s*Choose Seller Account/i.test(d.innerText ?? '') && /2-Step|Access/i.test(d.innerText ?? '')).sort((a, b) => a.innerText.length - b.innerText.length)[0];
-        const lines = (card?.innerText ?? '').split('\n').map((x) => x.trim()).filter((x) => x && !/choose seller account|2-step login|^access$/i.test(x));
+        const lines = (card?.innerText ?? '').split('\n').map((x) => x.trim()).filter((x) => x && !/choose seller account|2-step login|^access$|^[?i]$/i.test(x) && /[a-z0-9]{2}/i.test(x));
         const out: { display: string; legal: string }[] = [];
         for (let i = 0; i + 1 < lines.length; i += 2) out.push({ display: lines[i], legal: lines[i + 1] });
         return out;
