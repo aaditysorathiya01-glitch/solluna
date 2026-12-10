@@ -169,7 +169,8 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     // The form's fields load a while after the heading (sometimes 20 s+).
     let loaded = false;
     for (let k = 0; k < 30 && !loaded; k++) {
-      loaded = (await page.locator('input[type=radio], input[type=file], textarea, select, button:has-text("Upload")').count().catch(() => 0)) > 0 || (await page.getByText(/select the document/i).count().catch(() => 0)) > 0;
+      // The form's own question blocks (the Setu AI panel also has a textarea, so generic fields are not proof).
+      loaded = (await page.locator('[class*=QuestionNaire], [class*=QuestionLabel]').count().catch(() => 0)) > 0 || (await page.getByText(/select the document/i).count().catch(() => 0)) > 0;
       if (!loaded) await page.waitForTimeout(2000);
     }
     await page.waitForTimeout(2000);
@@ -230,7 +231,9 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   private async fill(page: Page, ctx: Ctx, submit: boolean, snap: (step: string) => Promise<void>): Promise<{ done: { field: string; value: string }[]; needs?: string; requestId?: string }> {
     const done: { field: string; value: string }[] = [];
     for (let turn = 0; turn < MAX_TURNS; turn++) {
-      const { screen, controls } = await this.scan(page);
+      let { screen, controls } = await this.scan(page);
+      // Flipkart sometimes re-renders the form after an action: wait for the questions to come back.
+      for (let k = 0; k < 10 && !(await page.locator('[class*=QuestionNaire], [class*=QuestionLabel]').count().catch(() => 0)) && !/select the document/i.test(screen); k++) { await page.waitForTimeout(3000); ({ screen, controls } = await this.scan(page)); }
       const act = await this.decide(ctx, screen, controls, done);
       const c = controls.find((x) => x.i === act.index);
       const loc = page.locator(`[data-sb="${act.index}"]`).first();
