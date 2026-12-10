@@ -292,12 +292,18 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
   }
 
   private async haiku<T>(orgId: string, system: string, user: string, note: string, maxTokens: number): Promise<T> {
-    // The reply is started with "{" so Haiku answers with the JSON object only.
-    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }, { role: 'assistant', content: '{' }] });
-    const text = '{' + res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
-    const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
-    await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'flipkart_approval', answer: text.slice(0, 800) } } }).catch(() => undefined);
-    try { return JSON.parse(text.slice(0, text.lastIndexOf('}') + 1)) as T; } catch { throw new Error(`Haiku reply was not JSON (${note}): ${text.slice(0, 160)}`); }
+    let last = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const content = attempt ? `${user}\n\nYour previous reply was not valid JSON. Reply with ONE JSON object only, no other text.` : user;
+      const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content }] });
+      const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
+      const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
+      await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'flipkart_approval', answer: text.slice(0, 800) } } }).catch(() => undefined);
+      last = text;
+      const a = text.indexOf('{'); const b = text.lastIndexOf('}');
+      if (a >= 0 && b > a) { try { return JSON.parse(text.slice(a, b + 1)) as T; } catch { /* retry */ } }
+    }
+    throw new Error(`Haiku reply was not JSON (${note}): ${last.slice(0, 200)}`);
   }
 
   // ───────────────────────── helpers ─────────────────────────
