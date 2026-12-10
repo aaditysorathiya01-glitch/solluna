@@ -133,7 +133,7 @@ export class FlipkartTicketService implements OnModuleInit {
       close = opened.close;
       const page = () => opened.holder.page;
       const snap = async (step: string) => { const png = await page().screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-      await this.bot.flipkartLogin(page());
+      await this.bot.flipkartLogin(page(), run.organizationId);
       await this.openForm(page());
       await page().locator('input[name="subject"]').fill(subject, { timeout: 10_000 });
       await page().locator('textarea[name="content"]').fill(description, { timeout: 10_000 });
@@ -234,7 +234,7 @@ export class FlipkartTicketService implements OnModuleInit {
     const opened = await this.bot.openPage('ops-flipkart');
     const page = () => opened.holder.page;
     try {
-      await this.bot.flipkartLogin(page());
+      await this.bot.flipkartLogin(page(), run.organizationId);
       const { status, from, at, body } = await this.readTicket(page(), tr.ticketId);
       const newAgentReply = from.toLowerCase() === 'agent' && at && at !== tr.lastAgentAt;
       const thread: ThreadMsg[] = tr.thread?.length ? [...tr.thread] : firstThread(run);

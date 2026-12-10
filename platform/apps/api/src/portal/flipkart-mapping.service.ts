@@ -108,8 +108,9 @@ export class FlipkartMappingService implements OnModuleInit {
     const out: { id: string; live: boolean }[] = [];
     const opened = await this.bot.openPage('ops-flipkart');
     try {
-      await this.bot.flipkartLogin(opened.holder.page);
-      for (const run of runs) {
+      // One seller per sign-in: this batch checks the first run's client only.
+      await this.bot.flipkartLogin(opened.holder.page, runs[0].organizationId);
+      for (const run of runs.filter((r) => r.organizationId === runs[0].organizationId)) {
         const input = run.input as unknown as RunInput;
         const page = opened.holder.page;
         await page.goto(`https://seller.flipkart.com/index.html#dashboard/listings-management?listingState=ACTIVE&listingsSearchQuery=${encodeURIComponent(input.sku)}&partnerContext=ALL`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
@@ -232,7 +233,7 @@ export class FlipkartMappingService implements OnModuleInit {
       const opened = await this.bot.openPage('ops-flipkart');
       close = opened.close;
       const pg = () => opened.holder.page;
-      await this.bot.flipkartLogin(pg());
+      await this.bot.flipkartLogin(pg(), (await this.db.portalRun.findUniqueOrThrow({ where: { id }, select: { organizationId: true } })).organizationId);
       await this.openForm(pg(), input.fsn!);
       const { filled, missing } = await this.fill(pg(), input.values);
       await this.formShots(pg(), snap);

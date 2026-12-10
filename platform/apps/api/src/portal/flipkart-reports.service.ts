@@ -107,7 +107,7 @@ export class FlipkartReportsService implements OnModuleInit {
     const opened = await this.bot.openPage('ops-flipkart');
     try {
       const page = () => opened.holder.page;
-      await this.bot.flipkartLogin(page());
+      await this.bot.flipkartLogin(page(), row.organizationId);
       if (row.status === 'REQUEST') {
         for (const f of files) if (!f.requestedAt) { await this.request(page(), f); f.requestedAt = new Date().toISOString(); }
         await this.db.reportFetch.update({ where: { id }, data: { status: 'WAITING', files: files as unknown as Prisma.InputJsonValue, checks: 0, nextAt: new Date(Date.now() + WAIT_MIN[0] * 60_000), error: null } });

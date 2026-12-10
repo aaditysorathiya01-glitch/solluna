@@ -64,7 +64,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     const run = await this.newRun(pr.organizationId, data.fsn ?? '', `Approval form check: ${data.brand_name ?? data.fsn}`, { brand: data.brand_name, product: data.product_name, mode: 'read' });
     const shots: Shots = [];
     try {
-      const items = await this.withPage(shots, async (page, snap) => {
+      const items = await this.withPage(pr.organizationId, shots, async (page, snap) => {
         await this.openForm(page, t, snap);
         return this.readForm(pr.organizationId, page);
       });
@@ -93,7 +93,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     const run = await this.newRun(pr.organizationId, data.fsn ?? '', `Brand approval: ${ctx.brand}`, { brand: ctx.brand, mode: submit ? 'submit' : 'review', files: ctx.files.map((f) => f.name) });
     const shots: Shots = [];
     try {
-      const out = await this.withPage(shots, async (page, snap) => {
+      const out = await this.withPage(pr.organizationId, shots, async (page, snap) => {
         await this.openForm(page, t, snap);
         return this.fill(page, ctx, submit, snap);
       });
@@ -130,7 +130,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
         if (!files.length) files = [{ id: 'placeholder', name: 'solluna-dry-run.pdf', mimeType: 'application/pdf', fileKey: '', size: 1000 }];
         const t: Target = { orgId: b.organizationId!, brand: b.brand ?? '', fsn: b.fsn || undefined, product: b.product || undefined };
         const ctx: Ctx = { orgId: b.organizationId!, brand: b.brand ?? '', fsn: b.fsn || b.product || '', answers: b.answers ?? '', form: '', files };
-        const res = await this.withPage(shots, async (page, snap) => {
+        const res = await this.withPage(b.organizationId!, shots, async (page, snap) => {
           await this.openForm(page, t, snap);
           if (mode === 'read') { const r = await this.readForm(ctx.orgId, page); return { done: r.list.map((x, i) => ({ field: `Item ${i + 1}`, value: x })), note: 'Dry run: form read, nothing filled' }; }
           const out = await this.fill(page, ctx, false, snap);
@@ -146,12 +146,12 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
 
   // ───────────────────────── browser ─────────────────────────
 
-  private async withPage<T>(shots: Shots, fn: (page: Page, snap: (step: string) => Promise<void>) => Promise<T>): Promise<T> {
+  private async withPage<T>(orgId: string, shots: Shots, fn: (page: Page, snap: (step: string) => Promise<void>) => Promise<T>): Promise<T> {
     const opened = await this.bot.openPage('ops-flipkart');
     try {
       const page = opened.holder.page;
       const snap = async (step: string) => { const png = await opened.holder.page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-      await this.bot.flipkartLogin(page);
+      await this.bot.flipkartLogin(page, orgId);
       return await fn(opened.holder.page, snap);
     } finally { await opened.close(); }
   }

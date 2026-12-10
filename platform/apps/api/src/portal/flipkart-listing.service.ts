@@ -148,7 +148,7 @@ export class FlipkartListingService implements OnModuleInit {
       const page = opened.holder.page;
       current = page;
       const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-      await this.bot.flipkartLogin(page);
+      await this.bot.flipkartLogin(page, run.organizationId);
       const filled: { field: string; value: string }[] = mode === 'resume' ? ((run.filled as { field: string; value: string }[] | null) ?? []).filter((x) => ['Vertical', 'Brand', 'Photos'].includes(x.field)) : [];
 
       if (mode === 'new' || !input.draftUrl) {
@@ -307,7 +307,7 @@ export class FlipkartListingService implements OnModuleInit {
       const opened = await this.bot.openPage('ops-flipkart');
       close = opened.close;
       const page = opened.holder.page; current = page;
-      await this.bot.flipkartLogin(page);
+      await this.bot.flipkartLogin(page, run.organizationId);
       await page.goto(input.draftUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
       await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
       await page.waitForTimeout(4000);

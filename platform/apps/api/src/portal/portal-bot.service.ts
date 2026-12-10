@@ -328,10 +328,25 @@ export class PortalBotService {
    * Signs the ops user in to Flipkart Seller Hub if needed (learned 21 Nov 2026): Login → username → Next → password →
    * Enter → 6 one-digit OTP boxes, OTP read from the ops mailbox. A saved session skips straight to the dashboard.
    */
-  async flipkartLogin(page: Page) {
+  /**
+   * Signs the ops user in to Seller Hub ON THE CLIENT'S SELLER ACCOUNT (owner, 10 Dec 2026: the ops login now serves more
+   * than one seller). After the password Flipkart shows "Choose Seller Account" (display name + legal name per row); the
+   * bot picks the row that matches the client (store name, legal name or brand name) and stops if none or several match.
+   * Already signed in on another seller: log out and sign in again on the right one. Never acts on an unverified seller.
+   */
+  async flipkartLogin(page: Page, orgId?: string) {
+    const wanted = await this.flipkartSellerNames(orgId);
     await page.goto('https://seller.flipkart.com/index.html#dashboard/home-page', { waitUntil: 'domcontentloaded', timeout: 45_000 });
     await page.waitForTimeout(4000);
-    if (page.url().includes('#dashboard') && !page.url().includes('referral_url')) return;
+    if (page.url().includes('#dashboard') && !page.url().includes('referral_url')) {
+      const current = await this.currentFlipkartSeller(page);
+      if (current && matchSeller(wanted, [current]) ) return;
+      // Signed in on another seller: sign out, then pick the client's seller at sign-in.
+      await page.locator('#trigger-single-select').first().click({ timeout: 10_000 });
+      await page.getByText(/^log ?out$/i).first().click({ timeout: 10_000 });
+      await page.waitForTimeout(5000);
+      if (!/seller\.flipkart\.com\/?(#|$|\?)|sell-online|login/i.test(page.url())) await page.goto('https://seller.flipkart.com/', { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    }
     const started = new Date();
     await page.locator('button:has-text("Login")').first().click({ timeout: 15_000 });
     await page.locator('input[name=username]').fill(config.opsUser.email);
@@ -341,13 +356,51 @@ export class PortalBotService {
     await page.locator('input[name=password]').fill(pw, { timeout: 15_000 });
     await page.keyboard.press('Enter');
     const boxes = page.locator('input[type=tel]');
-    const otpAsked = await boxes.first().waitFor({ timeout: 12_000 }).then(() => true).catch(() => false);
+    const picker = page.getByText(/choose seller account/i).first();
+    for (let k = 0; k < 15; k++) {
+      if (await picker.isVisible().catch(() => false) || await boxes.first().isVisible().catch(() => false) || page.url().includes('#dashboard')) break;
+      await page.waitForTimeout(1000);
+    }
+    let display = '';
+    if (await picker.isVisible().catch(() => false)) {
+      // Each row: display name, legal name, "2-Step Login".
+      const rows: { display: string; legal: string }[] = await page.evaluate(() => {
+        const card = Array.from(document.querySelectorAll('div')).filter((d) => /^\s*Choose Seller Account/i.test(d.innerText ?? '')).sort((a, b) => a.innerText.length - b.innerText.length)[0];
+        const lines = (card?.innerText ?? '').split('\n').map((x) => x.trim()).filter((x) => x && !/choose seller account|2-step login|^access$/i.test(x));
+        const out: { display: string; legal: string }[] = [];
+        for (let i = 0; i + 1 < lines.length; i += 2) out.push({ display: lines[i], legal: lines[i + 1] });
+        return out;
+      });
+      const hits = rows.filter((r) => matchSeller(wanted, [r.display, r.legal]));
+      if (hits.length !== 1) throw new Error(`Flipkart seller account for this client: ${hits.length ? 'more than one' : 'none'} of [${rows.map((r) => r.display).join(', ')}] matches ${wanted.join(' / ') || '(no store name)'}. Set the client's Flipkart store name.`);
+      display = hits[0].display;
+      await page.getByText(display, { exact: true }).first().click({ timeout: 10_000 });
+      await page.getByRole('button', { name: /^access$/i }).first().click({ timeout: 10_000 });
+    }
+    const otpAsked = await boxes.first().waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
     if (otpAsked) {
       const code = await this.mail.waitForOtp('FLIPKART', started);
       if (!code) throw new Error('Flipkart asked for an OTP but none reached the ops mailbox in 2 minutes');
       for (let i = 0; i < code.length; i++) await boxes.nth(i).fill(code[i]);
     }
     await page.waitForURL(/#dashboard/, { timeout: 30_000 });
+    await page.waitForTimeout(3000);
+    const now = await this.currentFlipkartSeller(page);
+    if (!now || !(display ? now === display || matchSeller([display], [now]) : matchSeller(wanted, [now]))) throw new Error(`Signed in on Flipkart seller "${now || '?'}", not this client's (${display || wanted.join(' / ')}); stopped`);
+  }
+
+  private async currentFlipkartSeller(page: Page) {
+    return ((await page.locator('#trigger-single-select').first().innerText({ timeout: 15_000 }).catch(() => '')) ?? '').trim();
+  }
+
+  /** Names that identify the client's Flipkart seller: store name, legal name, brand name. No org (admin probe): the default seller. */
+  private async flipkartSellerNames(orgId?: string): Promise<string[]> {
+    if (!orgId) return [process.env.FLIPKART_DEFAULT_SELLER ?? 'InfiniteMultitrade'];
+    const [acct, org] = await Promise.all([
+      this.db.marketplaceAccount.findUnique({ where: { organizationId_marketplace: { organizationId: orgId, marketplace: 'FLIPKART' } }, select: { storeName: true } }),
+      this.db.organization.findUnique({ where: { id: orgId }, select: { legalName: true, brandName: true } }),
+    ]);
+    return [acct?.storeName, org?.legalName, org?.brandName].filter((x): x is string => Boolean(x?.trim()));
   }
 
   /**
@@ -434,4 +487,14 @@ export class PortalBotService {
       return out;
     }).catch(() => []);
   }
+}
+
+/** Seller names match when, ignoring case, spaces, dots and company suffixes, one is the other or contains it (5+ letters). */
+export function matchSeller(wanted: string[], seen: string[]): boolean {
+  const norm = (x: string) => x.toLowerCase().replace(/\b(private|pvt|limited|ltd|llp|opc)\b/g, '').replace(/[^a-z0-9]/g, '');
+  for (const w of wanted.map(norm)) for (const s of seen.map(norm)) {
+    if (!w || !s) continue;
+    if (w === s || (w.length >= 5 && s.includes(w)) || (s.length >= 5 && w.includes(s))) return true;
+  }
+  return false;
 }
