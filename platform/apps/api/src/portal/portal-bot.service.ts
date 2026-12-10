@@ -130,21 +130,67 @@ export class PortalBotService {
     return this.contexts.get(profile)!;
   }
 
-  /** A remote browser page on the ops profile (persistent cookies), with blocked pages closed at once. Always call close(). */
-  async openPage(profile: 'ops-flipkart' | 'ops-amazon') {
+  /**
+   * A remote browser page with blocked pages closed at once. Always call close().
+   * Multi-client (owner, 10 Dec 2026): every client has its OWN browser profile per marketplace (own cookies, signed in
+   * on its own seller account, so no switching between clients), its jobs run one at a time (a per-client queue), and
+   * different clients run in parallel up to BOT_MAX_SESSIONS browsers at once. No orgId (admin probes): the shared ops profile.
+   */
+  async openPage(profile: 'ops-flipkart' | 'ops-amazon', orgId?: string) {
     if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
-    const session = await this.startSession(profile);
-    const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 }).catch(async (e) => { await session.release(); throw e; });
+    const key = orgId ? `${profile}:${orgId}` : profile;
+    const releaseLocks = await this.acquire(key);
+    let session: { connectUrl: string; release: () => Promise<void> };
+    try { session = await this.startSession(key); } catch (e) { releaseLocks(); throw e; }
+    const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 }).catch(async (e) => { await session.release(); releaseLocks(); throw e; });
     const ctx = browser.contexts()[0];
     const holder = { page: ctx.pages()[0] ?? await ctx.newPage() };
     const guard = (p: Page) => p.on('framenavigated', (f) => { if (f === p.mainFrame() && isBlocked(f.url())) void p.close().catch(() => undefined); });
     guard(holder.page);
     ctx.on('page', (p) => { guard(p); holder.page = p; });
+    let closed = false;
     const close = async () => {
+      if (closed) return;
+      closed = true;
       await browser.close().catch(() => undefined);
       await session.release();
+      releaseLocks();
     };
     return { holder, close };
+  }
+
+  // Per-client queue + global browser cap. A job waits for the same client's previous job, then for a free browser slot.
+  private readonly tails = new Map<string, Promise<void>>();
+  private running = 0;
+  private readonly waiting: (() => void)[] = [];
+  private async acquire(key: string): Promise<() => void> {
+    const prev = this.tails.get(key) ?? Promise.resolve();
+    let done!: () => void;
+    const mine = new Promise<void>((res) => { done = res; });
+    const tail = prev.then(() => mine);
+    this.tails.set(key, tail);
+    await prev;
+    const max = Math.max(1, Number(process.env.BOT_MAX_SESSIONS ?? 2));
+    if (this.running >= max) await new Promise<void>((res) => this.waiting.push(res));
+    this.running++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.running--;
+      this.waiting.shift()?.();
+      done();
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    };
+  }
+
+  /** Per-client bot memory (small learned facts, e.g. which Flipkart seller row is this client's). */
+  async remember(orgId: string, fact: string, value: string) {
+    const key = `mem:${orgId}:${fact}`;
+    await this.db.botProfile.upsert({ where: { key }, create: { key, value }, update: { value } }).catch(() => undefined);
+  }
+  async recall(orgId: string, fact: string): Promise<string | undefined> {
+    return (await this.db.botProfile.findUnique({ where: { key: `mem:${orgId}:${fact}` } }).catch(() => null))?.value ?? undefined;
   }
 
   async startProbe(user: AuthUser, input: unknown) {
@@ -396,6 +442,7 @@ export class PortalBotService {
     await page.waitForTimeout(3000);
     const now = await this.currentFlipkartSeller(page);
     if (!now || !(display ? now === display || matchSeller([display], [now]) : matchSeller(wanted, [now]))) throw new Error(`Signed in on Flipkart seller "${now || '?'}", not this client's (${display || wanted.join(' / ')}); stopped`);
+    if (orgId) await this.remember(orgId, 'flipkart.seller', now);
   }
 
   private async currentFlipkartSeller(page: Page) {
@@ -405,6 +452,9 @@ export class PortalBotService {
   /** Names that identify the client's Flipkart seller: store name, legal name, brand name. No org (admin probe): the default seller. */
   private async flipkartSellerNames(orgId?: string): Promise<string[]> {
     if (!orgId) return [process.env.FLIPKART_DEFAULT_SELLER ?? 'InfiniteMultitrade'];
+    // Learned at an earlier sign-in: the exact seller row of this client.
+    const known = await this.recall(orgId, 'flipkart.seller');
+    if (known) return [known];
     const [acct, org] = await Promise.all([
       this.db.marketplaceAccount.findUnique({ where: { organizationId_marketplace: { organizationId: orgId, marketplace: 'FLIPKART' } }, select: { storeName: true } }),
       this.db.organization.findUnique({ where: { id: orgId }, select: { legalName: true, brandName: true } }),

@@ -129,7 +129,7 @@ export class FlipkartTicketService implements OnModuleInit {
         if (buffer.length > MAX_FILE) { skipped.push(`${d.fileName} (over 9 MB)`); continue; }
         files.push({ name: d.fileName, mimeType: d.mimeType, buffer });
       }
-      const opened = await this.bot.openPage('ops-flipkart');
+      const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
       close = opened.close;
       const page = () => opened.holder.page;
       const snap = async (step: string) => { const png = await page().screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
@@ -231,7 +231,7 @@ export class FlipkartTicketService implements OnModuleInit {
     const firstNote = !(run.input as { track?: Track }).track?.notified;
     if (firstNote) await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${tr.ticketId}`, body: `${input.values.subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` });
     if (input.values.pipelineRunId) await this.db.pipelineRun.updateMany({ where: { id: input.values.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
-    const opened = await this.bot.openPage('ops-flipkart');
+    const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
     const page = () => opened.holder.page;
     try {
       await this.bot.flipkartLogin(page(), run.organizationId);

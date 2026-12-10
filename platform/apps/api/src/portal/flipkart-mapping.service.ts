@@ -106,7 +106,7 @@ export class FlipkartMappingService implements OnModuleInit {
     if (!runs.length) throw new BadRequestException('No submitted run to check');
     if (runs[0].kind === 'AMAZON_MAPPING') return this.checkLiveAmazon(user, runs.filter((r) => r.kind === 'AMAZON_MAPPING'));
     const out: { id: string; live: boolean }[] = [];
-    const opened = await this.bot.openPage('ops-flipkart');
+    const opened = await this.bot.openPage('ops-flipkart', runs[0].organizationId);
     try {
       // One seller per sign-in: this batch checks the first run's client only.
       await this.bot.flipkartLogin(opened.holder.page, runs[0].organizationId);
@@ -230,10 +230,11 @@ export class FlipkartMappingService implements OnModuleInit {
     };
     let close: (() => Promise<void>) | undefined;
     try {
-      const opened = await this.bot.openPage('ops-flipkart');
+      const orgOfRun = (await this.db.portalRun.findUniqueOrThrow({ where: { id }, select: { organizationId: true } })).organizationId;
+      const opened = await this.bot.openPage('ops-flipkart', orgOfRun);
       close = opened.close;
       const pg = () => opened.holder.page;
-      await this.bot.flipkartLogin(pg(), (await this.db.portalRun.findUniqueOrThrow({ where: { id }, select: { organizationId: true } })).organizationId);
+      await this.bot.flipkartLogin(pg(), orgOfRun);
       await this.openForm(pg(), input.fsn!);
       const { filled, missing } = await this.fill(pg(), input.values);
       await this.formShots(pg(), snap);
@@ -273,7 +274,8 @@ export class FlipkartMappingService implements OnModuleInit {
     const save = (data: Record<string, unknown>) => this.db.portalRun.update({ where: { id }, data: { ...data, shots: shots as unknown as Prisma.InputJsonValue } as Prisma.PortalRunUpdateInput });
     let close: (() => Promise<void>) | undefined;
     try {
-      const opened = await this.bot.openPage('ops-amazon');
+      const orgOfRun = (await this.db.portalRun.findUniqueOrThrow({ where: { id }, select: { organizationId: true } })).organizationId;
+      const opened = await this.bot.openPage('ops-amazon', orgOfRun);
       close = opened.close;
       const pg = () => opened.holder.page;
       await this.bot.amazonLogin(pg());
@@ -314,10 +316,10 @@ export class FlipkartMappingService implements OnModuleInit {
   /** Amazon live check: Manage All Inventory searched by SKU shows the SKU with status Active. */
   private async checkLiveAmazon(user: AuthUser | null, runs: { id: string; organizationId: string; requestId: string | null; listingRef: string | null; error: string | null; input: Prisma.JsonValue; shots: Prisma.JsonValue }[]) {
     const out: { id: string; live: boolean }[] = [];
-    const opened = await this.bot.openPage('ops-amazon');
+    const opened = await this.bot.openPage('ops-amazon', runs[0]?.organizationId);
     try {
       await this.bot.amazonLogin(opened.holder.page);
-      for (const run of runs) {
+      for (const run of runs.filter((r) => r.organizationId === runs[0].organizationId)) {
         const input = run.input as unknown as RunInput;
         const page = opened.holder.page;
         await page.goto(`https://sellercentral.amazon.in/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=${encodeURIComponent(input.sku)}&sort=date_created_desc&status=all`, { waitUntil: 'domcontentloaded', timeout: 60_000 });

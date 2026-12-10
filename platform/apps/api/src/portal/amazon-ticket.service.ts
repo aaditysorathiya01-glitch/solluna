@@ -90,7 +90,7 @@ export class AmazonTicketService implements OnModuleInit {
       const docs = await this.db.document.findMany({ where: { id: { in: c.documentIds }, organizationId: run.organizationId, deletedAt: null } });
       const files: { name: string; mimeType: string; buffer: Buffer }[] = [];
       for (const d of docs.slice(0, MAX_FILES)) { const b = await this.storage.get(d.fileKey); if (b.length <= MAX_FILE) files.push({ name: d.fileName, mimeType: d.mimeType, buffer: b }); }
-      const opened = await this.bot.openPage('ops-amazon');
+      const opened = await this.bot.openPage('ops-amazon', run.organizationId);
       close = opened.close;
       const page = () => opened.holder.page;
       const snap = async (step: string) => { const png = await page().screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };

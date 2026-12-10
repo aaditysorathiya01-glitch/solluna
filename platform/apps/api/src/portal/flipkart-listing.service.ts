@@ -143,7 +143,7 @@ export class FlipkartListingService implements OnModuleInit {
     let current: Page | undefined;
     await this.db.portalRun.update({ where: { id }, data: { status: 'RUNNING', error: null } });
     try {
-      const opened = await this.bot.openPage('ops-flipkart');
+      const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
       close = opened.close;
       const page = opened.holder.page;
       current = page;
@@ -304,7 +304,7 @@ export class FlipkartListingService implements OnModuleInit {
     let current: Page | undefined;
     try {
       if (!input.draftUrl) throw new Error('No Flipkart draft saved for this run');
-      const opened = await this.bot.openPage('ops-flipkart');
+      const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
       close = opened.close;
       const page = opened.holder.page; current = page;
       await this.bot.flipkartLogin(page, run.organizationId);
