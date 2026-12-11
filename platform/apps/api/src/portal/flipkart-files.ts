@@ -1,6 +1,6 @@
 /** Flipkart Reports Centre files for one month (pure; shared by the portal bot and the profit report). */
 export type Kind = 'ORDERS' | 'SETTLEMENT' | 'GSTR' | 'SALES' | 'TDS';
-export type Purpose = 'PL' | 'CA';
+export type Purpose = 'PL' | 'CA' | 'OWNER';
 export interface FileSpec { kind: Kind; from: string; to: string; requestedAt?: string; documentId?: string }
 
 export function filesFor(period: string, purpose: Purpose = 'PL'): FileSpec[] {

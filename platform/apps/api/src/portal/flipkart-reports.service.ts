@@ -25,6 +25,7 @@ import type { AmazonReportsService } from './amazon-reports.service';
  */
 import { filesFor, type FileSpec, type Kind, type Purpose } from './flipkart-files';
 export { filesFor };
+interface OwnerAsk { reports?: string[]; from_month?: string; to_month?: string }
 const RC = 'https://seller.flipkart.com/index.html#dashboard/metrics/report-centre?query=';
 const link = (type: string | null, sub: string | null) => RC + encodeURIComponent(JSON.stringify({
   one_time_request: { reportGroup: null, reportName: null, enable: true, status: null },
@@ -65,6 +66,7 @@ export class FlipkartReportsService implements OnModuleInit {
 
   onModuleInit() {
     this.agent.caFiles = (orgId, mp, period) => this.managerCa(orgId, mp, period);
+    this.agent.ownerActions.set('flipkart_reports', (orgId, input) => this.ownerFetch(orgId, input as OwnerAsk));
     setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
   }
 
@@ -116,7 +118,7 @@ export class FlipkartReportsService implements OnModuleInit {
       // WAITING: download whatever is generated.
       for (const f of files) if (!f.documentId) {
         const buf = await this.download(page(), f);
-        if (buf) f.documentId = await this.save(row.organizationId, row.period, f, buf);
+        if (buf) f.documentId = await this.save(row.organizationId, row.purpose === 'OWNER' ? f.from.slice(0, 7) : row.period, f, buf, row.purpose === 'OWNER');
       }
       const done = files.every((f) => f.documentId);
       const checks = row.checks + 1;
@@ -124,10 +126,15 @@ export class FlipkartReportsService implements OnModuleInit {
         const ordersPlId = row.purpose === 'PL' ? await this.opl.startSystem(row.organizationId, row.period, files.map((f) => f.documentId!)) : null;
         await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', files: files as unknown as Prisma.InputJsonValue, checks, ordersPlId } });
         if (row.purpose === 'CA') await this.caDone(row.organizationId, row.period);
+        if (row.purpose === 'OWNER') await this.ownerDeliver(row.organizationId, files);
         return;
       }
       const ageH = (Date.now() - row.createdAt.getTime()) / 3_600_000;
-      if (ageH > 48) { await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', files: files as unknown as Prisma.InputJsonValue, checks, error: 'Flipkart had not generated every report after 48 hours' } }); return; }
+      if (ageH > 48) {
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', files: files as unknown as Prisma.InputJsonValue, checks, error: 'Flipkart had not generated every report after 48 hours' } });
+        if (row.purpose === 'OWNER') await this.ownerDeliver(row.organizationId, files, 'Flipkart had not generated every report after 48 hours');
+        return;
+      }
       await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue, checks, nextAt: new Date(Date.now() + nextWaitMs(checks)), error: null } });
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 300);
@@ -243,14 +250,62 @@ export class FlipkartReportsService implements OnModuleInit {
     await this.audit.log({ action: 'portal_bot.ca_files', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { period } });
   }
 
-  private async save(orgId: string, period: string, f: FileSpec, buf: Buffer) {
+  /**
+   * Owner chat skill (owner, 11 Dec 2026): any Reports Centre report for a range of months, one file per month and report.
+   * Files already downloaded for exactly that range are reused; the rest are requested and arrive in the owner chat.
+   */
+  async ownerFetch(orgId: string, ask: OwnerAsk): Promise<string> {
+    const kinds = [...new Set((ask?.reports ?? []).map((k) => String(k).toUpperCase()))].filter((k): k is Kind => k in SUBTYPE);
+    const re = /^\d{4}-(0[1-9]|1[0-2])$/;
+    if (!kinds.length || !re.test(ask?.from_month ?? '') || !re.test(ask?.to_month ?? '')) return 'Need the reports (SETTLEMENT, ORDERS, GSTR, SALES, TDS) and from_month / to_month as YYYY-MM.';
+    const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const months: string[] = [];
+    const fromM = ask.from_month as string, toM = ask.to_month as string;
+    for (let m = fromM; m <= toM && m <= todayIst.slice(0, 7); ) {
+      months.push(m);
+      const [y, mm] = m.split('-').map(Number) as [number, number];
+      m = new Date(Date.UTC(y, mm, 1)).toISOString().slice(0, 7);
+    }
+    if (!months.length) return 'That range has no month up to today.';
+    if (months.length > 12) return 'At most 12 months per request; split it in two.';
+    const yesterday = new Date(Date.now() + 330 * 60_000 - 86_400_000).toISOString().slice(0, 10);
+    const files: FileSpec[] = [];
+    for (const m of months) for (const kind of kinds) {
+      const [y, mm] = m.split('-').map(Number) as [number, number];
+      const last = new Date(Date.UTC(y, mm, 0)).toISOString().slice(0, 10);
+      const to = last < todayIst ? last : yesterday;
+      if (to < `${m}-01`) continue; // the 1st of this month: nothing settled yet
+      const have = await this.db.document.findFirst({ where: { organizationId: orgId, kind: DOC_KIND[kind], title: `Flipkart ${SUBTYPE[kind]} ${m}-01 to ${to}`, deletedAt: null }, orderBy: { createdAt: 'desc' }, select: { id: true } });
+      files.push({ kind, from: `${m}-01`, to, ...(have ? { documentId: have.id } : {}) });
+    }
+    const label = `${kinds.map((k) => SUBTYPE[k]).join(' + ')} ${months[0]} to ${months[months.length - 1]}`;
+    if (files.every((f) => f.documentId)) { await this.ownerDeliver(orgId, files); return `All files were already downloaded (${label}); they are posted in this chat now.`; }
+    const period = `owner-${Date.now().toString(36)}`;
+    const row = await this.db.reportFetch.create({ data: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', period, files: files as unknown as Prisma.InputJsonValue } });
+    await this.audit.log({ action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { purpose: 'OWNER', files: files.map((f) => `${f.kind} ${f.from}..${f.to}${f.documentId ? ' (have)' : ''}`) } });
+    const reused = files.filter((f) => f.documentId).length;
+    return `Requested from Flipkart Reports Centre: ${label} (${files.length - reused} to fetch${reused ? `, ${reused} already downloaded` : ''}). Flipkart usually builds them within minutes; the bot checks after 30 s, 1, 5, 10, 20 minutes with the browser closed in between, and posts all files here together.`;
+  }
+
+  private async ownerDeliver(orgId: string, files: FileSpec[], problem?: string) {
+    const ids = files.map((f) => f.documentId).filter((x): x is string => Boolean(x));
+    const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: orgId }, select: { id: true, fileName: true, mimeType: true }, orderBy: { fileName: 'asc' } }) : [];
+    const missing = files.filter((f) => !f.documentId).map((f) => `${SUBTYPE[f.kind]} ${f.from.slice(0, 7)}`);
+    await this.db.ownerMessage.create({ data: {
+      organizationId: orgId, sender: 'MANAGER', kind: problem ? 'alert' : 'chat',
+      body: problem ? `${problem}. Missing: ${missing.join(', ')}.${docs.length ? ' The files that did arrive are attached.' : ''}` : `Flipkart reports ready: ${docs.length} file(s).`,
+      attachments: docs.length ? (docs as unknown as Prisma.InputJsonValue) : undefined,
+    } });
+  }
+
+  private async save(orgId: string, period: string, f: FileSpec, buf: Buffer, internal = false) {
     const sha256 = createHash('sha256').update(buf).digest('hex');
     const zip = buf.subarray(0, 2).toString() === 'PK';
     const xlsx = zip && buf.includes(Buffer.from('xl/workbook'));
     const ext = xlsx ? 'xlsx' : zip ? 'zip' : buf.subarray(0, 4).toString() === '%PDF' ? 'pdf' : 'csv';
     const mime = { xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', zip: 'application/zip', pdf: 'application/pdf', csv: 'text/csv' }[ext];
     const name = `flipkart-${SUBTYPE[f.kind].toLowerCase().replace(/\s+/g, '-')}-${f.from}-to-${f.to}.${ext}`;
-    const ca = ['GSTR', 'SALES', 'TDS'].includes(f.kind);
+    const ca = !internal && ['GSTR', 'SALES', 'TDS'].includes(f.kind);
     const doc = await this.db.$transaction(async (tx) => {
       const fileKey = await this.storage.put(buf, tx);
       return tx.document.create({ data: { organizationId: orgId, kind: DOC_KIND[f.kind], title: `Flipkart ${SUBTYPE[f.kind]} ${f.from} to ${f.to}`, fileName: name, visibility: ca ? 'CLIENT' : 'INTERNAL', fileKey, sha256, mimeType: mime, sizeBytes: buf.length, uploadedById: 'portal-bot', periodMonth: new Date(`${period}-01T00:00:00Z`) } });
