@@ -67,7 +67,13 @@ export class FlipkartTicketService implements OnModuleInit {
 
   private async clientDocs(pr: { organizationId: string; createdAt: Date }) {
     const clientUsers = (await this.db.user.findMany({ where: { organizationId: pr.organizationId }, select: { id: true } })).map((u) => u.id);
-    return this.db.document.findMany({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: new Date(pr.createdAt.getTime() - FILE_LOOKBACK_MS) }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+    const since = new Date(pr.createdAt.getTime() - FILE_LOOKBACK_MS);
+    const fromClient = await this.db.document.findMany({ where: { organizationId: pr.organizationId, deletedAt: null, createdAt: { gte: since }, uploadedById: { in: clientUsers } }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+    // Proof the owner attached in the private owner ↔ manager chat (owner, 11 Dec 2026), e.g. a reconciliation and its reports.
+    const owner = await this.db.ownerMessage.findMany({ where: { organizationId: pr.organizationId, sender: 'OWNER', createdAt: { gte: since } }, orderBy: { createdAt: 'asc' }, select: { attachments: true } });
+    const ownerIds = owner.flatMap((m) => ((m.attachments ?? []) as { id?: string }[]).map((a) => a.id)).filter((x): x is string => Boolean(x));
+    const ok = ownerIds.length ? await this.db.document.findMany({ where: { id: { in: ownerIds }, organizationId: pr.organizationId, deletedAt: null }, select: { id: true } }) : [];
+    return [...fromClient, ...ownerIds.filter((id) => ok.some((d) => d.id === id)).map((id) => ({ id }))].filter((d, i, all) => all.findIndex((x) => x.id === d.id) === i);
   }
 
   /** The pipeline's draft + every file the client uploaded in chat since the run started. */
@@ -137,10 +143,11 @@ export class FlipkartTicketService implements OnModuleInit {
       await this.openForm(page());
       await page().locator('input[name="subject"]').fill(subject, { timeout: 10_000 });
       await page().locator('textarea[name="content"]').fill(description, { timeout: 10_000 });
+      await this.setCallback(page());
       if (files.length) await this.attach(page(), files);
       await page().waitForTimeout(1500);
       await snap(submit ? 'Filled (approved)' : 'Filled: waiting for approval (Proceed not clicked)');
-      const filled = [{ field: 'Subject', value: subject }, { field: 'Description', value: description }, { field: 'Files', value: files.map((f) => f.name).join(', ') || 'none' }];
+      const filled = [{ field: 'Subject', value: subject }, { field: 'Description', value: description }, { field: 'Callback number', value: (process.env.TICKET_CALLBACK_NUMBER ?? '8799133650') }, { field: 'Files', value: files.map((f) => f.name).join(', ') || 'none' }];
       const missing = skipped.map((s) => ({ field: 'File', reason: s }));
       if (!submit) {
         await this.db.portalRun.update({ where: { id }, data: { status: 'READY', filled, missing, shots: shots as unknown as Prisma.InputJsonValue } });
@@ -174,6 +181,21 @@ export class FlipkartTicketService implements OnModuleInit {
   }
 
   /** The owner's Help Center page → "Raise Ticket" → the Fill Details form. */
+  /** Callback number on every ticket (owner, 11 Dec 2026): SOLLUNA's own number instead of the one Flipkart pre-fills. */
+  private async setCallback(page: Page) {
+    const want = (process.env.TICKET_CALLBACK_NUMBER ?? '8799133650').replace(/\D/g, '').slice(-10);
+    const input = page.locator('input[name="CALLBACK_NUMBER"]').first();
+    if (!(await input.isVisible().catch(() => false))) {
+      const block = page.locator('div:has(> div > span:has-text("Callback Number"))').last();
+      const ok = await block.locator('button:text-is("Edit")').first().evaluate((e) => { (e as HTMLElement).click(); return true; }).catch(() => false);
+      if (!ok) throw new Error('Callback Number "Edit" not found on the ticket form');
+      await input.waitFor({ timeout: 10_000 });
+    }
+    await input.fill(want, { timeout: 10_000 });
+    const got = (await input.inputValue().catch(() => '')).replace(/\D/g, '');
+    if (got !== want) throw new Error(`Callback number not set (wanted ${want}, form shows ${got || 'nothing'})`);
+  }
+
   private async openForm(page: Page) {
     await page.goto(FK_TICKET_PAGE, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.waitForTimeout(5000);

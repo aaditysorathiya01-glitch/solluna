@@ -17,7 +17,7 @@ export const DOCUMENT_KINDS = [
   // Owner's monthly CA files (10 Nov 2026): Flipkart tax reports and Amazon GST MTR.
   'FLIPKART_GSTR_REPORT', 'FLIPKART_SALES_REPORT', 'FLIPKART_TDS', 'AMAZON_MTR_B2B', 'AMAZON_MTR_B2C', 'FLIPKART_PL_REPORT',
   // Owner's order-level P&L (24 Nov 2026): Orders report + Settlement reports.
-  'FLIPKART_ORDERS_REPORT', 'FLIPKART_SETTLEMENT_REPORT',
+  'FLIPKART_ORDERS_REPORT', 'FLIPKART_SETTLEMENT_REPORT', 'FLIPKART_ADS_REPORT',
   // Amazon order-level P&L (owner, 8 Dec 2026): All Orders report + Payments Transaction report.
   'AMAZON_ORDERS_REPORT', 'AMAZON_TRANSACTION_REPORT',
   'PURCHASE_INVOICE', 'EXPENSE_INVOICE', 'BANK_STATEMENT',
