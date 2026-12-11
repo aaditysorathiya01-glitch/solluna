@@ -128,7 +128,7 @@ export class FlipkartReportsService implements OnModuleInit {
         const ordersPlId = row.purpose === 'PL' ? await this.opl.startSystem(row.organizationId, row.period, files.map((f) => f.documentId!)) : null;
         await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', files: files as unknown as Prisma.InputJsonValue, checks, ordersPlId } });
         if (row.purpose === 'CA') await this.caDone(row.organizationId, row.period);
-        if (row.purpose === 'OWNER') await this.ownerDeliver(row.organizationId, files);
+        if (row.purpose === 'OWNER') { const then = row.period.split('|')[1]; if (then) await this.afterOwner(row.organizationId, then); else await this.ownerDeliver(row.organizationId, files); }
         return;
       }
       const ageH = (Date.now() - row.createdAt.getTime()) / 3_600_000;
@@ -261,7 +261,7 @@ export class FlipkartReportsService implements OnModuleInit {
    * Owner chat skill (owner, 11 Dec 2026): any Reports Centre report for a range of months, one file per month and report.
    * Files already downloaded for exactly that range are reused; the rest are requested and arrive in the owner chat.
    */
-  async ownerFetch(orgId: string, ask: OwnerAsk): Promise<string> {
+  async ownerFetch(orgId: string, ask: OwnerAsk, then?: string): Promise<string> {
     const kinds = [...new Set((ask?.reports ?? []).map((k) => String(k).toUpperCase()))].filter((k): k is Kind => k in SUBTYPE);
     const re = /^\d{4}-(0[1-9]|1[0-2])$/;
     if (!kinds.length || !re.test(ask?.from_month ?? '') || !re.test(ask?.to_month ?? '')) return 'Need the reports (SETTLEMENT, ORDERS, GSTR, SALES, TDS) and from_month / to_month as YYYY-MM.';
@@ -291,14 +291,21 @@ export class FlipkartReportsService implements OnModuleInit {
     const note = skipped.length ? ` Not available in Reports Centre (Flipkart moved data before ${SETTLEMENT_FROM} to Financial Reports, which the bot does not download yet): ${skipped.join(', ')}.` : '';
     if (!files.length) return `Nothing to download.${note}`;
     const label = `${kinds.map((k) => SUBTYPE[k]).join(' + ')} ${files[0].from.slice(0, 7)} to ${files[files.length - 1].from.slice(0, 7)}`;
-    if (files.every((f) => f.documentId)) { await this.ownerDeliver(orgId, files); return `All files were already downloaded (${label}); they are posted in this chat now.${note}`; }
+    if (files.every((f) => f.documentId)) { if (then) { await this.afterOwner(orgId, then); return `All files were already downloaded (${label}).${note}`; } await this.ownerDeliver(orgId, files); return `All files were already downloaded (${label}); they are posted in this chat now.${note}`; }
     // A new owner request replaces one still pending (no double requests on Flipkart).
     await this.db.reportFetch.updateMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', status: { in: ['REQUEST', 'WAITING'] } }, data: { status: 'FAILED', error: 'Replaced by a newer request from the owner chat' } });
-    const period = `owner-${Date.now().toString(36)}`;
+    const period = `owner-${Date.now().toString(36)}${then ? `|${then}` : ''}`;
     const row = await this.db.reportFetch.create({ data: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', period, files: files as unknown as Prisma.InputJsonValue } });
     await this.audit.log({ action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { purpose: 'OWNER', files: files.map((f) => `${f.kind} ${f.from}..${f.to}${f.documentId ? ' (have)' : ''}`) } });
     const reused = files.filter((f) => f.documentId).length;
     return `Requested from Flipkart Reports Centre: ${label} (${files.length - reused} to fetch${reused ? `, ${reused} already downloaded` : ''}). Flipkart usually builds them within minutes; the bot checks after 30 s, 1, 5, 10, 20 minutes with the browser closed in between, and posts all files here together.${note}`;
+  }
+
+  /** A follow-up job waiting for these files (e.g. ads reconciliation), registered by another service. */
+  private async afterOwner(orgId: string, then: string) {
+    const [name, arg] = [then.split(':')[0], then.slice(then.indexOf(':') + 1)];
+    const job = this.agent.ownerActions.get(`after_${name}`);
+    if (job) await job(orgId, arg).catch((e) => this.log.warn(`after ${name}: ${(e as Error).message}`));
   }
 
   private async ownerDeliver(orgId: string, files: FileSpec[], problem?: string) {
