@@ -1377,6 +1377,7 @@ model OwnerMessage {
   kind           String   @default("chat") // chat | alert
   authorId       String?
   body           String
+  attachments    Json? // [{ id, fileName, mimeType }] internal documents (visibility INTERNAL)
   createdAt      DateTime @default(now())
 
   @@index([organizationId, createdAt])

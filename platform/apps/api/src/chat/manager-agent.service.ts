@@ -1,11 +1,12 @@
 import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { HOURS_TEXT, isOpen, nextOpen, openLabel } from '../common/business-hours';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { FEATURES, FEATURE_KEYS, type FeatureKey } from '../../../../packages/permissions/src/features';
 import { PrismaService } from '../common/prisma.service';
+import { StorageService } from '../documents/storage.service';
 import { AuditService } from '../common/audit.service';
 import { config } from '../common/config';
 import { DispatcherService } from '../connectors/dispatcher.service';
@@ -61,6 +62,7 @@ export class ManagerAgentService implements OnModuleInit {
     private readonly orch: OrchestratorService,
     private readonly chat: ChatService,
     private readonly pipelines: PipelineService,
+    private readonly storage: StorageService,
     forms: CatalogFormsService,
   ) {
     // Listings & Mapping form submitted: assign the task to the client's manager, move the pipeline to the team step,
@@ -456,8 +458,11 @@ export class ManagerAgentService implements OnModuleInit {
   }
 
   async ownerSend(user: { id: string }, orgId: string, input: unknown) {
-    const { body } = z.object({ body: z.string().trim().min(1).max(4000) }).parse(input);
-    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'OWNER', authorId: user.id, body } });
+    const d = z.object({ body: z.string().trim().max(4000).default(''), documentIds: z.array(z.string()).max(5).default([]) }).parse(input);
+    if (!d.body && !d.documentIds.length) throw new BadRequestException('Write a message or attach a file');
+    const docs = d.documentIds.length ? await this.db.document.findMany({ where: { id: { in: d.documentIds }, organizationId: orgId, visibility: 'INTERNAL', deletedAt: null }, select: { id: true, fileName: true, mimeType: true } }) : [];
+    if (docs.length !== d.documentIds.length) throw new BadRequestException('One or more attachments are invalid');
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'OWNER', authorId: user.id, body: d.body, attachments: docs.length ? (docs as unknown as Prisma.InputJsonValue) : undefined } });
     let reply: string;
     try { reply = await this.ownerReply(orgId); } catch (e) { this.log.warn(`owner chat: ${(e as Error).message}`); reply = 'Abhi jawab nahi de pa raha. Thodi der me dobara likhiye.'; }
     await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
@@ -492,12 +497,29 @@ ${chatText || '(no messages yet)'}`;
     const turns: Anthropic.MessageParam[] = [];
     for (const m of owner.reverse()) {
       const role = m.sender === 'OWNER' ? 'user' : 'assistant';
-      const text = m.kind === 'alert' ? `ALERT (bot): ${m.body}` : m.body;
+      const files = (m.attachments as { fileName: string }[] | null) ?? [];
+      const text = `${m.kind === 'alert' ? `ALERT (bot): ${m.body}` : m.body}${files.length ? `\n[Owner attached: ${files.map((f) => f.fileName).join(', ')}]` : ''}`.trim();
       const last = turns[turns.length - 1];
       if (last?.role === role) last.content = `${last.content as string}\n\n${text}`; else turns.push({ role, content: text });
     }
     while (turns.length && turns[0].role !== 'user') turns.shift();
     if (!turns.length || turns[turns.length - 1].role !== 'user') return 'Bataiye, is client ke liye kya karna hai?';
+    // Files on the owner's latest message: images and PDFs go to the model so the manager can read them.
+    const latest = owner[owner.length - 1];
+    const latestFiles = latest?.sender === 'OWNER' ? ((latest.attachments as { id: string; fileName: string; mimeType: string }[] | null) ?? []) : [];
+    if (latestFiles.length) {
+      const blocks: Anthropic.ContentBlockParam[] = [];
+      for (const f of latestFiles) {
+        const doc = await this.db.document.findUnique({ where: { id: f.id }, select: { fileKey: true, mimeType: true, sizeBytes: true } });
+        if (!doc || doc.sizeBytes > 5 * 1024 * 1024) continue;
+        const data = (await this.storage.get(doc.fileKey).catch(() => null))?.toString('base64');
+        if (!data) continue;
+        if (/^image\/(png|jpeg|gif|webp)$/.test(doc.mimeType)) blocks.push({ type: 'image', source: { type: 'base64', media_type: doc.mimeType as 'image/png', data } });
+        else if (doc.mimeType === 'application/pdf') blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } });
+      }
+      const last = turns[turns.length - 1];
+      if (blocks.length) last.content = [...blocks, { type: 'text', text: last.content as string }];
+    }
     const tools: Anthropic.Tool[] = [
       { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
       { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },

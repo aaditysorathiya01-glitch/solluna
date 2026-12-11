@@ -27,6 +27,15 @@ const CONNECTOR_LABEL: Record<string, string> = { GOOGLE_DRIVE: 'Google Drive', 
 const NEEDS_BLOCKER = ['BLOCKED', 'AWAITING_INFORMATION', 'PARTIALLY_COMPLETED'];
 const NEEDS_EVIDENCE = ['COMPLETED', 'PARTIALLY_COMPLETED'];
 type View = 'tasks' | 'inbox' | 'reports' | 'tickets' | 'clients' | 'admin' | 'payments' | 'settings';
+const VIEWS: View[] = ['tasks', 'inbox', 'reports', 'tickets', 'clients', 'admin', 'payments', 'settings'];
+// The open page, client and chat live in the URL, so a refresh stays where you were (owner, 11 Dec 2026).
+const urlGet = (k: string) => (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get(k));
+function urlSet(vals: Record<string, string | null>) {
+  if (typeof window === 'undefined') return;
+  const u = new URL(window.location.href);
+  for (const [k, v] of Object.entries(vals)) { if (v) u.searchParams.set(k, v); else u.searchParams.delete(k); }
+  window.history.replaceState(null, '', u);
+}
 
 export function Ops() {
   const router = useRouter();
@@ -55,6 +64,13 @@ export function Ops() {
   }, [router]);
 
   useEffect(() => { loadQueue(); }, [loadQueue]);
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    const v = urlGet('view') as View | null; if (v && VIEWS.includes(v)) setView(v);
+    const t = urlGet('task'); if (t) setSelected(t);
+    setRestored(true);
+  }, []);
+  useEffect(() => { if (restored) urlSet({ view: view === 'tasks' ? null : view, task: view === 'tasks' ? selected : null }); }, [restored, view, selected]);
   useEffect(() => {
     if (!selected) { setCtx(null); return; }
     api<Context>(`/ops/tasks/${selected}/context`).then(setCtx).catch((e) => setError(e.message));
@@ -145,6 +161,9 @@ function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
   const [pane, setPane] = useState<'client' | 'owner'>('client');
   const [org, setOrg] = useState<string | null>(null);
   const [side, setSide] = useState<'request' | 'documents' | null>(null);
+  const [restored, setRestored] = useState(false);
+  useEffect(() => { const o = urlGet('client'); if (o) setOrg(o); if (urlGet('chat') === 'owner') setPane('owner'); setRestored(true); }, []);
+  useEffect(() => { if (restored) urlSet({ client: org, chat: pane === 'owner' ? 'owner' : null }); }, [restored, org, pane]);
   const load = useCallback(() => api<InboxRow[]>('/ops/chats').then(setRows).catch(() => {}), []);
   useEffect(() => { load(); }, [load]);
   const current = rows.find((r) => r.organizationId === org);
