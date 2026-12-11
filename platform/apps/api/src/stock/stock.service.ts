@@ -30,29 +30,29 @@ const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
 export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string }
 type Kind = 'ORDER_OUT' | 'RETURN_IN';
 
-/** Every object holding an order item ID inside Flipkart's shipment list, with its SKU and quantity. */
+/**
+ * Flipkart's "Order ID" shipment list: each shipment has shipmentOrderItems (order item ID + quantity) and, next to them,
+ * shipmentContents.shipmentGroupSpecs (listing → product SKU). Items and specs are paired in order; one spec covers all.
+ */
 export function parseShipments(json: unknown): StockLine[] {
   const out: StockLine[] = [];
-  const skuIn = (o: unknown): string => {
-    if (!o || typeof o !== 'object') return '';
-    for (const [k, v] of Object.entries(o)) if (k === 'sku' && typeof v === 'string' && v) return v;
-    for (const v of Object.values(o)) { const s = skuIn(v); if (s) return s; }
-    return '';
-  };
-  const walk = (o: unknown, orderId: string) => {
-    if (Array.isArray(o)) { for (const x of o) walk(x, orderId); return; }
+  const walk = (o: unknown) => {
+    if (Array.isArray(o)) { for (const x of o) walk(x); return; }
     if (!o || typeof o !== 'object') return;
     const r = o as Record<string, unknown>;
-    const oid = typeof r.orderId === 'string' ? r.orderId : orderId;
-    const id = r.orderItemId ?? r.order_item_id;
-    if ((typeof id === 'string' || typeof id === 'number') && String(id)) {
-      const sku = skuIn(r);
-      const qty = Number(r.quantity ?? r.qty ?? 1) || 1;
-      if (sku) { out.push({ ref: String(id), sku, qty, orderId: oid }); return; }
+    if (Array.isArray(r.shipmentOrderItems)) {
+      const specs = (((r.shipmentContents as { shipmentGroupSpecs?: unknown[] } | undefined)?.shipmentGroupSpecs ?? []) as { listing?: { product?: { sku?: string } } }[])
+        .map((x) => x.listing?.product?.sku ?? '').filter(Boolean);
+      (r.shipmentOrderItems as Record<string, unknown>[]).forEach((it, i) => {
+        const id = String(it.orderItemId ?? '');
+        const sku = specs[i] ?? specs[0] ?? '';
+        if (id && sku) out.push({ ref: id, sku, qty: Number(it.quantity ?? 1) || 1, orderId: String(it.orderId ?? r.orderId ?? '') });
+      });
+      return;
     }
-    for (const v of Object.values(r)) walk(v, oid);
+    for (const v of Object.values(r)) walk(v);
   };
-  walk(json, '');
+  walk(json);
   const seen = new Set<string>();
   return out.filter((l) => (seen.has(l.ref) ? false : (seen.add(l.ref), true)));
 }
