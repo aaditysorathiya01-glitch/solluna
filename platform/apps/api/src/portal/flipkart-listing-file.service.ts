@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
-import type { Page, Response } from 'playwright-core';
+import type { Page } from 'playwright-core';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { StorageService } from '../documents/storage.service';
@@ -105,7 +105,7 @@ export class FlipkartListingFileService implements OnModuleInit {
       const doc = await this.db.document.findUniqueOrThrow({ where: { id: docId }, select: { id: true, fileName: true, mimeType: true } });
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart Active listing file ready (${Math.round(buf.length / 1024)} KB).`, attachments: [doc] as unknown as Prisma.InputJsonValue } });
     } catch (e) {
-      const msg = (e as Error).message.split('\n')[0].slice(0, 300);
+      const msg = (e as Error).message.split('\n')[0].slice(0, 1000);
       this.log.warn(`listing file ${orgId}: ${msg}`);
       await snap(page, 'Stopped here');
       await this.db.portalRun.update({ where: { id: runId }, data: { status: 'FAILED', error: msg, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
@@ -148,21 +148,46 @@ export class FlipkartListingFileService implements OnModuleInit {
     }, DRAWER);
   }
 
-  /** Clicks the row's Download button and takes the file from Flipkart's response (or the browser download). */
+  /**
+   * Clicks the row's Download button and gets the file. Flipkart opens the file link in a new window, which closes the
+   * page under automation, so window.open is caught first and the link is fetched with the same signed-in session.
+   */
   private async download(page: Page, i: number): Promise<Buffer> {
-    const isFile = (r: Response) => {
-      const h = r.headers();
-      return r.status() === 200 && (/attachment/i.test(h['content-disposition'] ?? '') || /excel|spreadsheet|octet-stream|csv|zip/i.test(h['content-type'] ?? '') || /\.xlsx?(\?|$)/i.test(r.url()));
-    };
-    const viaResponse = page.context().waitForEvent('response', { predicate: isFile, timeout: 120_000 }).then((r) => r.body());
-    const viaDownload = page.waitForEvent('download', { timeout: 120_000 }).then(async (d) => {
-      const s = await d.createReadStream();
-      const parts: Buffer[] = []; for await (const c of s) parts.push(c as Buffer);
-      return Buffer.concat(parts);
+    const ctx = page.context();
+    const seen: string[] = [];
+    const onReq = (r: { url(): string; resourceType(): string }) => { if (!/image|font|stylesheet|script/.test(r.resourceType())) seen.push(r.url()); };
+    ctx.on('request', onReq);
+    await page.evaluate(() => {
+      const w = window as unknown as { __sbOpen: string[]; open: (u?: string | URL) => Window | null };
+      w.__sbOpen = [];
+      w.open = (u?: string | URL) => { w.__sbOpen.push(String(u ?? '')); return null; };
+      document.addEventListener('click', (e) => {
+        const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+        if (a && (a.target === '_blank' || a.hasAttribute('download'))) { w.__sbOpen.push(a.href); e.preventDefault(); }
+      }, true);
     });
+    const viaDownload = page.waitForEvent('download', { timeout: 20_000 }).then(async (d) => {
+      const st = await d.createReadStream(); const parts: Buffer[] = []; for await (const c of st) parts.push(c as Buffer); return Buffer.concat(parts);
+    }).catch(() => null);
+    const viaResponse = ctx.waitForEvent('response', { timeout: 20_000, predicate: (r) => {
+      const h = r.headers();
+      return r.status() === 200 && (/attachment/i.test(h['content-disposition'] ?? '') || /excel|spreadsheet|octet-stream/i.test(h['content-type'] ?? ''));
+    } }).then((r) => r.body()).catch(() => null);
     await page.locator(`[data-sb-dl="${i}"]`).first().evaluate((e) => (e as HTMLElement).click());
-    const buf = await Promise.any([viaResponse, viaDownload]).catch(() => null);
-    if (!buf || buf.length < 50) throw new Error('Flipkart gave no listing file when Download was clicked');
+    let buf = await Promise.race([viaDownload, viaResponse, page.waitForTimeout(8000).then(() => null)]).catch(() => null);
+    const opened = await page.evaluate(() => (window as unknown as { __sbOpen?: string[] }).__sbOpen ?? []).catch(() => [] as string[]);
+    ctx.off('request', onReq);
+    if (!buf) {
+      // The link Flipkart tried to open, else any request made after the click that looks like the file.
+      const candidates = [...opened, ...seen.filter((u) => /download|\.xlsx?|export|file|s3|amazonaws|storage/i.test(u))].filter((u) => /^https?:/.test(u));
+      for (const u of [...new Set(candidates)]) {
+        const r = await ctx.request.get(u, { timeout: 60_000 }).catch(() => null);
+        if (!r || !r.ok()) continue;
+        const b = await r.body();
+        if (b.length > 50 && !/^\s*<(!doctype|html)/i.test(b.subarray(0, 200).toString())) { buf = b; break; }
+      }
+      if (!buf) throw new Error(`Flipkart gave no listing file when Download was clicked (opened: ${opened.join(' ').slice(0, 300) || 'none'}; requests: ${seen.slice(-6).join(' ').slice(0, 600)})`);
+    }
     return buf;
   }
 

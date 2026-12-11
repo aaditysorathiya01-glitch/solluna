@@ -502,7 +502,7 @@ ${chatText || '(no messages yet)'}`;
     for (const m of owner.reverse()) {
       const role = m.sender === 'OWNER' ? 'user' : 'assistant';
       const files = (m.attachments as { fileName: string }[] | null) ?? [];
-      const text = `${m.kind === 'alert' ? `ALERT (bot): ${m.body}` : m.body}${files.length ? `\n[Owner attached: ${files.map((f) => f.fileName).join(', ')}]` : ''}`.trim();
+      const text = `${m.kind === 'alert' ? `ALERT (bot): ${m.body}` : m.body}${files.length ? `\n[Owner attached: ${files.map((f) => f.fileName).join(', ')}${m.id === owner[owner.length - 1]?.id ? '' : ' (you saw this file when it was sent; your reply after it is what you read in it)'}]` : ''}`.trim();
       const last = turns[turns.length - 1];
       if (last?.role === role) last.content = `${last.content as string}\n\n${text}`; else turns.push({ role, content: text });
     }
