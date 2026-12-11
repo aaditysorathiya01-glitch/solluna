@@ -35,6 +35,8 @@ const link = (type: string | null, sub: string | null) => RC + encodeURIComponen
 }));
 const LINKS: Record<Kind, string> = { ORDERS: link('Fulfilment Reports', 'Orders'), SETTLEMENT: link('Payment Reports', 'Settled Transactions'), GSTR: link('Tax Reports', 'GSTR return report'), SALES: link('Tax Reports', 'Sales Report'), TDS: link('Tax Reports', 'TDS') };
 const LIST = link(null, null);
+/** First month Seller Hub still serves Settled Transactions for (older months moved to Financial Reports). */
+const SETTLEMENT_FROM = '2026-07';
 const SUBTYPE: Record<Kind, string> = { ORDERS: 'Orders', SETTLEMENT: 'Settled Transactions', GSTR: 'GSTR return report', SALES: 'Sales Report', TDS: 'TDS' };
 const DOC_KIND: Record<Kind, string> = { ORDERS: 'FLIPKART_ORDERS_REPORT', SETTLEMENT: 'FLIPKART_SETTLEMENT_REPORT', GSTR: 'FLIPKART_GSTR_REPORT', SALES: 'FLIPKART_SALES_REPORT', TDS: 'FLIPKART_TDS' };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -184,7 +186,10 @@ export class FlipkartReportsService implements OnModuleInit {
     const { y, m, d } = ymd(date);
     const cell = page.locator(`.CalendarMonth[data-visible="true"] td[role="button"][aria-label*="${MONTHS[m - 1]} ${d}, ${y}"]`).first();
     for (let i = 0; i < 14; i++) {
-      if (await cell.isVisible().catch(() => false)) { await cell.click(); await page.waitForTimeout(500); return; }
+      if (await cell.isVisible().catch(() => false)) {
+        if (await cell.getAttribute('aria-disabled').catch(() => null) === 'true' || /blocked/.test(await cell.getAttribute('class').catch(() => '') ?? '')) throw new Error(`Flipkart does not allow ${date} for this report`);
+        await cell.click({ timeout: 10_000 }); await page.waitForTimeout(500); return;
+      }
       // Seller Hub's "‹" has no size of its own (Playwright calls it hidden), so it is clicked in the page (8 Dec 2026).
       const moved = await page.locator('[aria-label*="previous month" i]').first().evaluate((e) => { (e as HTMLElement).click(); return true; }).catch(() => false);
       if (!moved) break;
@@ -272,7 +277,10 @@ export class FlipkartReportsService implements OnModuleInit {
     if (months.length > 12) return 'At most 12 months per request; split it in two.';
     const yesterday = new Date(Date.now() + 330 * 60_000 - 86_400_000).toISOString().slice(0, 10);
     const files: FileSpec[] = [];
+    const skipped: string[] = [];
     for (const m of months) for (const kind of kinds) {
+      // Seller Hub (seen 11 Dec 2026): "Transactions details before Jul'26 are now available as Financial Reports".
+      if (kind === 'SETTLEMENT' && m < SETTLEMENT_FROM) { skipped.push(`${SUBTYPE[kind]} ${m}`); continue; }
       const [y, mm] = m.split('-').map(Number) as [number, number];
       const last = new Date(Date.UTC(y, mm, 0)).toISOString().slice(0, 10);
       const to = last < todayIst ? last : yesterday;
@@ -280,15 +288,17 @@ export class FlipkartReportsService implements OnModuleInit {
       const have = await this.db.document.findFirst({ where: { organizationId: orgId, kind: DOC_KIND[kind], title: `Flipkart ${SUBTYPE[kind]} ${m}-01 to ${to}`, deletedAt: null }, orderBy: { createdAt: 'desc' }, select: { id: true } });
       files.push({ kind, from: `${m}-01`, to, ...(have ? { documentId: have.id } : {}) });
     }
-    const label = `${kinds.map((k) => SUBTYPE[k]).join(' + ')} ${months[0]} to ${months[months.length - 1]}`;
-    if (files.every((f) => f.documentId)) { await this.ownerDeliver(orgId, files); return `All files were already downloaded (${label}); they are posted in this chat now.`; }
+    const note = skipped.length ? ` Not available in Reports Centre (Flipkart moved data before ${SETTLEMENT_FROM} to Financial Reports, which the bot does not download yet): ${skipped.join(', ')}.` : '';
+    if (!files.length) return `Nothing to download.${note}`;
+    const label = `${kinds.map((k) => SUBTYPE[k]).join(' + ')} ${files[0].from.slice(0, 7)} to ${files[files.length - 1].from.slice(0, 7)}`;
+    if (files.every((f) => f.documentId)) { await this.ownerDeliver(orgId, files); return `All files were already downloaded (${label}); they are posted in this chat now.${note}`; }
     // A new owner request replaces one still pending (no double requests on Flipkart).
     await this.db.reportFetch.updateMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', status: { in: ['REQUEST', 'WAITING'] } }, data: { status: 'FAILED', error: 'Replaced by a newer request from the owner chat' } });
     const period = `owner-${Date.now().toString(36)}`;
     const row = await this.db.reportFetch.create({ data: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', period, files: files as unknown as Prisma.InputJsonValue } });
     await this.audit.log({ action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { purpose: 'OWNER', files: files.map((f) => `${f.kind} ${f.from}..${f.to}${f.documentId ? ' (have)' : ''}`) } });
     const reused = files.filter((f) => f.documentId).length;
-    return `Requested from Flipkart Reports Centre: ${label} (${files.length - reused} to fetch${reused ? `, ${reused} already downloaded` : ''}). Flipkart usually builds them within minutes; the bot checks after 30 s, 1, 5, 10, 20 minutes with the browser closed in between, and posts all files here together.`;
+    return `Requested from Flipkart Reports Centre: ${label} (${files.length - reused} to fetch${reused ? `, ${reused} already downloaded` : ''}). Flipkart usually builds them within minutes; the bot checks after 30 s, 1, 5, 10, 20 minutes with the browser closed in between, and posts all files here together.${note}`;
   }
 
   private async ownerDeliver(orgId: string, files: FileSpec[], problem?: string) {

@@ -486,7 +486,7 @@ export class ManagerAgentService implements OnModuleInit {
     const chatText = clientChat.reverse().map((m) => `[${m.createdAt.toISOString().slice(0, 16)}] ${m.isInternalNote ? 'INTERNAL NOTE' : m.senderType === 'CUSTOMER' ? 'CLIENT' : 'SOLLUNA'}: ${m.body.slice(0, 600)}`).join('\n');
     const first = a.manager.name.split(' ')[0];
     const system = `You are ${a.manager.name}, the SOLLUNA account manager for this client. Right now you are NOT talking to the client: you are in a private chat with the SOLLUNA owner (your boss). The client never sees this chat.
-- Reply in the owner's language (Hinglish when they write Hinglish), short and direct: what happened, what you need, what you will do.
+- Reply in the owner's language (Hinglish when they write Hinglish), short and direct: what happened, what you need, what you will do. Plain text only: no markdown, no ** or #.
 - Answer from the facts below (client details, saved facts, pipelines, the client chat). Never invent order IDs, ticket numbers, statuses or results. If you do not know, say so.
 - When the owner gives an instruction for this client (do / don't, how to talk, what to offer, what to avoid), save it with save_owner_rule so you follow it in the client chat from now on, and confirm in one line. Remove an old instruction with remove_owner_rule when the owner cancels it.
 - Use tell_client only when the owner clearly asks you to send something to the client. Write that message in the client's language, as their manager ${first}, without mentioning the owner or this chat.
