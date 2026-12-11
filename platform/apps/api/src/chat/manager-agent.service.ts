@@ -404,7 +404,7 @@ export class ManagerAgentService implements OnModuleInit {
       return `Pipeline ${d.pipeline} started for ${d.marketplace}. Current step: ${step?.title}. Follow the step instructions in the facts.`;
     }
     if (name === 'pipeline_save') {
-      const d = z.object({ pipeline: z.enum(PIPELINE_KEYS), marketplace: z.enum(['AMAZON', 'FLIPKART']), field: z.string().trim().min(1).max(40), value: z.string().max(500) }).parse(input);
+      const d = z.object({ pipeline: z.enum(PIPELINE_KEYS), marketplace: z.enum(['AMAZON', 'FLIPKART']), field: z.string().trim().min(1).max(40), value: z.string().max(3000) }).parse(input);
       return this.pipelines.save(b.orgId, d.pipeline, d.marketplace, d.field, d.value);
     }
     if (name === 'generate_temp_password') {
