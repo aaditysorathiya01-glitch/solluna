@@ -174,7 +174,7 @@ export class FlipkartTicketService implements OnModuleInit {
         for (const l of this.pipelines.clientTurnListeners) await l(run.organizationId, `The Flipkart support ticket "${subject}" was raised. Ticket ID: ${ticketId}. Tell the client in one or two lines: this is their ticket ID, and every update from Flipkart will appear in Notifications → Tickets (not in this chat). Do not promise a result or a date.`).catch(() => undefined);
       }
     } catch (e) {
-      const msg = (e as Error).message.split('\n')[0].slice(0, 400);
+      const msg = (e as Error).message.split('\n')[0].slice(0, 2000);
       await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: msg, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
       await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: 'Flipkart ticket: the bot could not fill it', body: `${msg}. Please raise it by hand (client's chat → Pipelines); screenshots in Admin → Portal bot.` }).catch(() => undefined);
     } finally { await close?.(); }
@@ -225,8 +225,12 @@ export class FlipkartTicketService implements OnModuleInit {
       await page.waitForTimeout(3000);
       for (let i = 0; i < 20 && (n = await uploadedCount()) <= before; i++) await page.waitForTimeout(1000);
       if (n <= before) {
-        const err = (await page.getByText(/not supported|failed|too large|exceeds/i).first().innerText().catch(() => '')).slice(0, 120);
-        throw new Error(`Flipkart did not take the file ${f.name}${err ? `: ${err}` : ''}`);
+        const near = await page.evaluate(() => {
+          const inp = document.querySelector('input[type="file"]');
+          let el: Element | null = inp; for (let i = 0; i < 4 && el?.parentElement; i++) el = el.parentElement;
+          return (el?.outerHTML ?? '').replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/ class="[^"]*"/g, '').slice(0, 1500);
+        }).catch(() => '');
+        throw new Error(`Flipkart did not take the file ${f.name} | upload area: ${near}`);
       }
     }
   }
