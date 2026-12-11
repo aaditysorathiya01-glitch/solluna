@@ -1,4 +1,5 @@
 'use client';
+import { MarketplaceTickets } from './Dashboard';
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { Empty, Flash, Modal, Status, dt, errText, formBody, human, mpName, useApi, type FlashMsg } from './ui';
@@ -140,10 +141,15 @@ export function OpsTickets({ staff }: { staff: { id: string; name: string; staff
   const list = useApi<Ticket[]>(`/ops/tickets${filter ? `?status=${filter}` : ''}`);
   const [openId, setOpenId] = useState<string | null>(null);
   return (
+    <>
+    <section className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
+      <h1 className="mb-3 font-display text-2xl">Flipkart &amp; Amazon tickets</h1>
+      <MarketplaceTickets path="/admin/marketplace-tickets" />
+    </section>
     <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <section>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h1 className="font-display text-2xl">Support tickets</h1>
+          <h1 className="font-display text-2xl">Client support tickets</h1>
           <div className="flex gap-2">
             <select className="input py-1.5 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter tickets">
               <option value="">Open</option><option value="ALL">All</option>{STAFF_STATUSES.map((s) => <option key={s} value={s}>{human(s)}</option>)}
@@ -167,6 +173,7 @@ export function OpsTickets({ staff }: { staff: { id: string; name: string; staff
       </section>
       <section>{openId ? <OpsTicketView key={openId} id={openId} staff={staff} onChanged={list.reload} /> : <Empty>Select a ticket.</Empty>}</section>
     </main>
+    </>
   );
 }
 

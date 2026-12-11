@@ -324,12 +324,13 @@ export class FlipkartTicketService implements OnModuleInit {
   }
 
   /** Client: their raised Flipkart tickets with the whole conversation (Notifications → Tickets). */
-  async listForClient(orgId: string) {
-    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] }, status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
+  async listForClient(orgId: string | null) {
+    const runs = await this.db.portalRun.findMany({ where: { ...(orgId ? { organizationId: orgId } : {}), kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] }, status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
+    const orgs = orgId ? new Map<string, string>() : new Map((await this.db.organization.findMany({ where: { id: { in: [...new Set(runs.map((r) => r.organizationId))] } }, select: { id: true, brandName: true, legalName: true } })).map((o) => [o.id, o.brandName ?? o.legalName ?? '']));
     return runs.map((run) => {
       const tr = trackOf(run);
       const thread = tr?.thread?.length ? tr.thread : firstThread(run);
-      return { id: run.id, marketplace: run.kind === 'AMAZON_TICKET' ? 'AMAZON' : 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread };
+      return { ...(orgId ? {} : { client: orgs.get(run.organizationId) ?? '' }), id: run.id, marketplace: run.kind === 'AMAZON_TICKET' ? 'AMAZON' : 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread };
     });
   }
 
