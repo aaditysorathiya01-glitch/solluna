@@ -257,6 +257,7 @@ export class FlipkartAdsService implements OnModuleInit {
 
     const lines = [
       `Ads spend vs payment, Flipkart ${months[0]} to ${months[months.length - 1]}`,
+      ...(spend === 0 && redeem === 0 && topup === 0 && !missing.length ? ['No ads spend and no ads deductions in these months: nothing to match.'] : []),
       `Ads report spend (without GST): ${inr(spend)}`,
       `Settlement: spent from the ads wallet (redeem) ${inr(redeem)} + GST ${inr(gst)}; taken from payouts into the wallet (topup) ${inr(topup)}`,
       `Mismatch (redeem − ads spend, without GST): ${inr(redeem - spend)}; with GST ${inr(redeem + gst - spend * 1.18)}`,
