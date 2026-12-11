@@ -102,16 +102,16 @@ export function StockArea({ orgId }: { orgId?: string }) {
         tracked.length === 0 ? <Empty>Enter the opening stock above to start tracking.</Empty> : (
           <div className="card overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
               <tbody>
                 {tracked.map((i) => (
                   <tr key={i.id} className="border-t border-ink/5">
                     <td className="p-3 font-medium">{i.item}</td>
                     <td className={`p-3 text-right font-display text-lg ${i.balance <= 0 ? 'text-red-600' : i.low ? 'text-amber-600' : ''}`}>{i.balance}</td>
-                    <td className="p-3 text-right text-ink-2">{i.rate === null ? '—' : inr(i.rate)}</td>
                     <td className="p-3 text-right">
                       <input inputMode="numeric" className="input w-20 text-right" defaultValue={i.lowAt} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v !== i.lowAt) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { lowAt: Math.round(v) } }), `Alert level for ${i.item} saved.`); }} />
                     </td>
+                    <td className="p-3 text-right text-ink-2">{i.rate === null ? '—' : inr(i.rate)}</td>
                     <td className="p-3 text-right font-medium">{i.rate === null ? '—' : inr(i.balance * i.rate)}</td>
                     <td className="p-3 text-right"><button className="btn-ghost py-1 text-xs" onClick={() => setAdj({ item: i.item, qty: '', dir: 'in', reason: 'PURCHASE', price: '', note: '' })}>Adjust</button></td>
                   </tr>
