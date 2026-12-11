@@ -1,0 +1,177 @@
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
+import type { Page, Response } from 'playwright-core';
+import { PrismaService } from '../common/prisma.service';
+import { AuditService } from '../common/audit.service';
+import { StorageService } from '../documents/storage.service';
+import { ManagerAgentService } from '../chat/manager-agent.service';
+import { PortalBotService } from './portal-bot.service';
+
+/**
+ * Flipkart "Download Listing File" (taught by the owner, 11 Dec 2026), a skill every client's manager has:
+ * Listings → Active → Downloads → Download Listing File → Flipkart builds the file → Downloads → View Recent Downloads →
+ * newest "Listing" row turns green → download. The file goes to the owner ↔ manager private chat (never to the client).
+ */
+const LISTINGS = 'https://seller.flipkart.com/index.html#dashboard/listings-management?listingState=ACTIVE';
+const MENU = '[data-testid="trigger-menu-download-menu-btn"] button';
+const OPT_LISTING = '[data-testid="option-item-Download Listing File-download-menu-btn"]';
+const OPT_HISTORY = '[data-testid="option-item-View Recent Downloads-download-menu-btn"]';
+const DRAWER = '[data-testid="download-upload-history-drawer"]';
+const WAIT_MS = 20 * 60_000;
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+interface Row { i: number; name: string; type: string; requested: string; done: boolean; button: boolean }
+type Shot = { step: string; png: string };
+
+@Injectable()
+export class FlipkartListingFileService implements OnModuleInit {
+  private readonly log = new Logger('FlipkartListingFile');
+  private readonly busy = new Set<string>();
+  constructor(
+    private readonly db: PrismaService,
+    private readonly audit: AuditService,
+    private readonly storage: StorageService,
+    private readonly bot: PortalBotService,
+    private readonly agent: ManagerAgentService,
+  ) {}
+
+  onModuleInit() {
+    this.agent.ownerActions.set('flipkart_listing_file', (orgId) => this.start(orgId));
+  }
+
+  /** Starts the download in the background; the file arrives in the owner chat. */
+  async start(orgId: string): Promise<string> {
+    if (!this.bot.configured) return 'The portal bot is not set up on this server, so the file cannot be downloaded now.';
+    const acct = await this.db.marketplaceAccount.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART' }, select: { id: true } });
+    if (!acct) return 'This client has no Flipkart seller account recorded, so there is no listing file to download.';
+    if (this.busy.has(orgId)) return 'A Flipkart listing file download is already running for this client; it will arrive here.';
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_LISTING_FILE', status: 'RUNNING', input: { listingState: 'ACTIVE' } } });
+    this.busy.add(orgId);
+    void this.run(run.id, orgId).finally(() => this.busy.delete(orgId));
+    return 'Started: the bot asked Flipkart for the Active listing file. Flipkart usually builds it in 2–10 minutes; the file will be posted here.';
+  }
+
+  private async run(runId: string, orgId: string) {
+    const shots: Shot[] = [];
+    const snap = async (page: Page, step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
+    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const page = opened.holder.page;
+    try {
+      await this.bot.flipkartLogin(page, orgId);
+      await page.goto(LISTINGS, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      await page.locator(MENU).first().waitFor({ timeout: 60_000 });
+      await page.waitForTimeout(4000);
+      await this.bot.dismissPopups(page);
+      const asked = Date.now();
+      await this.menu(page, OPT_LISTING);
+      await page.waitForTimeout(4000);
+      await snap(page, 'Downloads → Download Listing File');
+      // Poll the history until the newest Listing row (requested after our click) is green, then download it.
+      const deadline = asked + WAIT_MS;
+      let buf: Buffer | null = null; let name = '';
+      while (Date.now() < deadline && !buf) {
+        await this.menu(page, OPT_HISTORY);
+        await page.locator(DRAWER).first().waitFor({ timeout: 30_000 });
+        await page.waitForTimeout(3000);
+        const rows = await this.rows(page);
+        const mine = rows.find((r) => /listing/i.test(r.type) && this.requestedAt(r.requested) >= asked - 3 * 60_000);
+        if (mine?.done && mine.button) {
+          await snap(page, `Downloads History: ${mine.name} ready`);
+          name = mine.name;
+          buf = await this.download(page, mine.i);
+        } else {
+          await page.locator(`${DRAWER} #download-upload-history-drawer-button`).first().click({ timeout: 10_000 }).catch(() => page.keyboard.press('Escape'));
+          await page.waitForTimeout(45_000);
+          await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
+          await page.locator(MENU).first().waitFor({ timeout: 60_000 });
+          await page.waitForTimeout(3000);
+        }
+      }
+      if (!buf) throw new Error('Flipkart did not finish the listing file within 20 minutes');
+      const docId = await this.save(orgId, name, buf);
+      await this.db.portalRun.update({ where: { id: runId }, data: { status: 'DONE', listingRef: docId, shots: shots as unknown as Prisma.InputJsonValue } });
+      const doc = await this.db.document.findUniqueOrThrow({ where: { id: docId }, select: { id: true, fileName: true, mimeType: true } });
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart Active listing file ready (${Math.round(buf.length / 1024)} KB).`, attachments: [doc] as unknown as Prisma.InputJsonValue } });
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 300);
+      this.log.warn(`listing file ${orgId}: ${msg}`);
+      await snap(page, 'Stopped here');
+      await this.db.portalRun.update({ where: { id: runId }, data: { status: 'FAILED', error: msg, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart listing file download failed: ${msg}. Screenshots are in Admin → Portal bot.` } }).catch(() => undefined);
+    } finally { await opened.close(); }
+  }
+
+  /** Opens the Downloads menu and picks one item (a JS click: the menu button does not take Playwright clicks). */
+  private async menu(page: Page, item: string) {
+    await page.locator(MENU).first().evaluate((e) => (e as HTMLElement).click());
+    await page.locator(item).first().waitFor({ timeout: 15_000 });
+    await page.locator(item).first().evaluate((e) => (e as HTMLElement).click());
+  }
+
+  /** Rows of Downloads History, newest first. Each row: document name, file type, "Requested On", green tick, Download button. */
+  private rows(page: Page): Promise<Row[]> {
+    return page.evaluate((drawerSel) => {
+      const drawer = document.querySelector(drawerSel);
+      if (!drawer) return [];
+      const names = Array.from(drawer.querySelectorAll('div, span')).filter((e) => e.children.length === 0 && /\.(xlsx?|csv|zip)\s*$/i.test(e.textContent ?? ''));
+      const out: Row[] = [];
+      names.forEach((n, i) => {
+        let row: Element | null = n;
+        while (row && row !== drawer && row.children.length < 4) row = row.parentElement;
+        if (!row || row === drawer) return;
+        const cells = Array.from(row.children).map((c) => (c.textContent ?? '').replace(/\s+/g, ' ').trim());
+        const btn = Array.from(row.querySelectorAll('button')).find((b) => /download/i.test(b.querySelector('title')?.textContent ?? b.textContent ?? ''));
+        if (btn) btn.setAttribute('data-sb-dl', String(i));
+        out.push({ i, name: cells[0] ?? '', type: cells[1] ?? '', requested: cells[2] ?? '', done: Boolean(row.querySelector('#CheckCircleSolidIcon')), button: Boolean(btn) });
+      });
+      return out;
+    }, DRAWER);
+  }
+
+  /** "11 December, 12:17 PM" (IST, no year) → epoch ms. */
+  private requestedAt(s: string): number {
+    const m = /(\d{1,2})\s+([a-z]+),?\s+(\d{1,2}):(\d{2})\s*(am|pm)/i.exec(s);
+    if (!m) return 0;
+    const month = MONTHS.indexOf(m[2].toLowerCase());
+    if (month < 0) return 0;
+    let h = Number(m[3]) % 12; if (m[5].toLowerCase() === 'pm') h += 12;
+    const now = new Date();
+    let year = now.getUTCFullYear();
+    const at = (y: number) => Date.UTC(y, month, Number(m[1]), h, Number(m[4])) - 330 * 60_000;
+    if (at(year) > now.getTime() + 86_400_000) year -= 1; // December rows seen in January
+    return at(year);
+  }
+
+  /** Clicks the row's Download button and takes the file from Flipkart's response (or the browser download). */
+  private async download(page: Page, i: number): Promise<Buffer> {
+    const isFile = (r: Response) => {
+      const h = r.headers();
+      return r.status() === 200 && (/attachment/i.test(h['content-disposition'] ?? '') || /excel|spreadsheet|octet-stream|csv|zip/i.test(h['content-type'] ?? '') || /\.xlsx?(\?|$)/i.test(r.url()));
+    };
+    const viaResponse = page.context().waitForEvent('response', { predicate: isFile, timeout: 120_000 }).then((r) => r.body());
+    const viaDownload = page.waitForEvent('download', { timeout: 120_000 }).then(async (d) => {
+      const s = await d.createReadStream();
+      const parts: Buffer[] = []; for await (const c of s) parts.push(c as Buffer);
+      return Buffer.concat(parts);
+    });
+    await page.locator(`[data-sb-dl="${i}"]`).first().evaluate((e) => (e as HTMLElement).click());
+    const buf = await Promise.any([viaResponse, viaDownload]).catch(() => null);
+    if (!buf || buf.length < 50) throw new Error('Flipkart gave no listing file when Download was clicked');
+    return buf;
+  }
+
+  private async save(orgId: string, flipkartName: string, buf: Buffer) {
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+    const zip = buf.subarray(0, 2).toString() === 'PK';
+    const ext = zip ? (buf.includes(Buffer.from('xl/workbook')) ? 'xlsx' : 'zip') : buf.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0])) ? 'xls' : 'csv';
+    const mime = { xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', zip: 'application/zip', xls: 'application/vnd.ms-excel', csv: 'text/csv' }[ext];
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const fileName = `flipkart-active-listings-${day}.${ext}`;
+    const doc = await this.db.$transaction(async (tx) => {
+      const fileKey = await this.storage.put(buf, tx);
+      return tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title: `Flipkart listing file (Active) ${day}${flipkartName ? ` · ${flipkartName}` : ''}`, fileName, visibility: 'INTERNAL', fileKey, sha256, mimeType: mime, sizeBytes: buf.length, uploadedById: 'portal-bot' } });
+    });
+    await this.audit.log({ action: 'document.upload', entity: 'Document', entityId: doc.id, organizationId: orgId, after: { kind: 'REPORT', size: buf.length, sha256, by: 'portal-bot', what: 'flipkart_listing_file' } });
+    return doc.id;
+  }
+}

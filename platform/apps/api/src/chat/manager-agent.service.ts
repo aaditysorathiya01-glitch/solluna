@@ -49,6 +49,8 @@ type Bound = { orgId: string; runId: string };
 @Injectable()
 export class ManagerAgentService implements OnModuleInit {
   private readonly log = new Logger('ManagerAgent');
+  /** Jobs a manager can start from the owner chat (skills the owner taught), registered by the portal services. */
+  readonly ownerActions = new Map<string, (orgId: string) => Promise<string>>();
   private running = false;
   /** Per client: bubbles still being "typed" (the next reply waits for them). */
   private readonly posting = new Map<string, Promise<void>>();
@@ -487,6 +489,8 @@ export class ManagerAgentService implements OnModuleInit {
 - When the owner gives an instruction for this client (do / don't, how to talk, what to offer, what to avoid), save it with save_owner_rule so you follow it in the client chat from now on, and confirm in one line. Remove an old instruction with remove_owner_rule when the owner cancels it.
 - Use tell_client only when the owner clearly asks you to send something to the client. Write that message in the client's language, as their manager ${first}, without mentioning the owner or this chat.
 - Alerts from the bots (marked ALERT) are problems the client was not told about; explain them simply and suggest the fix when asked.
+- Skills you can run for this client when the owner asks (the result arrives in this chat, never in the client chat):
+  • download_flipkart_listing_file: Flipkart Seller Hub → Listings → Active → Downloads → Download Listing File, wait until Flipkart builds it, then download it here. Use it when the owner asks for the listing file / listing sheet / all listings of this client on Flipkart.
 
 CLIENT FACTS
 ${facts}
@@ -523,6 +527,7 @@ ${chatText || '(no messages yet)'}`;
     const tools: Anthropic.Tool[] = [
       { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
       { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },
+      { name: 'download_flipkart_listing_file', description: "Download this client's Flipkart Active listing file and post it in this owner chat (takes 2–10 minutes; the file arrives as a separate message).", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'tell_client', description: 'Send one message to the client in Manager Chat Support. Only when the owner asked for it.', input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
     ];
     const client = new Anthropic();
@@ -545,6 +550,10 @@ ${chatText || '(no messages yet)'}`;
           const r = await this.db.agentMemory.deleteMany({ where: { organizationId: orgId, key } });
           out = r.count ? 'removed' : 'no such rule';
           if (r.count) await this.audit.log({ action: 'owner_chat.rule_removed', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { key } });
+        } else if (u.name === 'download_flipkart_listing_file') {
+          const job = this.ownerActions.get('flipkart_listing_file');
+          out = job ? await job(orgId) : 'This skill is not available on this server.';
+          await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: 'flipkart_listing_file', result: out.slice(0, 200) } });
         } else if (u.name === 'tell_client' && inp.message) {
           await this.chat.typeAndPost(orgId, a.manager.id, inp.message.slice(0, 2000), { byAgent: true, notify: true });
           await this.audit.log({ action: 'owner_chat.told_client', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { message: inp.message } });
