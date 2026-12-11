@@ -227,10 +227,12 @@ export class FlipkartTicketService implements OnModuleInit {
       if (n <= before) {
         const near = await page.evaluate(() => {
           const inp = document.querySelector('input[type="file"]');
-          let el: Element | null = inp; for (let i = 0; i < 4 && el?.parentElement; i++) el = el.parentElement;
-          return (el?.outerHTML ?? '').replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/ class="[^"]*"/g, '').slice(0, 1500);
+          let el: Element | null = inp; for (let i = 0; i < 2 && el?.parentElement; i++) el = el.parentElement;
+          const html = (el?.outerHTML ?? '').replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/ class="[^"]*"/g, '').slice(0, 900);
+          const txt = (document.querySelector('textarea[name="content"]')?.closest('form') ?? document.body).textContent ?? '';
+          return `${html} | text after description: ${txt.slice(txt.indexOf('Add')).slice(0, 600)}`;
         }).catch(() => '');
-        throw new Error(`Flipkart did not take the file ${f.name} | upload area: ${near}`);
+        throw new Error(`Flipkart did not take file ${files.indexOf(f) + 1}/${files.length} ${f.name} (count ${n}) | upload area: ${near}`);
       }
     }
   }
