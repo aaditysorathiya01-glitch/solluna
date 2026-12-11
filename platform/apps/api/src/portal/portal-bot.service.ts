@@ -549,6 +549,13 @@ export class PortalBotService {
 }
 
 /** Seller names match when, ignoring case, spaces, dots and company suffixes, one is the other or contains it (5+ letters). */
+/**
+ * Owner's rule for every wait (11 Dec 2026): never keep a browser open while a marketplace prepares something.
+ * Close it, then open a fresh one after 30 s, 1, 5, 10, 20 minutes, and every 20 minutes after that.
+ */
+export const WAIT_STEPS_MS = [30_000, 60_000, 5 * 60_000, 10 * 60_000, 20 * 60_000];
+export const nextWaitMs = (checksDone: number) => WAIT_STEPS_MS[Math.min(Math.max(checksDone, 0), WAIT_STEPS_MS.length - 1)];
+
 export function matchSeller(wanted: string[], seen: string[]): boolean {
   const norm = (x: string) => x.toLowerCase().replace(/\b(private|pvt|limited|ltd|llp|opc)\b/g, '').replace(/[^a-z0-9]/g, '');
   for (const w of wanted.map(norm)) for (const s of seen.map(norm)) {

@@ -11,7 +11,7 @@ import { ManagerAgentService } from '../chat/manager-agent.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { CaFilesService, lastMonthIst, monthLabel } from '../reports/ca-files.service';
 import type { AuthUser } from '../auth/auth.types';
-import { PortalBotService } from './portal-bot.service';
+import { PortalBotService, nextWaitMs } from './portal-bot.service';
 import type { AmazonReportsService } from './amazon-reports.service';
 
 /**
@@ -41,8 +41,7 @@ const SHORT = MONTHS.map((m) => m.slice(0, 3));
 const ymd = (d: string) => ({ y: Number(d.slice(0, 4)), m: Number(d.slice(5, 7)), d: Number(d.slice(8, 10)) });
 /** Reports Centre writes ranges as "Oct 1 2026 To Oct 31 2026". */
 const rowRange = (f: FileSpec) => { const a = ymd(f.from), b = ymd(f.to); return `${SHORT[a.m - 1]} ${a.d} ${a.y} To ${SHORT[b.m - 1]} ${b.d} ${b.y}`; };
-/** Backoff after a request: 2, 10, 30 minutes, then every 30 minutes; give up after 48 hours. */
-const WAIT_MIN = [2, 10, 30];
+/** Backoff after a request: the owner's wait rule (nextWaitMs, browser closed in between); give up after 48 hours. */
 
 
 /** The month to fetch on a given day (IST): last month — P&L files from the 20th (owner, 9 Dec 2026), CA files from the 5th. */
@@ -110,7 +109,7 @@ export class FlipkartReportsService implements OnModuleInit {
       await this.bot.flipkartLogin(page(), row.organizationId);
       if (row.status === 'REQUEST') {
         for (const f of files) if (!f.requestedAt) { await this.request(page(), f); f.requestedAt = new Date().toISOString(); }
-        await this.db.reportFetch.update({ where: { id }, data: { status: 'WAITING', files: files as unknown as Prisma.InputJsonValue, checks: 0, nextAt: new Date(Date.now() + WAIT_MIN[0] * 60_000), error: null } });
+        await this.db.reportFetch.update({ where: { id }, data: { status: 'WAITING', files: files as unknown as Prisma.InputJsonValue, checks: 0, nextAt: new Date(Date.now() + nextWaitMs(0)), error: null } });
         await this.audit.log({ action: 'portal_bot.reports_requested', entity: 'ReportFetch', entityId: id, organizationId: row.organizationId, after: { period: row.period, files: files.map((f) => `${f.kind} ${f.from}..${f.to}`) } });
         return;
       }
@@ -129,8 +128,7 @@ export class FlipkartReportsService implements OnModuleInit {
       }
       const ageH = (Date.now() - row.createdAt.getTime()) / 3_600_000;
       if (ageH > 48) { await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', files: files as unknown as Prisma.InputJsonValue, checks, error: 'Flipkart had not generated every report after 48 hours' } }); return; }
-      const wait = WAIT_MIN[checks] ?? 30;
-      await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue, checks, nextAt: new Date(Date.now() + wait * 60_000), error: null } });
+      await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue, checks, nextAt: new Date(Date.now() + nextWaitMs(checks)), error: null } });
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 300);
       // A failed attempt is retried in 30 minutes (Flipkart pages are sometimes slow); the reason stays visible.

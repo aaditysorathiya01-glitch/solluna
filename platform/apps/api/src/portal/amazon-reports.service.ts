@@ -11,7 +11,7 @@ import { DispatcherService } from '../connectors/dispatcher.service';
 import { CaFilesService, lastMonthIst, monthLabel } from '../reports/ca-files.service';
 import { zip } from '../reports/xlsx-writer';
 import type { AuthUser } from '../auth/auth.types';
-import { PortalBotService } from './portal-bot.service';
+import { PortalBotService, nextWaitMs } from './portal-bot.service';
 import { dueMonth, FlipkartReportsService } from './flipkart-reports.service';
 import { allOrdersDay, amazonDay, amazonFilesFor, amazonPlFilesFor, invoiceMonth, type FileSpec, type Kind, type PlFileSpec } from './amazon-ca-files';
 import { OrdersPlService } from '../reports/orders-pl.service';
@@ -34,7 +34,6 @@ const DOC_KIND: Record<Kind, string> = { MTR_B2B: 'AMAZON_MTR_B2B', MTR_B2C: 'AM
 const LABEL: Record<Kind, string> = { MTR_B2B: 'Merchant Tax Report B2B', MTR_B2C: 'Merchant Tax Report B2C', FEE_INVOICE: 'Seller fee invoices' };
 const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
 const REPORTS_REPOSITORY = `${SC}/payments/reports-repository`;
-const PL_WAIT_MIN = [2, 5, 10, 15];
 const RETRY_H = 6;
 const GIVE_UP_DAYS = 7;
 
@@ -238,7 +237,7 @@ export class AmazonReportsService implements OnModuleInit {
         await this.dispatch.notifyStaff({ roles: ['SUPER_ADMIN'], organizationId: row.organizationId, type: 'portal_bot.pl_failed', title: `Amazon P&L files ${monthLabel(row.period)}: please check`, body: files.filter((f) => !f.documentId).map((f) => f.kind).join(', ') }).catch(() => undefined);
         return;
       }
-      await this.db.reportFetch.update({ where: { id }, data: { checks, error: null, nextAt: new Date(Date.now() + (PL_WAIT_MIN[checks - 1] ?? 15) * 60_000) } });
+      await this.db.reportFetch.update({ where: { id }, data: { checks, error: null, nextAt: new Date(Date.now() + nextWaitMs(checks - 1)) } });
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 300);
       await this.db.reportFetch.update({ where: { id }, data: { error: msg, checks: { increment: 1 }, nextAt: new Date(Date.now() + 30 * 60_000) } });

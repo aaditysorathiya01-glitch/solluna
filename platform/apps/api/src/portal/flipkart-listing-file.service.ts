@@ -6,7 +6,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { StorageService } from '../documents/storage.service';
 import { ManagerAgentService } from '../chat/manager-agent.service';
-import { PortalBotService } from './portal-bot.service';
+import { PortalBotService, nextWaitMs } from './portal-bot.service';
 
 /**
  * Flipkart "Download Listing File" (taught by the owner, 11 Dec 2026), a skill every client's manager has:
@@ -18,9 +18,7 @@ const MENU = '[data-testid="trigger-menu-download-menu-btn"] button';
 const OPT_LISTING = '[data-testid="option-item-Download Listing File-download-menu-btn"]';
 const OPT_HISTORY = '[data-testid="option-item-View Recent Downloads-download-menu-btn"]';
 const DRAWER = '[data-testid="download-upload-history-drawer"]';
-const SESSION_WAIT_MS = 9 * 60_000; // a cloud browser lives 15 minutes: wait at most this long in one session
-const RECHECK_MS = 5 * 60_000;
-const MAX_RECHECKS = 8; // then give up (about 50 minutes in all)
+const GIVE_UP_MS = 3 * 3_600_000;
 interface Row { i: number; name: string; type: string; requested: string; at: number; done: boolean; button: boolean }
 type Shot = { step: string; png: string };
 
@@ -38,6 +36,21 @@ export class FlipkartListingFileService implements OnModuleInit {
 
   onModuleInit() {
     this.agent.ownerActions.set('flipkart_listing_file', (orgId) => this.start(orgId));
+    // Checks are scheduled in memory: after a restart, pick up runs still waiting for Flipkart.
+    setTimeout(() => {
+      this.db.portalRun.findMany({ where: { kind: 'FLIPKART_LISTING_FILE', status: 'RUNNING', updatedAt: { gt: new Date(Date.now() - GIVE_UP_MS) } } })
+        .then((runs) => runs.forEach((run, n) => this.later(run.id, run.organizationId, 0, 30_000 * (n + 1))))
+        .catch((e) => this.log.warn(`resume: ${(e as Error).message}`));
+    }, 60_000).unref();
+  }
+
+  /** Owner's wait rule: the browser is closed while Flipkart builds the file; a fresh one looks again later. */
+  private later(runId: string, orgId: string, check: number, ms = nextWaitMs(check)) {
+    setTimeout(() => {
+      if (this.busy.has(orgId)) return this.later(runId, orgId, check, 30_000);
+      this.busy.add(orgId);
+      void this.run(runId, orgId, check + 1).finally(() => this.busy.delete(orgId));
+    }, ms).unref();
   }
 
   /** Starts the download in the background; the file arrives in the owner chat. */
@@ -45,14 +58,16 @@ export class FlipkartListingFileService implements OnModuleInit {
     if (!this.bot.configured) return 'The portal bot is not set up on this server, so the file cannot be downloaded now.';
     const acct = await this.db.marketplaceAccount.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART' }, select: { id: true } });
     if (!acct) return 'This client has no Flipkart seller account recorded, so there is no listing file to download.';
-    if (this.busy.has(orgId)) return 'A Flipkart listing file download is already running for this client; it will arrive here.';
+    const waiting = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_LISTING_FILE', status: 'RUNNING', updatedAt: { gt: new Date(Date.now() - GIVE_UP_MS) } }, select: { id: true } });
+    if (this.busy.has(orgId) || waiting) return 'A Flipkart listing file download is already running for this client; it will arrive here.';
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_LISTING_FILE', status: 'RUNNING', input: { listingState: 'ACTIVE' } } });
     this.busy.add(orgId);
     void this.run(run.id, orgId).finally(() => this.busy.delete(orgId));
     return 'Started: the bot asked Flipkart for the Active listing file. Flipkart usually builds it in 2–10 minutes; the file will be posted here.';
   }
 
-  private async run(runId: string, orgId: string, recheck = 0) {
+  /** check 0 = ask Flipkart for the file; check n = look at Downloads History once and download if it is ready. */
+  private async run(runId: string, orgId: string, check = 0) {
     const shots: Shot[] = [];
     const snap = async (page: Page, step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
     const opened = await this.bot.openPage('ops-flipkart', orgId);
@@ -63,43 +78,31 @@ export class FlipkartListingFileService implements OnModuleInit {
       await page.locator(MENU).first().waitFor({ timeout: 60_000 });
       await page.waitForTimeout(4000);
       await this.bot.dismissPopups(page);
-      const prev = await this.db.portalRun.findUniqueOrThrow({ where: { id: runId }, select: { input: true } });
-      let asked = Number((prev.input as { askedAt?: number }).askedAt ?? 0);
+      const prev = await this.db.portalRun.findUniqueOrThrow({ where: { id: runId }, select: { input: true, status: true } });
+      if (prev.status !== 'RUNNING') return;
+      const asked = Number((prev.input as { askedAt?: number }).askedAt ?? 0);
       if (!asked) {
-        asked = Date.now();
         await this.menu(page, OPT_LISTING);
         await page.waitForTimeout(4000);
         await snap(page, 'Downloads → Download Listing File');
-        await this.db.portalRun.update({ where: { id: runId }, data: { input: { listingState: 'ACTIVE', askedAt: asked } } });
-      }
-      // Poll the history until the newest Listing row (requested after our click) is green, then download it.
-      const deadline = Date.now() + SESSION_WAIT_MS;
-      let buf: Buffer | null = null; let name = '';
-      while (Date.now() < deadline && !buf) {
-        await this.menu(page, OPT_HISTORY);
-        await page.locator(DRAWER).first().waitFor({ timeout: 30_000 });
-        await page.waitForTimeout(3000);
-        const rows = await this.rows(page);
-        const mine = rows.find((r) => /listing/i.test(r.type) && r.at >= asked - 3 * 60_000);
-        if (mine?.done && mine.button) {
-          await snap(page, `Downloads History: ${mine.name} ready`);
-          name = mine.name;
-          buf = await this.download(page, mine.i);
-        } else {
-          await page.locator(`${DRAWER} #download-upload-history-drawer-button`).first().click({ timeout: 10_000 }).catch(() => page.keyboard.press('Escape'));
-          await page.waitForTimeout(40_000);
-          await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
-          await page.locator(MENU).first().waitFor({ timeout: 60_000 });
-          await page.waitForTimeout(3000);
-        }
-      }
-      if (!buf) {
-        if (recheck >= MAX_RECHECKS) throw new Error('Flipkart did not finish the listing file within about 50 minutes');
-        // Not ready yet: free the browser and look again in a few minutes with a fresh session.
-        await this.db.portalRun.update({ where: { id: runId }, data: { error: `waiting for Flipkart (check ${recheck + 1})` } });
-        setTimeout(() => { this.busy.add(orgId); void this.run(runId, orgId, recheck + 1).finally(() => this.busy.delete(orgId)); }, RECHECK_MS).unref();
+        await this.db.portalRun.update({ where: { id: runId }, data: { input: { listingState: 'ACTIVE', askedAt: Date.now() }, shots: shots as unknown as Prisma.InputJsonValue } });
+        this.later(runId, orgId, 0); // first look after 30 seconds, browser closed meanwhile
         return;
       }
+      // One look at the history: the newest Listing row requested after our click, green with a Download button.
+      await this.menu(page, OPT_HISTORY);
+      await page.locator(DRAWER).first().waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(3000);
+      const mine = (await this.rows(page)).find((r) => /listing/i.test(r.type) && r.at >= asked - 3 * 60_000);
+      if (!(mine?.done && mine.button)) {
+        if (Date.now() - asked > GIVE_UP_MS) throw new Error('Flipkart did not finish the listing file within 3 hours');
+        await this.db.portalRun.update({ where: { id: runId }, data: { error: `waiting for Flipkart (check ${check})` } });
+        this.later(runId, orgId, check);
+        return;
+      }
+      await snap(page, `Downloads History: ${mine.name} ready`);
+      const name = mine.name;
+      const buf = await this.download(page, mine.i);
       const docId = await this.save(orgId, name, buf);
       await this.db.portalRun.update({ where: { id: runId }, data: { status: 'DONE', listingRef: docId, shots: shots as unknown as Prisma.InputJsonValue } });
       const doc = await this.db.document.findUniqueOrThrow({ where: { id: docId }, select: { id: true, fileName: true, mimeType: true } });
