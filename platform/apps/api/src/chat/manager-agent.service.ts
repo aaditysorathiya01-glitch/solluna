@@ -46,7 +46,7 @@ const MAX_TURNS = 6;
 const MEMORY_KEY = z.string().trim().min(1).max(60).regex(/^[a-z0-9_.-]+$/i);
 type Bound = { orgId: string; runId: string };
 /** Client-chat tools the manager may also run from the owner chat (owner, 11 Dec 2026: every taught skill for every manager). */
-const OWNER_WORK_TOOLS = ['start_pipeline', 'pipeline_save', 'pipeline_next', 'get_ca_files'];
+const OWNER_WORK_TOOLS = ['set_seller_account', 'start_pipeline', 'pipeline_save', 'pipeline_next', 'get_ca_files'];
 
 @Injectable()
 export class ManagerAgentService implements OnModuleInit {
@@ -493,6 +493,7 @@ export class ManagerAgentService implements OnModuleInit {
 - Alerts from the bots (marked ALERT) are problems the client was not told about; explain them simply and suggest the fix when asked.
 - Skills you can run for this client when the owner asks (the result arrives in this chat, never in the client chat):
   • Every client service you run in the client chat (Flipkart/Amazon support ticket or case, brand approval, catalog mapping, new listing, seller account registration, CA documents) also works from here: start_pipeline, then save the step fields from what the owner tells you with pipeline_save, then pipeline_next. The bots do the portal work exactly as in the client chat. Ask the owner (not the client) for missing step fields.
+  • set_seller_account: save the client's Flipkart / Amazon store name when the owner gives it (the bots pick the client's seller by this name).
   • get_ca_files: the CA files (GSTR, Sales, TDS / Amazon MTR) of a month.
   • build_pl_report: monthly profit & loss for a range of months (downloads the missing months from Flipkart / Amazon, same as the client's period picker).
   • download_flipkart_reports: Flipkart Reports Centre (Orders, Settled Transactions, GSTR return, Sales, TDS) for a range of months, one file per month; months already downloaded are reused. "Last N months" means the N complete months before the current month.

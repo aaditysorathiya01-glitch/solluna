@@ -140,6 +140,8 @@ export class FlipkartReportsService implements OnModuleInit {
       const msg = (e as Error).message.split('\n')[0].slice(0, 300);
       // A failed attempt is retried in 30 minutes (Flipkart pages are sometimes slow); the reason stays visible.
       await this.db.reportFetch.update({ where: { id }, data: { error: msg, nextAt: new Date(Date.now() + 30 * 60_000) } });
+      // Owner requests: say it in the owner chat at once (once per new reason), not only on the admin page.
+      if (row.purpose === 'OWNER' && row.error !== msg) await this.db.ownerMessage.create({ data: { organizationId: row.organizationId, sender: 'MANAGER', kind: 'alert', body: `Flipkart reports are stuck: ${msg}. The bot tries again in 30 minutes; ask me again once it is fixed.` } });
       throw e;
     } finally { await opened.close(); }
   }
@@ -280,6 +282,8 @@ export class FlipkartReportsService implements OnModuleInit {
     }
     const label = `${kinds.map((k) => SUBTYPE[k]).join(' + ')} ${months[0]} to ${months[months.length - 1]}`;
     if (files.every((f) => f.documentId)) { await this.ownerDeliver(orgId, files); return `All files were already downloaded (${label}); they are posted in this chat now.`; }
+    // A new owner request replaces one still pending (no double requests on Flipkart).
+    await this.db.reportFetch.updateMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', status: { in: ['REQUEST', 'WAITING'] } }, data: { status: 'FAILED', error: 'Replaced by a newer request from the owner chat' } });
     const period = `owner-${Date.now().toString(36)}`;
     const row = await this.db.reportFetch.create({ data: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'OWNER', period, files: files as unknown as Prisma.InputJsonValue } });
     await this.audit.log({ action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { purpose: 'OWNER', files: files.map((f) => `${f.kind} ${f.from}..${f.to}${f.documentId ? ' (have)' : ''}`) } });
