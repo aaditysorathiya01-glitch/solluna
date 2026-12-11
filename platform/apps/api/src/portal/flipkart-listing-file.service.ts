@@ -18,9 +18,10 @@ const MENU = '[data-testid="trigger-menu-download-menu-btn"] button';
 const OPT_LISTING = '[data-testid="option-item-Download Listing File-download-menu-btn"]';
 const OPT_HISTORY = '[data-testid="option-item-View Recent Downloads-download-menu-btn"]';
 const DRAWER = '[data-testid="download-upload-history-drawer"]';
-const WAIT_MS = 20 * 60_000;
-const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-interface Row { i: number; name: string; type: string; requested: string; done: boolean; button: boolean }
+const SESSION_WAIT_MS = 9 * 60_000; // a cloud browser lives 15 minutes: wait at most this long in one session
+const RECHECK_MS = 5 * 60_000;
+const MAX_RECHECKS = 8; // then give up (about 50 minutes in all)
+interface Row { i: number; name: string; type: string; requested: string; at: number; done: boolean; button: boolean }
 type Shot = { step: string; png: string };
 
 @Injectable()
@@ -51,7 +52,7 @@ export class FlipkartListingFileService implements OnModuleInit {
     return 'Started: the bot asked Flipkart for the Active listing file. Flipkart usually builds it in 2–10 minutes; the file will be posted here.';
   }
 
-  private async run(runId: string, orgId: string) {
+  private async run(runId: string, orgId: string, recheck = 0) {
     const shots: Shot[] = [];
     const snap = async (page: Page, step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
     const opened = await this.bot.openPage('ops-flipkart', orgId);
@@ -62,32 +63,43 @@ export class FlipkartListingFileService implements OnModuleInit {
       await page.locator(MENU).first().waitFor({ timeout: 60_000 });
       await page.waitForTimeout(4000);
       await this.bot.dismissPopups(page);
-      const asked = Date.now();
-      await this.menu(page, OPT_LISTING);
-      await page.waitForTimeout(4000);
-      await snap(page, 'Downloads → Download Listing File');
+      const prev = await this.db.portalRun.findUniqueOrThrow({ where: { id: runId }, select: { input: true } });
+      let asked = Number((prev.input as { askedAt?: number }).askedAt ?? 0);
+      if (!asked) {
+        asked = Date.now();
+        await this.menu(page, OPT_LISTING);
+        await page.waitForTimeout(4000);
+        await snap(page, 'Downloads → Download Listing File');
+        await this.db.portalRun.update({ where: { id: runId }, data: { input: { listingState: 'ACTIVE', askedAt: asked } } });
+      }
       // Poll the history until the newest Listing row (requested after our click) is green, then download it.
-      const deadline = asked + WAIT_MS;
+      const deadline = Date.now() + SESSION_WAIT_MS;
       let buf: Buffer | null = null; let name = '';
       while (Date.now() < deadline && !buf) {
         await this.menu(page, OPT_HISTORY);
         await page.locator(DRAWER).first().waitFor({ timeout: 30_000 });
         await page.waitForTimeout(3000);
         const rows = await this.rows(page);
-        const mine = rows.find((r) => /listing/i.test(r.type) && this.requestedAt(r.requested) >= asked - 3 * 60_000);
+        const mine = rows.find((r) => /listing/i.test(r.type) && r.at >= asked - 3 * 60_000);
         if (mine?.done && mine.button) {
           await snap(page, `Downloads History: ${mine.name} ready`);
           name = mine.name;
           buf = await this.download(page, mine.i);
         } else {
           await page.locator(`${DRAWER} #download-upload-history-drawer-button`).first().click({ timeout: 10_000 }).catch(() => page.keyboard.press('Escape'));
-          await page.waitForTimeout(45_000);
+          await page.waitForTimeout(40_000);
           await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
           await page.locator(MENU).first().waitFor({ timeout: 60_000 });
           await page.waitForTimeout(3000);
         }
       }
-      if (!buf) throw new Error('Flipkart did not finish the listing file within 20 minutes');
+      if (!buf) {
+        if (recheck >= MAX_RECHECKS) throw new Error('Flipkart did not finish the listing file within about 50 minutes');
+        // Not ready yet: free the browser and look again in a few minutes with a fresh session.
+        await this.db.portalRun.update({ where: { id: runId }, data: { error: `waiting for Flipkart (check ${recheck + 1})` } });
+        setTimeout(() => { this.busy.add(orgId); void this.run(runId, orgId, recheck + 1).finally(() => this.busy.delete(orgId)); }, RECHECK_MS).unref();
+        return;
+      }
       const docId = await this.save(orgId, name, buf);
       await this.db.portalRun.update({ where: { id: runId }, data: { status: 'DONE', listingRef: docId, shots: shots as unknown as Prisma.InputJsonValue } });
       const doc = await this.db.document.findUniqueOrThrow({ where: { id: docId }, select: { id: true, fileName: true, mimeType: true } });
@@ -122,24 +134,18 @@ export class FlipkartListingFileService implements OnModuleInit {
         const cells = Array.from(row.children).map((c) => (c.textContent ?? '').replace(/\s+/g, ' ').trim());
         const btn = Array.from(row.querySelectorAll('button')).find((b) => /download/i.test(b.querySelector('title')?.textContent ?? b.textContent ?? ''));
         if (btn) btn.setAttribute('data-sb-dl', String(i));
-        out.push({ i, name: cells[0] ?? '', type: cells[1] ?? '', requested: cells[2] ?? '', done: Boolean(row.querySelector('#CheckCircleSolidIcon')), button: Boolean(btn) });
+        // "11 December, 02:06 AM": shown in the browser's own time zone and without a year.
+        const m = /(\d{1,2})\s+([A-Za-z]+),?\s+(\d{1,2}:\d{2}\s*[AP]M)/i.exec(cells[2] ?? '');
+        let at = 0;
+        if (m) {
+          const y = new Date().getFullYear();
+          at = Date.parse(`${m[1]} ${m[2]} ${y} ${m[3]}`) || 0;
+          if (at > Date.now() + 86_400_000) at = Date.parse(`${m[1]} ${m[2]} ${y - 1} ${m[3]}`) || 0;
+        }
+        out.push({ i, name: cells[0] ?? '', type: cells[1] ?? '', requested: cells[2] ?? '', at, done: Boolean(row.querySelector('#CheckCircleSolidIcon')), button: Boolean(btn) });
       });
       return out;
     }, DRAWER);
-  }
-
-  /** "11 December, 12:17 PM" (IST, no year) → epoch ms. */
-  private requestedAt(s: string): number {
-    const m = /(\d{1,2})\s+([a-z]+),?\s+(\d{1,2}):(\d{2})\s*(am|pm)/i.exec(s);
-    if (!m) return 0;
-    const month = MONTHS.indexOf(m[2].toLowerCase());
-    if (month < 0) return 0;
-    let h = Number(m[3]) % 12; if (m[5].toLowerCase() === 'pm') h += 12;
-    const now = new Date();
-    let year = now.getUTCFullYear();
-    const at = (y: number) => Date.UTC(y, month, Number(m[1]), h, Number(m[4])) - 330 * 60_000;
-    if (at(year) > now.getTime() + 86_400_000) year -= 1; // December rows seen in January
-    return at(year);
   }
 
   /** Clicks the row's Download button and takes the file from Flipkart's response (or the browser download). */
