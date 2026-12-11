@@ -273,7 +273,7 @@ export class StockService implements OnModuleInit {
       if (!dry) await this.alertLow(orgId);
       return { found: lines.length, applied, lines };
     } catch (e) {
-      const msg = (e as Error).message.split('\n')[0].slice(0, 600);
+      const msg = (e as Error).message.split('\n')[0].slice(0, 1600);
       const png = await page.screenshot({ type: 'png' }).catch(() => null);
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, shots: png ? ([{ step: 'Stopped here', png: png.toString('base64') }] as unknown as Prisma.InputJsonValue) : undefined } }).catch(() => undefined);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock ${what} update (Flipkart) failed: ${msg}. It runs again tomorrow; ask me to run it now if needed.` } }).catch(() => undefined);
@@ -319,7 +319,7 @@ export class StockService implements OnModuleInit {
     if (!lists.length) throw new Error(`Flipkart shows ${count} order(s) to dispatch, but the order list did not load`);
     const lines = parseShipments(lists);
     if (more) throw new Error(`More than 500 orders to dispatch; only the first page was read`);
-    if (!lines.length) throw new Error(`Flipkart shows ${count} order(s) to dispatch, but no order items with a SKU were found`);
+    if (!lines.length) { const t = JSON.stringify(lists[0]); const i = t.indexOf('shipmentOrderItems'); throw new Error(`Flipkart shows ${count} order(s) to dispatch, but no order items with a SKU were found: ${t.slice(i, i + 1200)}`); }
     return lines;
   }
 
