@@ -6,7 +6,7 @@ import { config } from '../common/config';
 export type EventType =
   | 'request.created' | 'request.status_changed' | 'task.status_changed' | 'approval.requested' | 'approval.decided'
   | 'subscription.activated' | 'payment.failed' | 'chat.message' | 'report.published' | 'report.preparing' | 'subscription.renewal_reminder' | 'subscription.grace_period' | 'subscription.past_due'
-  | 'subscription.cancel_scheduled' | 'subscription.expired' | 'ticket.created' | 'ticket.status_changed' | 'ticket.reply' | 'listing.status_changed' | 'mapping.updated'
+  | 'subscription.cancel_scheduled' | 'subscription.expired' | 'stock.low' | 'ticket.created' | 'ticket.status_changed' | 'ticket.reply' | 'listing.status_changed' | 'mapping.updated'
   | 'labels.ready' | 'stock.alert' | 'thank_you.review' | 'thank_you.decided' | 'marketplace.status_changed' | 'announcement' | 'account.suspended' | 'manager.pending' | 'ca.files_ready';
 
 /** Events addressed to one person by email (no organization), e.g. password reset links. */

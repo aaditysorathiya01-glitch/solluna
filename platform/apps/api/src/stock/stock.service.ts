@@ -1,0 +1,362 @@
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import type { Page, Route } from 'playwright-core';
+import { PrismaService } from '../common/prisma.service';
+import { AuditService } from '../common/audit.service';
+import { AccessService } from '../common/access.service';
+import { parse } from '../common/zod';
+import { DispatcherService } from '../connectors/dispatcher.service';
+import { EntitlementsService } from '../features/entitlements.service';
+import { PortalBotService } from '../portal/portal-bot.service';
+import { skuKey, suggestItem, type StoredLine } from '../reports/flipkart-orders-pl';
+import type { AuthUser } from '../auth/auth.types';
+import { ManagerAgentService } from '../chat/manager-agent.service';
+
+/**
+ * Stock (owner, 11 Dec 2026). Items come from the client's order files (P&L SKU → item mapping). The client enters the
+ * opening stock once. Every day the bot balances it:
+ *  • 1 PM IST: Flipkart Orders → To Dispatch, every order item there is taken out (once per order item).
+ *  • 4 PM IST: Flipkart Returns → Important for today → Handed Over, every returned item is added back (once per return).
+ * The browser only reads these two pages; nothing is clicked that changes an order or a return.
+ */
+const ORDERS_URL = 'https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22pendingToDispatch%22%7D';
+const RETURNS_URL = 'https://seller.flipkart.com/index.html#dashboard/returnsV2?tab=important_for_today&state=delivered';
+const KIND_RUN = 'FLIPKART_STOCK';
+const itemKey = (s: string) => s.toUpperCase().replace(/\s+/g, ' ').trim();
+const istNow = (d = new Date()) => new Date(d.getTime() + 330 * 60_000);
+const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
+
+export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string }
+type Kind = 'ORDER_OUT' | 'RETURN_IN';
+
+/** Every object holding an order item ID inside Flipkart's shipment list, with its SKU and quantity. */
+export function parseShipments(json: unknown): StockLine[] {
+  const out: StockLine[] = [];
+  const skuIn = (o: unknown): string => {
+    if (!o || typeof o !== 'object') return '';
+    for (const [k, v] of Object.entries(o)) if (k === 'sku' && typeof v === 'string' && v) return v;
+    for (const v of Object.values(o)) { const s = skuIn(v); if (s) return s; }
+    return '';
+  };
+  const walk = (o: unknown, orderId: string) => {
+    if (Array.isArray(o)) { for (const x of o) walk(x, orderId); return; }
+    if (!o || typeof o !== 'object') return;
+    const r = o as Record<string, unknown>;
+    const oid = typeof r.orderId === 'string' ? r.orderId : orderId;
+    const id = r.orderItemId ?? r.order_item_id;
+    if ((typeof id === 'string' || typeof id === 'number') && String(id)) {
+      const sku = skuIn(r);
+      const qty = Number(r.quantity ?? r.qty ?? 1) || 1;
+      if (sku) { out.push({ ref: String(id), sku, qty, orderId: oid }); return; }
+    }
+    for (const v of Object.values(r)) walk(v, oid);
+  };
+  walk(json, '');
+  const seen = new Set<string>();
+  return out.filter((l) => (seen.has(l.ref) ? false : (seen.add(l.ref), true)));
+}
+
+/** Returns handed over to the seller: one line per returned order item. */
+export function parseReturns(json: unknown): StockLine[] {
+  const list = (json as { data?: { response?: { return_item_list?: unknown[] } } })?.data?.response?.return_item_list ?? [];
+  const out: StockLine[] = [];
+  for (const r of list as Record<string, unknown>[]) {
+    const tracking = (r.tracking_id as { trackingId?: string } | undefined)?.trackingId ?? '';
+    const rid = typeof r.return_id === 'string' || typeof r.return_id === 'number' ? String(r.return_id) : ((r.return_type as { returnId?: string } | undefined)?.returnId ?? '');
+    for (const p of (r.product as Record<string, unknown>[] | undefined) ?? []) {
+      const oi = String(p.order_item_id ?? '');
+      const sku = String(p.sku ?? '');
+      if (!oi || !sku) continue;
+      out.push({ ref: `${rid || tracking}:${oi}`, sku, qty: Number(p.quantity ?? 1) || 1, orderId: String(p.order_id ?? ''), note: tracking ? `tracking ${tracking}` : undefined });
+    }
+  }
+  return out;
+}
+
+const OpeningInput = z.object({ items: z.array(z.object({ item: z.string().min(1).max(120), opening: z.number().int().min(0).max(10_000_000) })).min(1).max(1000) });
+const AddInput = z.object({ item: z.string().min(1).max(120) });
+const ItemPatch = z.object({ lowAt: z.number().int().min(0).max(1_000_000) });
+const AdjustInput = z.object({ item: z.string().min(1).max(120), units: z.number().int().min(-1_000_000).max(1_000_000).refine((n) => n !== 0), note: z.string().trim().min(2).max(300) });
+
+@Injectable()
+export class StockService implements OnModuleInit {
+  private readonly log = new Logger('Stock');
+  private busy = false;
+  constructor(
+    private readonly db: PrismaService, private readonly audit: AuditService, private readonly access: AccessService,
+    private readonly dispatch: DispatcherService, private readonly ent: EntitlementsService, private readonly bot: PortalBotService,
+    private readonly agent: ManagerAgentService,
+  ) {}
+
+  onModuleInit() {
+    // Owner chat skills (every manager): stock status and update now.
+    this.agent.ownerActions.set('stock_status', async (orgId) => {
+      if (!(await this.included(orgId))) return 'Stock tracking is not in this client\'s plan (Growth and Premium).';
+      const items = await this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } });
+      const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 4, select: { status: true, error: true, input: true, updatedAt: true } });
+      if (!items.length) return 'No stock items yet; they appear when the client opens Stock (taken from the order files).';
+      const lines = items.map((i) => i.openingSetAt ? `${i.item}: ${i.balance} (opening ${i.opening}, alert at ${i.lowAt})${i.balance <= i.lowAt ? ' LOW' : ''}` : `${i.item}: opening stock not entered`);
+      const r = runs.map((x) => `${(x.input as { what?: string }).what} ${x.status} ${x.updatedAt.toISOString().slice(0, 16)}${x.error ? `: ${x.error}` : ` (${(x.input as { applied?: number }).applied ?? 0} new)`}`);
+      return `${lines.join('\n')}\nLast runs: ${r.join('; ') || 'none'}`;
+    });
+    this.agent.ownerActions.set('stock_update_now', async (orgId, input) => {
+      const what = (input as { what?: string })?.what === 'returns' ? 'returns' : 'orders';
+      if (!(await this.included(orgId))) return 'Stock tracking is not in this client\'s plan.';
+      if (!this.bot.configured) return 'Portal bot is not configured.';
+      try { const r = await this.run(orgId, what, `owner-${Date.now()}`); return `Done: ${r.found} ${what === 'orders' ? 'order item(s) to dispatch' : 'return(s) handed over'} found, ${r.applied} new stock change(s).`; }
+      catch (e) { return `Failed: ${(e as Error).message}`; }
+    });
+    if (process.env.STOCK_BOT !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`stock tick: ${(e as Error).message}`)), 5 * 60_000).unref();
+  }
+
+  private async orgFor(user: AuthUser, orgId?: string) {
+    const id = user.type === 'CUSTOMER' ? user.organizationId! : orgId;
+    if (!id) throw new BadRequestException('organizationId is required');
+    await this.access.assertOrg(user, id);
+    return id;
+  }
+  private async included(orgId: string) { return this.ent.check(await this.ent.context(orgId), 'LOW_STOCK_ALERTS').allowed; }
+  private async requireIncluded(orgId: string) { if (!(await this.included(orgId))) throw new ForbiddenException('Stock tracking is part of the Growth and Premium plans'); }
+
+  private async mapping(orgId: string) {
+    const rows = await this.db.skuItem.findMany({ where: { organizationId: orgId } });
+    const saved = new Map(rows.map((r) => [r.sku, { item: r.item, packQty: r.packQty }]));
+    return (sku: string) => saved.get(skuKey(sku)) ?? suggestItem(sku);
+  }
+
+  /** Items from the client's order files (P&L) and saved SKU mapping, added once. */
+  private async seed(orgId: string) {
+    const map = await this.mapping(orgId);
+    const items = new Set<string>();
+    for (const r of await this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { item: true } })) items.add(itemKey(r.item));
+    const pls = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE' }, select: { lines: true }, orderBy: { periodMonth: 'desc' }, take: 6 });
+    for (const p of pls) for (const l of ((p.lines as StoredLine[] | null) ?? [])) if (l.sku) items.add(itemKey(map(l.sku).item));
+    items.delete('');
+    if (items.size) await this.db.stockItem.createMany({ data: [...items].map((item) => ({ organizationId: orgId, item })), skipDuplicates: true });
+  }
+
+  async view(user: AuthUser, orgIdParam?: string) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    const included = await this.included(orgId);
+    if (!included) return { included, items: [], moves: [], runs: [] };
+    if (!(await this.db.stockItem.count({ where: { organizationId: orgId } }))) await this.seed(orgId);
+    const [items, moves, runs] = await Promise.all([
+      this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } }),
+      this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 100 }),
+      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 6, select: { id: true, status: true, error: true, input: true, createdAt: true, updatedAt: true } }),
+    ]);
+    return {
+      included,
+      items: items.map((i) => ({ ...i, low: i.openingSetAt !== null && i.balance <= i.lowAt })),
+      moves,
+      runs: runs.map((r) => ({ id: r.id, status: r.status, error: r.error, what: (r.input as { what?: string }).what, lines: (r.input as { applied?: number }).applied ?? null, at: r.updatedAt })),
+    };
+  }
+
+  async setOpening(user: AuthUser, orgIdParam: string | undefined, input: unknown) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    await this.requireIncluded(orgId);
+    const d = parse(OpeningInput, input);
+    const now = new Date();
+    let set = 0;
+    for (const x of d.items) {
+      const item = itemKey(x.item);
+      const row = await this.db.stockItem.upsert({ where: { organizationId_item: { organizationId: orgId, item } }, create: { organizationId: orgId, item }, update: {} });
+      if (row.openingSetAt) continue; // later changes go through an adjustment, so the history stays honest
+      await this.db.stockItem.update({ where: { id: row.id }, data: { opening: x.opening, balance: x.opening, openingSetAt: now, lastMoveAt: now } });
+      set++;
+    }
+    await this.audit.log({ actor: user, action: 'stock.opening', entity: 'StockItem', organizationId: orgId, after: { items: d.items.length, set } });
+    return { set };
+  }
+
+  async addItem(user: AuthUser, orgIdParam: string | undefined, input: unknown) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    await this.requireIncluded(orgId);
+    const item = itemKey(parse(AddInput, input).item);
+    return this.db.stockItem.upsert({ where: { organizationId_item: { organizationId: orgId, item } }, create: { organizationId: orgId, item }, update: {} });
+  }
+
+  async patchItem(user: AuthUser, id: string, input: unknown) {
+    const row = await this.db.stockItem.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Item not found');
+    await this.orgFor(user, row.organizationId);
+    const d = parse(ItemPatch, input);
+    return this.db.stockItem.update({ where: { id }, data: { lowAt: d.lowAt } });
+  }
+
+  async adjust(user: AuthUser, orgIdParam: string | undefined, input: unknown) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    await this.requireIncluded(orgId);
+    const d = parse(AdjustInput, input);
+    const item = itemKey(d.item);
+    const row = await this.db.stockItem.findUnique({ where: { organizationId_item: { organizationId: orgId, item } } });
+    if (!row?.openingSetAt) throw new BadRequestException('Enter the opening stock for this item first');
+    const now = new Date();
+    await this.db.$transaction([
+      this.db.stockMove.create({ data: { organizationId: orgId, item, units: d.units, kind: 'ADJUST', ref: `adj-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`, note: `${d.note} (by ${user.type === 'CUSTOMER' ? 'client' : 'SOLLUNA'})` } }),
+      this.db.stockItem.update({ where: { id: row.id }, data: { balance: { increment: d.units }, lastMoveAt: now } }),
+    ]);
+    await this.audit.log({ actor: user, action: 'stock.adjust', entity: 'StockItem', entityId: row.id, organizationId: orgId, after: d });
+    return { ok: true };
+  }
+
+  /** Each Flipkart line counts once (order item / return); before the opening stock it is recorded but not counted. */
+  private async apply(orgId: string, kind: Kind, lines: StockLine[]) {
+    const map = await this.mapping(orgId);
+    let applied = 0;
+    for (const l of lines) {
+      const m = map(l.sku);
+      const item = itemKey(m.item);
+      const units = (kind === 'ORDER_OUT' ? -1 : 1) * l.qty * (m.packQty || 1);
+      const ok = await this.db.$transaction(async (tx) => {
+        const row = await tx.stockItem.upsert({ where: { organizationId_item: { organizationId: orgId, item } }, create: { organizationId: orgId, item }, update: {} });
+        const counted = row.openingSetAt !== null;
+        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, note: [l.orderId && `order ${l.orderId}`, l.note].filter(Boolean).join(' · ') || null }], skipDuplicates: true });
+        if (!made.count) return false;
+        if (counted) await tx.stockItem.update({ where: { id: row.id }, data: { balance: { increment: units }, lastMoveAt: new Date() } });
+        return true;
+      });
+      if (ok) applied++;
+    }
+    return applied;
+  }
+
+  private async alertLow(orgId: string) {
+    const low = (await this.db.stockItem.findMany({ where: { organizationId: orgId, openingSetAt: { not: null } } })).filter((i) => i.balance <= i.lowAt);
+    if (!low.length) return;
+    const since = new Date(); since.setUTCHours(0, 0, 0, 0);
+    const sent = await this.db.notification.findFirst({ where: { organizationId: orgId, type: 'stock.low', createdAt: { gte: since } }, select: { id: true } });
+    if (sent) return;
+    const list = low.slice(0, 12).map((i) => `${i.item}: ${i.balance} left${i.balance <= 0 ? ' (out of stock)' : ''}`).join('; ');
+    await this.dispatch.emit({ type: 'stock.low', organizationId: orgId, title: `Low stock · ${low.length} item${low.length > 1 ? 's' : ''}`, body: `${list}${low.length > 12 ? ` and ${low.length - 12} more` : ''}. Reorder soon so Flipkart orders are not cancelled.` });
+  }
+
+  // ───────── Bot ─────────
+
+  private async tick(now = new Date()) {
+    if (this.busy || !this.bot.configured) return;
+    const h = istNow(now).getUTCHours();
+    const what = h === 13 ? 'orders' : h === 16 ? 'returns' : null;
+    if (!what) return;
+    const slot = `${istDay(now)}-${what}`;
+    const orgs = await this.db.stockItem.findMany({ where: { openingSetAt: { not: null } }, distinct: ['organizationId'], select: { organizationId: true } });
+    this.busy = true;
+    try {
+      for (const { organizationId: orgId } of orgs) {
+        if (!(await this.included(orgId))) continue;
+        const done = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND_RUN, input: { path: ['slot'], equals: slot } }, select: { id: true } });
+        if (done) continue;
+        await this.run(orgId, what, slot).catch((e) => this.log.warn(`stock ${what} ${orgId}: ${(e as Error).message}`));
+      }
+    } finally { this.busy = false; }
+  }
+
+  /** Staff: run now. `dry` reads Flipkart and returns the lines without changing stock. */
+  async runNow(user: AuthUser, orgId: string, input: unknown) {
+    await this.orgFor(user, orgId);
+    const d = parse(z.object({ what: z.enum(['orders', 'returns']), dry: z.boolean().default(false) }), input);
+    if (!this.bot.configured) throw new BadRequestException('Portal bot is not configured');
+    return this.run(orgId, d.what, `manual-${Date.now()}`, d.dry);
+  }
+
+  private async run(orgId: string, what: 'orders' | 'returns', slot: string, dry = false) {
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND_RUN, status: 'RUNNING', input: { what, slot, dry } } });
+    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const page = opened.holder.page;
+    try {
+      await this.bot.flipkartLogin(page, orgId);
+      const lines = what === 'orders' ? await this.readOrders(page) : await this.readReturns(page);
+      const applied = dry ? 0 : await this.apply(orgId, what === 'orders' ? 'ORDER_OUT' : 'RETURN_IN', lines);
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
+      if (!dry) await this.alertLow(orgId);
+      return { found: lines.length, applied, lines };
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 600);
+      const png = await page.screenshot({ type: 'png' }).catch(() => null);
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, shots: png ? ([{ step: 'Stopped here', png: png.toString('base64') }] as unknown as Prisma.InputJsonValue) : undefined } }).catch(() => undefined);
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock ${what} update (Flipkart) failed: ${msg}. It runs again tomorrow; ask me to run it now if needed.` } }).catch(() => undefined);
+      throw e;
+    } finally { await opened.close(); }
+  }
+
+  /** Orders → To Dispatch, "Order ID" view: every shipment with its order items (read only). */
+  private async readOrders(page: Page): Promise<StockLine[]> {
+    let count: number | null = null;
+    const lists: unknown[] = [];
+    let more = false;
+    await page.route('**/orchestrator/graphql**', async (route: Route) => {
+      const req = route.request();
+      const body = req.postData() ?? '';
+      if (req.method() === 'POST' && body.includes('GetShipmentListByOrderId')) {
+        try {
+          const j = JSON.parse(body);
+          const input = j.variables.input;
+          input.status = 'pendingToDispatch';
+          if (input.shipmentParams) input.shipmentParams.dbd = null;
+          input.paginationInput = { pageNum: 1, pageSize: 500 };
+          return route.continue({ postData: JSON.stringify(j) });
+        } catch { /* send as is */ }
+      }
+      return route.continue();
+    });
+    page.on('response', (r) => {
+      if (!r.url().includes('/orchestrator/graphql')) return;
+      const op = r.request().postData() ?? '';
+      if (op.includes('"GetStateCount"')) void r.json().then((j) => { const c = j?.data?.shipmentStatesCountAndBreakdown?.shipmentStatesCountMetrics?.shipmentStatesCount?.pendingToDispatch; if (typeof c === 'number') count = c; }, () => undefined);
+      if (op.includes('GetShipmentListByOrderId')) void r.json().then((j) => { lists.push(j); if (j?.data?.filteredShipmentGroups?.pageInfo?.hasMore) more = true; }, () => undefined);
+    });
+    await page.goto(ORDERS_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    for (let i = 0; i < 30 && count === null; i++) await page.waitForTimeout(1000);
+    if (count === null) throw new Error('Flipkart orders page did not load the To Dispatch count');
+    if (count === 0) return [];
+    await page.waitForTimeout(3000);
+    await this.bot.dismissPopups(page);
+    await page.locator('button:has-text("Skip for Later")').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 3000 }).catch(() => undefined);
+    await page.locator('button:has-text("Order ID")').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 20_000 });
+    for (let i = 0; i < 30 && !lists.length; i++) await page.waitForTimeout(1000);
+    if (!lists.length) throw new Error(`Flipkart shows ${count} order(s) to dispatch, but the order list did not load`);
+    const lines = parseShipments(lists);
+    if (more) throw new Error(`More than 500 orders to dispatch; only the first page was read`);
+    if (!lines.length) throw new Error(`Flipkart shows ${count} order(s) to dispatch, but no order items with a SKU were found`);
+    return lines;
+  }
+
+  /** Returns → Important for today → Handed Over (state=delivered), eKart non-large and large (read only). */
+  private async readReturns(page: Page): Promise<StockLine[]> {
+    const lists: unknown[] = [];
+    let errors = 0;
+    const from = istDay(new Date(Date.now() - 86_400_000)); // yesterday too: returns handed over after 4 PM count the next day
+    await page.route('**/napi/graphql**', async (route: Route) => {
+      const req = route.request();
+      const body = req.postData() ?? '';
+      if (req.method() === 'POST' && body.includes('returns_getReturnsV2')) {
+        try {
+          const j = JSON.parse(body);
+          const v = j.variables;
+          if (v?.filter?.out_for_delivery) v.filter.out_for_delivery.from_date = from;
+          if (v?.pagination) v.pagination.page_size = '200';
+          return route.continue({ postData: JSON.stringify(j) });
+        } catch { /* send as is */ }
+      }
+      return route.continue();
+    });
+    page.on('response', (r) => {
+      if (!r.url().includes('/napi/graphql') || !(r.request().postData() ?? '').includes('returns_getReturnsV2')) return;
+      void r.json().then((j) => { if (j?.data?.response?.return_item_list) lists.push(j); else errors++; }, () => { errors++; });
+    });
+    await page.goto(RETURNS_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    for (let i = 0; i < 40 && !lists.length && !errors; i++) await page.waitForTimeout(1000);
+    if (!lists.length) throw new Error('Flipkart returns page did not load the Handed Over list');
+    await this.bot.dismissPopups(page);
+    const large = await page.locator('text=/eKart-Large \\((\\d+)\\)/').first().innerText({ timeout: 3000 }).catch(() => '');
+    if (Number(/\((\d+)\)/.exec(large)?.[1] ?? 0) > 0) {
+      const n = lists.length;
+      await page.locator('text=/eKart-Large \\(/').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 10_000 });
+      for (let i = 0; i < 20 && lists.length === n; i++) await page.waitForTimeout(1000);
+    }
+    const seen = new Set<string>();
+    return lists.flatMap(parseReturns).filter((l) => (seen.has(l.ref) ? false : (seen.add(l.ref), true)));
+  }
+}

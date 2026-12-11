@@ -1,0 +1,27 @@
+import { Body, Controller, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
+import { CurrentUser, CustomerOnly, StaffOnly } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
+import { StockService } from './stock.service';
+
+@Controller('stock')
+@CustomerOnly()
+export class StockController {
+  constructor(private readonly s: StockService) {}
+  @Get() view(@CurrentUser() u: AuthUser) { return this.s.view(u); }
+  @Post('opening') @HttpCode(200) opening(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.setOpening(u, undefined, b); }
+  @Post('items') add(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.addItem(u, undefined, b); }
+  @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
+  @Post('adjust') @HttpCode(200) adjust(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.adjust(u, undefined, b); }
+}
+
+@Controller('ops/clients/:orgId/stock')
+@StaffOnly()
+export class OpsStockController {
+  constructor(private readonly s: StockService) {}
+  @Get() view(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.view(u, o); }
+  @Post('opening') @HttpCode(200) opening(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.setOpening(u, o, b); }
+  @Post('items') add(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.addItem(u, o, b); }
+  @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
+  @Post('adjust') @HttpCode(200) adjust(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.adjust(u, o, b); }
+  @Post('run') @HttpCode(200) run(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.runNow(u, o, b); }
+}

@@ -11,6 +11,7 @@ import { MarketplaceAccounts } from './ClientCatalog';
 import { CatalogForms } from './CatalogForms';
 import { ClientFulfilment } from './Fulfilment';
 import { LabelCropper } from './LabelCropper';
+import { StockArea } from './Stock';
 import { Modal, SubTabs } from './ui';
 import { AccountSettings, type MeFull } from './Settings';
 
@@ -35,13 +36,13 @@ interface ChatSummary { managerPending: { assignBy: string } | null; managers: {
 interface Notification { id: string; title: string; body: string; createdAt: string; readAt: string | null; link?: string | null }
 
 /** Client navigation: five work areas. Settings, plan & billing and documents live in the account menu (top right). */
-const TABS = ['chat', 'listings', 'labels', 'reports', 'notifications'] as const;
+const TABS = ['chat', 'listings', 'labels', 'stock', 'reports', 'notifications'] as const;
 const MENU = ['accounts', 'settings', 'billing', 'documents'] as const;
 type Tab = (typeof TABS)[number] | (typeof MENU)[number];
 const ALL: readonly string[] = [...TABS, ...MENU];
 /** Older links (?tab=overview, catalog, approvals …) still land somewhere sensible. */
-const ALIAS: Record<string, Tab> = { overview: 'chat', services: 'chat', requests: 'notifications', approvals: 'notifications', tickets: 'notifications', inventory: 'notifications', catalog: 'listings' };
-const TAB_LABEL: Record<Tab, string> = { chat: 'Manager Chat', listings: 'Listings & Mapping', labels: 'Labels', reports: 'Reports', notifications: 'Notifications', accounts: 'Seller accounts', settings: 'Settings', billing: 'Plan & billing', documents: 'Documents' };
+const ALIAS: Record<string, Tab> = { overview: 'chat', services: 'chat', requests: 'notifications', approvals: 'notifications', tickets: 'notifications', inventory: 'stock', catalog: 'listings' };
+const TAB_LABEL: Record<Tab, string> = { chat: 'Manager Chat', listings: 'Listings & Mapping', labels: 'Labels', stock: 'Stock', reports: 'Reports', notifications: 'Notifications', accounts: 'Seller accounts', settings: 'Settings', billing: 'Plan & billing', documents: 'Documents' };
 const toTab = (p: string | null): Tab => (p && ALL.includes(p) ? (p as Tab) : (p && ALIAS[p]) || 'chat');
 
 export { Status, human } from './ui';
@@ -169,6 +170,7 @@ export function Dashboard() {
         {current === 'listings' && <CatalogForms />}
         {current === 'accounts' && <div className="space-y-4"><h1 className="font-display text-3xl">Seller accounts</h1><MarketplaceAccounts onFlash={(m) => setFlash(m)} /></div>}
         {current === 'labels' && <LabelsArea managerLabels={allowed('SHIPPING_LABEL_GENERATION') || allowed('PERSONALIZED_THANK_YOU_NOTES')} />}
+        {current === 'stock' && <StockArea />}
         {current === 'reports' && <div className="space-y-8">{hasPlan && <CaRequest onDone={setFlash} />}<ClientReporting /></div>}
         {current === 'notifications' && <NotificationsCenter approvals={pendingApprovals} onDecide={decide} onRead={refreshUnread} />}
         {current === 'settings' && <AccountSettings me={me} onDone={(m) => { setFlash(m); api<Me>('/auth/me').then(setMe).catch(() => undefined); }} />}
