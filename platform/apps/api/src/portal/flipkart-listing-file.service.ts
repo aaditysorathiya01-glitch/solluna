@@ -179,7 +179,7 @@ export class FlipkartListingFileService implements OnModuleInit {
     ctx.off('request', onReq);
     if (!buf) {
       // The link Flipkart tried to open, else any request made after the click that looks like the file.
-      const candidates = [...opened, ...seen.filter((u) => /download|\.xlsx?|export|file|s3|amazonaws|storage/i.test(u))].filter((u) => /^https?:/.test(u));
+      const candidates = [...opened, ...seen.filter((u) => /download|\.xlsx?|export|file|s3|amazonaws|storage/i.test(u))].map((u) => { try { return new URL(u, page.url()).href; } catch { return ''; } }).filter((u) => /^https?:/.test(u));
       for (const u of [...new Set(candidates)]) {
         const r = await ctx.request.get(u, { timeout: 60_000 }).catch(() => null);
         if (!r || !r.ok()) continue;
