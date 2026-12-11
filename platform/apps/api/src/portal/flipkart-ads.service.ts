@@ -159,28 +159,30 @@ export class FlipkartAdsService implements OnModuleInit {
     return id as string;
   }
 
-  /** Same call as the Download button: PLA · Consolidated FSN Report for one date range (at most one month). */
-  private async download(page: Page, sellerId: string, from: string, to: string): Promise<Buffer> {
-    const metric = (name: string, fn = 'SUM') => ({ function: fn, name });
-    const body = {
-      dateRange: { endDate: to, startDate: from }, pageLevelFilter: [],
-      queries: [{ query: {
-        filters: [
-          { comparator: [sellerId], field: { entity_type: 'DIMENSION', function: 'VALUE', name: 'seller_id' }, operator: 'IN', view_id: '612' },
-          { comparator: '0', field: { entity_type: 'METRIC', function: 'SUM', name: 'views' }, operator: 'GREATER_THAN', view_id: '612' },
-        ],
-        group_by: ['campaign_id', 'campaign_name', 'ad_group_id', 'ad_group_name', 'sku_id', 'listing_name'].map((n) => ({ function: 'VALUE', name: n })),
-        metrics: [metric('views'), metric('engagements'), metric('direct_units'), metric('indirect_units'), metric('total_revenue', 'VALUE'), metric('cvr', 'VALUE'), metric('roi', 'VALUE'), metric('cost')],
-        order_by: { fields: [], type: 'DESC' }, type: 'TABULAR', view_id: '612',
-      }, queryId: Math.random().toString(36).slice(2, 13) }],
-      requestId: Math.random().toString(36).slice(2, 12), timeGranularity: 'DAY', reportId: 'sellerPlaConsolidatedFSNReport',
-    };
-    const r = await page.evaluate(async (b) => {
-      const res = await fetch('/fed-ads/download/table', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', accept: '*/*' }, body: JSON.stringify(b) });
-      return { status: res.status, text: await res.text() };
-    }, body);
-    if (r.status !== 200 || !/^﻿?Start Time/.test(r.text)) throw new Error(`Flipkart ads report ${from}..${to}: HTTP ${r.status} ${r.text.slice(0, 120)}`);
-    return Buffer.from(r.text, 'utf8');
+  /**
+   * The page's own Download button (it carries Flipkart's session headers); its request is changed in flight to the month
+   * wanted, so no calendar clicks. Refused if the page is not on PLA · Consolidated FSN Report.
+   */
+  private async download(page: Page, _sellerId: string, from: string, to: string): Promise<Buffer> {
+    const URLRE = /\/fed-ads\/download\/table/;
+    let wrong = '';
+    await page.route(URLRE, async (route) => {
+      const body = JSON.parse(route.request().postData() ?? '{}') as { reportId?: string; dateRange?: unknown };
+      if (body.reportId !== 'sellerPlaConsolidatedFSNReport') { wrong = String(body.reportId); return route.abort(); }
+      body.dateRange = { endDate: to, startDate: from };
+      await route.continue({ postData: JSON.stringify(body) });
+    });
+    try {
+      const resp = page.waitForResponse((r) => URLRE.test(r.url()), { timeout: 60_000 });
+      const ok = await page.locator('[data-ftue-id="download-report"] button').first().evaluate((e) => { (e as HTMLElement).click(); return true; }).catch(() => false);
+      if (!ok) throw new Error('Download button not found on Ads → Reports → Other Reports');
+      const r = await resp.catch((e) => { throw new Error(wrong ? `The page is on report ${wrong}, not PLA · Consolidated FSN` : (e as Error).message); });
+      const text = await r.text();
+      if (r.status() !== 200 || !/^\uFEFF?Start Time/.test(text)) throw new Error(`Flipkart ads report ${from}..${to}: HTTP ${r.status()} ${text.slice(0, 120)}`);
+      if (!text.includes(from)) throw new Error(`Flipkart returned another date range than ${from}..${to}`);
+      await page.waitForTimeout(1500);
+      return Buffer.from(text, 'utf8');
+    } finally { await page.unroute(URLRE); }
   }
 
   private async save(orgId: string, from: string, to: string, buf: Buffer) {
