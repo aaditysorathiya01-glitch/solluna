@@ -76,7 +76,7 @@ export function parseReturns(json: unknown): StockLine[] {
 
 const OpeningInput = z.object({ items: z.array(z.object({ item: z.string().min(1).max(120), opening: z.number().int().min(0).max(10_000_000) })).min(1).max(1000) });
 const AddInput = z.object({ item: z.string().min(1).max(120) });
-const ItemPatch = z.object({ lowAt: z.number().int().min(0).max(1_000_000) });
+const ItemPatch = z.object({ lowAt: z.number().int().min(0).max(1_000_000).optional(), rate: z.number().min(0).max(10_000_000).optional() });
 /** Manual stock change (owner, 11 Dec 2026). Inward: purchase / other. Outward: fake or damaged / used or other sale. */
 export const ADJUST_REASONS = { PURCHASE: { dir: 1, label: 'Purchase' }, OTHER_IN: { dir: 1, label: 'Other inward' }, DAMAGED: { dir: -1, label: 'Fake or damaged' }, USED_OR_SALE: { dir: -1, label: 'Used or other sale' } } as const;
 const AdjustInput = z.object({
@@ -195,7 +195,12 @@ export class StockService implements OnModuleInit {
     if (!row) throw new NotFoundException('Item not found');
     await this.orgFor(user, row.organizationId);
     const d = parse(ItemPatch, input);
-    return this.db.stockItem.update({ where: { id }, data: { lowAt: d.lowAt } });
+    // The rate is the item's purchase cost: saved as a new effective-dated cost, so the P&L uses it from today too.
+    if (d.rate !== undefined) {
+      await this.db.productCost.create({ data: { organizationId: row.organizationId, sku: row.item, costPaise: Math.round(d.rate * 100), effectiveFrom: new Date(), clientConfirmed: user.type === 'CUSTOMER', enteredById: user.id } });
+      await this.audit.log({ actor: user, action: 'stock.rate', entity: 'StockItem', entityId: id, organizationId: row.organizationId, after: { item: row.item, rate: d.rate } });
+    }
+    return d.lowAt !== undefined ? this.db.stockItem.update({ where: { id }, data: { lowAt: d.lowAt } }) : row;
   }
 
   async adjust(user: AuthUser, orgIdParam: string | undefined, input: unknown) {
