@@ -107,7 +107,7 @@ export class FlipkartAdsService implements OnModuleInit {
   async startSpend(orgId: string, r: Range): Promise<string> {
     const months = monthsOf(r);
     if (typeof months === 'string') return months;
-    if (!(await this.hasFlipkart(orgId))) return 'This client has no Flipkart seller account saved; set the store name first.';
+    if (!(await this.hasFlipkart(orgId))) return 'This client has no Flipkart seller account saved yet (connected, or with a store name).';
     void this.spend(orgId, months).then((ids) => this.post(orgId, `Flipkart ads spend reports: ${ids.length} file(s), one per month.`, ids))
       .catch((e) => this.alert(orgId, `Ads spend download failed: ${(e as Error).message.split('\n')[0].slice(0, 300)}`));
     return `Downloading the Flipkart ads spend report (PLA, Consolidated FSN) for ${months[0]} to ${months[months.length - 1]}, one file per month. It takes about a minute; the files come in this chat.`;
@@ -187,7 +187,7 @@ export class FlipkartAdsService implements OnModuleInit {
   async startReconcile(orgId: string, r: Range): Promise<string> {
     const months = monthsOf(r);
     if (typeof months === 'string') return months;
-    if (!(await this.hasFlipkart(orgId))) return 'This client has no Flipkart seller account saved; set the store name first.';
+    if (!(await this.hasFlipkart(orgId))) return 'This client has no Flipkart seller account saved yet (connected, or with a store name).';
     const settle = months.filter((m) => m >= SETTLEMENT_FROM);
     const arg = `${months[0]}:${months[months.length - 1]}`;
     void (async () => {
@@ -269,7 +269,7 @@ export class FlipkartAdsService implements OnModuleInit {
   // ───────── helpers ─────────
 
   private async hasFlipkart(orgId: string) {
-    return Boolean(await this.db.marketplaceAccount.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', storeName: { not: null } } }));
+    return Boolean(await this.db.marketplaceAccount.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', OR: [{ status: 'CONNECTED' }, { storeName: { not: null } }] } }));
   }
   private async post(orgId: string, body: string, ids: string[]) {
     const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: orgId }, select: { id: true, fileName: true, mimeType: true } }) : [];
