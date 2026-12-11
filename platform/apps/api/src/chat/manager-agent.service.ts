@@ -401,7 +401,7 @@ export class ManagerAgentService implements OnModuleInit {
       }
       const run = await this.pipelines.start(b.orgId, d.pipeline, d.marketplace, d.has_account);
       const step = stepsOf(run.pipeline, run.branch)[run.stepIndex];
-      return `Pipeline ${d.pipeline} started for ${d.marketplace}. Current step: ${step?.title}. Follow the step instructions in the facts.`;
+      return `Pipeline ${d.pipeline} started for ${d.marketplace}. Current step: ${step?.title}. Step fields (save each with pipeline_save, then pipeline_next): ${(step?.fields ?? []).map((f) => `${f.key}${f.required ? ' (required)' : ''}: ${f.label}${f.hint ? ` [${f.hint}]` : ''}`).join('; ') || 'none'}. ${step?.instructions ?? ''}`.slice(0, 3000);
     }
     if (name === 'pipeline_save') {
       const d = z.object({ pipeline: z.enum(PIPELINE_KEYS), marketplace: z.enum(['AMAZON', 'FLIPKART']), field: z.string().trim().min(1).max(40), value: z.string().max(3000) }).parse(input);
