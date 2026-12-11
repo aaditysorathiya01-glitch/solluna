@@ -256,18 +256,18 @@ export class StockService implements OnModuleInit {
   /** Staff: run now. `dry` reads Flipkart and returns the lines without changing stock. */
   async runNow(user: AuthUser, orgId: string, input: unknown) {
     await this.orgFor(user, orgId);
-    const d = parse(z.object({ what: z.enum(['orders', 'returns']), dry: z.boolean().default(false) }), input);
+    const d = parse(z.object({ what: z.enum(['orders', 'returns']), dry: z.boolean().default(false), tile: z.enum(['pendingToDispatch', 'pendingToAccept', 'pendingToPack']).optional() }), input);
     if (!this.bot.configured) throw new BadRequestException('Portal bot is not configured');
-    return this.run(orgId, d.what, `manual-${Date.now()}`, d.dry);
+    return this.run(orgId, d.what, `manual-${Date.now()}`, d.dry, d.dry ? d.tile : undefined);
   }
 
-  private async run(orgId: string, what: 'orders' | 'returns', slot: string, dry = false) {
+  private async run(orgId: string, what: 'orders' | 'returns', slot: string, dry = false, tile = 'pendingToDispatch') {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND_RUN, status: 'RUNNING', input: { what, slot, dry } } });
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);
-      const lines = what === 'orders' ? await this.readOrders(page) : await this.readReturns(page);
+      const lines = what === 'orders' ? await this.readOrders(page, tile) : await this.readReturns(page);
       const applied = dry ? 0 : await this.apply(orgId, what === 'orders' ? 'ORDER_OUT' : 'RETURN_IN', lines);
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
       if (!dry) await this.alertLow(orgId);
@@ -282,7 +282,7 @@ export class StockService implements OnModuleInit {
   }
 
   /** Orders → To Dispatch, "Order ID" view: every shipment with its order items (read only). */
-  private async readOrders(page: Page): Promise<StockLine[]> {
+  private async readOrders(page: Page, tile = 'pendingToDispatch'): Promise<StockLine[]> {
     let count: number | null = null;
     const lists: unknown[] = [];
     let more = false;
@@ -293,7 +293,7 @@ export class StockService implements OnModuleInit {
         try {
           const j = JSON.parse(body);
           const input = j.variables.input;
-          input.status = 'pendingToDispatch';
+          input.status = tile;
           if (input.shipmentParams) input.shipmentParams.dbd = null;
           input.paginationInput = { pageNum: 1, pageSize: 500 };
           return route.continue({ postData: JSON.stringify(j) });
@@ -304,10 +304,10 @@ export class StockService implements OnModuleInit {
     page.on('response', (r) => {
       if (!r.url().includes('/orchestrator/graphql')) return;
       const op = r.request().postData() ?? '';
-      if (op.includes('"GetStateCount"')) void r.json().then((j) => { const c = j?.data?.shipmentStatesCountAndBreakdown?.shipmentStatesCountMetrics?.shipmentStatesCount?.pendingToDispatch; if (typeof c === 'number') count = c; }, () => undefined);
+      if (op.includes('"GetStateCount"')) void r.json().then((j) => { const c = j?.data?.shipmentStatesCountAndBreakdown?.shipmentStatesCountMetrics?.shipmentStatesCount?.[tile]; if (typeof c === 'number') count = c; }, () => undefined);
       if (op.includes('GetShipmentListByOrderId')) void r.json().then((j) => { lists.push(j); if (j?.data?.filteredShipmentGroups?.pageInfo?.hasMore) more = true; }, () => undefined);
     });
-    await page.goto(ORDERS_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.goto(ORDERS_URL.replace('pendingToDispatch', tile), { waitUntil: 'domcontentloaded', timeout: 60_000 });
     for (let i = 0; i < 30 && count === null; i++) await page.waitForTimeout(1000);
     if (count === null) throw new Error('Flipkart orders page did not load the To Dispatch count');
     if (count === 0) return [];
