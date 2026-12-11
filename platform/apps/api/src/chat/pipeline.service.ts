@@ -230,6 +230,15 @@ export class PipelineService {
   }
 
   /** Team marks its step done. Access verification needs the marketplace account to be CONNECTED (evidence-based). */
+  /** Team removes a pipeline that is stuck or was opened by mistake. Secrets are wiped; the chat history stays. */
+  async teamCancel(user: AuthUser, orgId: string, runId: string) {
+    const run = await this.teamRun(orgId, runId);
+    if (run.status !== 'ACTIVE') throw new BadRequestException('Pipeline is not active');
+    await this.db.pipelineRun.update({ where: { id: run.id }, data: { status: 'CANCELLED', secrets: Prisma.DbNull } });
+    await this.audit.log({ actor: user, action: 'pipeline.cancelled', entity: 'PipelineRun', entityId: run.id, organizationId: orgId, before: { stepIndex: run.stepIndex, pipeline: run.pipeline, branch: run.branch } });
+    return { result: 'Pipeline cancelled.' };
+  }
+
   async teamAdvance(user: AuthUser | null, orgId: string, runId: string, input: unknown = {}) {
     let run = await this.teamRun(orgId, runId);
     const step = this.step(run);

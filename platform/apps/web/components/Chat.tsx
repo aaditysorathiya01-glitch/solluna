@@ -305,6 +305,7 @@ function PipelinesCard({ orgId }: { orgId: string }) {
                 ))}
               </div>
             )}
+            <button className="btn-ghost py-1 text-xs text-red-700" onClick={() => { if (window.confirm('Cancel this pipeline? The chat history stays.')) act(`${r.id}/cancel`, (x) => x.result); }}>Cancel pipeline</button>
             {r.step?.by === 'team' && <button className="btn-primary py-1 text-xs" onClick={() => act(`${r.id}/advance`, (x) => x.result, { fields: Object.fromEntries((r.step?.fields ?? []).map((f) => [f.key, inputs[`${r.id}.${f.key}`] ?? ''])) })}>Mark this step done</button>}
           </div>
         </div>
