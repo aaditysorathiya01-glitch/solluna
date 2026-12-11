@@ -1,0 +1,2 @@
+ALTER TABLE "StockMove" ADD COLUMN "reason" TEXT;
+ALTER TABLE "StockMove" ADD COLUMN "pricePaise" INTEGER;

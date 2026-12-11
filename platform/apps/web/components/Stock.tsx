@@ -8,6 +8,11 @@ interface Move { id: string; item: string; sku: string; units: number; kind: 'OR
 interface Run { id: string; status: string; error: string | null; what: 'orders' | 'returns'; at: string }
 interface StockView { included: boolean; items: Item[]; moves: Move[]; runs: Run[] }
 
+type Reason = 'PURCHASE' | 'OTHER_IN' | 'DAMAGED' | 'USED_OR_SALE';
+const REASONS: Record<'in' | 'out', [Reason, string][]> = {
+  in: [['PURCHASE', 'Purchase'], ['OTHER_IN', 'Other']],
+  out: [['DAMAGED', 'Fake or damaged'], ['USED_OR_SALE', 'Used or other sale']],
+};
 const KIND: Record<Move['kind'], string> = { ORDER_OUT: 'Flipkart order', RETURN_IN: 'Return received', ADJUST: 'Adjustment' };
 const when = (s: string) => new Date(s).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
@@ -19,7 +24,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [newItem, setNewItem] = useState('');
-  const [adj, setAdj] = useState<{ item: string; units: string; note: string } | null>(null);
+  const [adj, setAdj] = useState<{ item: string; qty: string; dir: 'in' | 'out'; reason: Reason; price: string; note: string } | null>(null);
   const [tab, setTab] = useState<'stock' | 'history'>('stock');
 
   if (error) return <Empty>{error}</Empty>;
@@ -66,7 +71,10 @@ export function StockArea({ orgId }: { orgId?: string }) {
 
       {pending.length > 0 && (
         <section className="card p-5">
-          <h2 className="font-display text-xl">Enter your opening stock</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-xl">Enter your opening stock</h2>
+            <button className="btn-primary" disabled={busy} onClick={saveOpening}>{busy ? 'Saving…' : 'Save opening stock'}</button>
+          </div>
           <p className="mt-1 text-sm text-ink-3">One time only. Count the units you have in hand right now (single pieces, not packs). After this, SOLLUNA keeps the balance from Flipkart orders and returns.</p>
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
             {pending.map((i) => (
@@ -76,8 +84,9 @@ export function StockArea({ orgId }: { orgId?: string }) {
               </label>
             ))}
           </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button className="btn" disabled={busy} onClick={saveOpening}>Save opening stock</button>
+          <div className="sticky bottom-0 z-10 -mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-ink/10 bg-white px-5 py-3 shadow-[0_-6px_16px_rgba(0,0,0,0.06)]">
+            <span className="text-sm text-ink-3">{Object.values(opening).filter((v) => v !== '').length} of {pending.length} items filled</span>
+            <button className="btn-primary" disabled={busy} onClick={saveOpening}>{busy ? 'Saving…' : 'Save opening stock'}</button>
           </div>
         </section>
       )}
@@ -102,7 +111,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
                     <td className="p-3 text-right">
                       <input inputMode="numeric" className="input w-20 text-right" defaultValue={i.lowAt} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v !== i.lowAt) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { lowAt: Math.round(v) } }), `Alert level for ${i.item} saved.`); }} />
                     </td>
-                    <td className="p-3 text-right"><button className="btn-ghost py-1 text-xs" onClick={() => setAdj({ item: i.item, units: '', note: '' })}>Adjust</button></td>
+                    <td className="p-3 text-right"><button className="btn-ghost py-1 text-xs" onClick={() => setAdj({ item: i.item, qty: '', dir: 'in', reason: 'PURCHASE', price: '', note: '' })}>Adjust</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -141,12 +150,28 @@ export function StockArea({ orgId }: { orgId?: string }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4" onClick={() => setAdj(null)}>
           <div className="card w-full max-w-sm space-y-3 p-5" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-display text-xl">Adjust {adj.item}</h3>
-            <p className="text-xs text-ink-3">Use + for new stock received, − for damaged or lost units.</p>
-            <input className="input" inputMode="numeric" placeholder="e.g. 50 or -3" value={adj.units} onChange={(e) => setAdj({ ...adj, units: e.target.value.replace(/[^\d-]/g, '') })} />
-            <input className="input" placeholder="Reason, e.g. new purchase" value={adj.note} onChange={(e) => setAdj({ ...adj, note: e.target.value })} />
+            <label className="block text-sm font-medium">Quantity (single pieces)
+              <input className="input mt-1" inputMode="numeric" placeholder="e.g. 50" value={adj.qty} onChange={(e) => setAdj({ ...adj, qty: e.target.value.replace(/[^\d]/g, '') })} />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {(['in', 'out'] as const).map((d) => (
+                <button key={d} type="button" onClick={() => setAdj({ ...adj, dir: d, reason: REASONS[d][0][0], note: '' })} className={`rounded-lg border px-3 py-2 text-sm font-semibold ${adj.dir === d ? (d === 'in' ? 'border-green-600 bg-green-50 text-green-800' : 'border-red-600 bg-red-50 text-red-700') : 'border-ink/15 text-ink-2'}`}>{d === 'in' ? 'Inward (+)' : 'Outward (−)'}</button>
+              ))}
+            </div>
+            <div className="space-y-1.5">
+              {REASONS[adj.dir].map(([k, label]) => (
+                <label key={k} className="flex items-center gap-2 text-sm"><input type="radio" name="reason" checked={adj.reason === k} onChange={() => setAdj({ ...adj, reason: k })} />{label}</label>
+              ))}
+            </div>
+            {(adj.reason === 'OTHER_IN' || adj.reason === 'USED_OR_SALE') && (
+              <input className="input" placeholder={adj.reason === 'OTHER_IN' ? 'Reason, e.g. gift from supplier' : 'Reason, e.g. offline sale to shop'} value={adj.note} onChange={(e) => setAdj({ ...adj, note: e.target.value })} />
+            )}
+            <label className="block text-sm font-medium">{adj.reason === 'PURCHASE' ? 'Purchase price per unit (₹)' : adj.reason === 'USED_OR_SALE' ? 'Sale price / value per unit (₹)' : 'Value per unit (₹)'}
+              <input className="input mt-1" inputMode="decimal" placeholder="e.g. 135" value={adj.price} onChange={(e) => setAdj({ ...adj, price: e.target.value.replace(/[^\d.]/g, '') })} />
+            </label>
             <div className="flex justify-end gap-2">
               <button className="btn-ghost" onClick={() => setAdj(null)}>Cancel</button>
-              <button className="btn" disabled={busy || !Number(adj.units) || adj.note.trim().length < 2} onClick={() => act(() => api(`${base}/adjust`, { method: 'POST', body: { item: adj.item, units: Number(adj.units), note: adj.note } }).then(() => setAdj(null)), 'Stock adjusted.')}>Save</button>
+              <button className="btn-primary" disabled={busy || !Number(adj.qty) || ((adj.reason === 'OTHER_IN' || adj.reason === 'USED_OR_SALE') && adj.note.trim().length < 2)} onClick={() => act(() => api(`${base}/adjust`, { method: 'POST', body: { item: adj.item, qty: Number(adj.qty), reason: adj.reason, note: adj.note.trim() || undefined, price: adj.price !== '' && Number.isFinite(Number(adj.price)) ? Number(adj.price) : undefined } }).then(() => setAdj(null)), `${adj.dir === 'in' ? 'Added' : 'Taken out'} ${adj.qty} × ${adj.item}.`)}>Save</button>
             </div>
           </div>
         </div>

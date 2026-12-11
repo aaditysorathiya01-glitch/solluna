@@ -1411,6 +1411,8 @@ model StockMove {
   ref            String
   note           String?
   counted        Boolean  @default(true) // false: before the opening stock was entered
+  reason         String? // ADJUST: PURCHASE | OTHER_IN | DAMAGED | USED_OR_SALE
+  pricePaise     Int? // ADJUST: price per unit the client entered
   at             DateTime @default(now())
 
   @@unique([organizationId, kind, ref])

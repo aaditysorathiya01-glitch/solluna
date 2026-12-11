@@ -77,7 +77,14 @@ export function parseReturns(json: unknown): StockLine[] {
 const OpeningInput = z.object({ items: z.array(z.object({ item: z.string().min(1).max(120), opening: z.number().int().min(0).max(10_000_000) })).min(1).max(1000) });
 const AddInput = z.object({ item: z.string().min(1).max(120) });
 const ItemPatch = z.object({ lowAt: z.number().int().min(0).max(1_000_000) });
-const AdjustInput = z.object({ item: z.string().min(1).max(120), units: z.number().int().min(-1_000_000).max(1_000_000).refine((n) => n !== 0), note: z.string().trim().min(2).max(300) });
+/** Manual stock change (owner, 11 Dec 2026). Inward: purchase / other. Outward: fake or damaged / used or other sale. */
+export const ADJUST_REASONS = { PURCHASE: { dir: 1, label: 'Purchase' }, OTHER_IN: { dir: 1, label: 'Other inward' }, DAMAGED: { dir: -1, label: 'Fake or damaged' }, USED_OR_SALE: { dir: -1, label: 'Used or other sale' } } as const;
+const AdjustInput = z.object({
+  item: z.string().min(1).max(120), qty: z.number().int().min(1).max(1_000_000),
+  reason: z.enum(['PURCHASE', 'OTHER_IN', 'DAMAGED', 'USED_OR_SALE']),
+  price: z.number().min(0).max(10_000_000).optional(), // ₹ per unit
+  note: z.string().trim().max(300).optional(),
+}).refine((d) => !['OTHER_IN', 'USED_OR_SALE'].includes(d.reason) || (d.note ?? '').length >= 2, { message: 'Write the reason', path: ['note'] });
 
 @Injectable()
 export class StockService implements OnModuleInit {
@@ -194,9 +201,12 @@ export class StockService implements OnModuleInit {
     const row = await this.db.stockItem.findUnique({ where: { organizationId_item: { organizationId: orgId, item } } });
     if (!row?.openingSetAt) throw new BadRequestException('Enter the opening stock for this item first');
     const now = new Date();
+    const r = ADJUST_REASONS[d.reason];
+    const units = r.dir * d.qty;
+    const note = [r.label, d.note, d.price !== undefined ? `₹${d.price}/unit` : null].filter(Boolean).join(' · ');
     await this.db.$transaction([
-      this.db.stockMove.create({ data: { organizationId: orgId, item, units: d.units, kind: 'ADJUST', ref: `adj-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`, note: `${d.note} (by ${user.type === 'CUSTOMER' ? 'client' : 'SOLLUNA'})` } }),
-      this.db.stockItem.update({ where: { id: row.id }, data: { balance: { increment: d.units }, lastMoveAt: now } }),
+      this.db.stockMove.create({ data: { organizationId: orgId, item, units, kind: 'ADJUST', reason: d.reason, pricePaise: d.price !== undefined ? Math.round(d.price * 100) : null, ref: `adj-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`, note: `${note} (by ${user.type === 'CUSTOMER' ? 'client' : 'SOLLUNA'})` } }),
+      this.db.stockItem.update({ where: { id: row.id }, data: { balance: { increment: units }, lastMoveAt: now } }),
     ]);
     await this.audit.log({ actor: user, action: 'stock.adjust', entity: 'StockItem', entityId: row.id, organizationId: orgId, after: d });
     return { ok: true };
