@@ -132,6 +132,7 @@ interface InboxRow { organizationId: string; name: string; unread: number; waiti
 
 function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
   const [rows, setRows] = useState<InboxRow[]>([]);
+  const [pane, setPane] = useState<'client' | 'owner'>('client');
   const [org, setOrg] = useState<string | null>(null);
   const [side, setSide] = useState<'request' | 'documents' | null>(null);
   const load = useCallback(() => api<InboxRow[]>('/ops/chats').then(setRows).catch(() => {}), []);
@@ -171,12 +172,13 @@ function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
             </div>
             {side === 'request' && <LogRequest orgId={org} onDone={() => setSide(null)} />}
             {side === 'documents' && <DocumentsPanel orgId={org} staff />}
-            {owner ? (
-              <div className="grid gap-4 xl:grid-cols-2">
-                <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />
-                <OwnerChat key={`owner-${org}`} orgId={org} />
+            {owner && (
+              <div className="flex gap-2" role="tablist" aria-label="Chat">
+                <button role="tab" aria-selected={pane === 'client'} className={`chip ${pane === 'client' ? 'bg-ink text-white' : ''}`} onClick={() => setPane('client')}>Client ↔ Manager</button>
+                <button role="tab" aria-selected={pane === 'owner'} className={`chip ${pane === 'owner' ? 'bg-ink text-white' : ''}`} onClick={() => setPane('owner')}>Me ↔ Manager (private)</button>
               </div>
-            ) : <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />}
+            )}
+            {owner && pane === 'owner' ? <OwnerChat key={`owner-${org}`} orgId={org} /> : <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />}
           </>
         ) : <div className="card p-10 text-center text-sm text-ink-3">Select a client conversation.</div>}
       </section>
