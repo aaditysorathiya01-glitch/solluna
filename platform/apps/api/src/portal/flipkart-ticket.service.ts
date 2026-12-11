@@ -208,9 +208,10 @@ export class FlipkartTicketService implements OnModuleInit {
   /** "Add More Files": a hidden file input if there is one, else the file chooser that "Add" opens. */
   /** Flipkart's file box takes one file at a time (seen 11 Dec 2026): one by one, and each name must show before Proceed. */
   private async attach(page: Page, files: { name: string; mimeType: string; buffer: Buffer }[]) {
+    // Flipkart shows "N Files Added" under Add More Files once each upload is taken.
     const uploadedCount = () => page.evaluate(() => {
-      // Each uploaded file shows its name next to a success tick; count names ending in a file extension.
-      return Array.from(document.querySelectorAll('span, div, p')).filter((e) => e.children.length === 0 && /\.(pdf|jpe?g|png|docx?|csv|xlsx?|xlsm|bmp)$/i.test((e.textContent ?? '').trim())).length;
+      const m = (document.body.textContent ?? '').match(/(\d+)\s+Files?\s+Added/i);
+      return m ? Number(m[1]) : 0;
     });
     let n = await uploadedCount();
     for (const f of files) {
