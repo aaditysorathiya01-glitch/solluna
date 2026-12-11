@@ -137,6 +137,8 @@ export class AdminClientsController {
   @Get('staff') staff() { return this.chat.staff(); }
 
   /** Preview only: delete a test client and all its data (type the email twice). */
+  @Post('test-clients/delete-test-runs') @HttpCode(200) @StaffOnly('SUPER_ADMIN') deleteTestRuns(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.purge.purgeTestRuns(u, body); }
+  @Post('test-clients/delete-org') @HttpCode(200) @StaffOnly('SUPER_ADMIN') deleteTestOrg(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.purge.purgeOrg(u, body); }
   @Post('test-clients/delete') @HttpCode(200) @StaffOnly('SUPER_ADMIN') deleteTestClient(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.purge.purge(u, body); }
   @Post('clients/:orgId/managers') assign(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string, @Body() body: unknown) { return this.chat.assignManager(u, orgId, body); }
 }
