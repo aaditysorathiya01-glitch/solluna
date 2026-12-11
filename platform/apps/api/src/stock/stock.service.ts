@@ -153,9 +153,14 @@ export class StockService implements OnModuleInit {
       this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 100 }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 6, select: { id: true, status: true, error: true, input: true, createdAt: true, updatedAt: true } }),
     ]);
+    // Rate per unit: the latest of the P&L purchase cost and the last Purchase adjustment price.
+    const rates = new Map<string, { paise: number; at: number }>();
+    const put = (item: string, paise: number, at: Date) => { const k = itemKey(item); const c = rates.get(k); if (!c || at.getTime() >= c.at) rates.set(k, { paise, at: at.getTime() }); };
+    for (const c of await this.db.productCost.findMany({ where: { organizationId: orgId, effectiveFrom: { lte: new Date() } }, select: { sku: true, costPaise: true, effectiveFrom: true } })) put(c.sku, c.costPaise, c.effectiveFrom);
+    for (const m of await this.db.stockMove.findMany({ where: { organizationId: orgId, reason: 'PURCHASE', pricePaise: { not: null } }, select: { item: true, pricePaise: true, at: true } })) put(m.item, m.pricePaise!, m.at);
     return {
       included,
-      items: items.map((i) => ({ ...i, low: i.openingSetAt !== null && i.balance <= i.lowAt })),
+      items: items.map((i) => ({ ...i, low: i.openingSetAt !== null && i.balance <= i.lowAt, rate: rates.has(i.item) ? rates.get(i.item)!.paise / 100 : null })),
       moves,
       runs: runs.map((r) => ({ id: r.id, status: r.status, error: r.error, what: (r.input as { what?: string }).what, lines: (r.input as { applied?: number }).applied ?? null, at: r.updatedAt })),
     };

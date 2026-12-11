@@ -1,9 +1,10 @@
 'use client';
 import { useState } from 'react';
 import { api } from '@/lib/api';
+const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 import { Empty, useApi } from './ui';
 
-interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; lastMoveAt: string | null }
+interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; rate: number | null; lastMoveAt: string | null }
 interface Move { id: string; item: string; sku: string; units: number; kind: 'ORDER_OUT' | 'RETURN_IN' | 'ADJUST'; note: string | null; counted: boolean; at: string }
 interface Run { id: string; status: string; error: string | null; what: 'orders' | 'returns'; at: string }
 interface StockView { included: boolean; items: Item[]; moves: Move[]; runs: Run[] }
@@ -101,20 +102,31 @@ export function StockArea({ orgId }: { orgId?: string }) {
         tracked.length === 0 ? <Empty>Enter the opening stock above to start tracking.</Empty> : (
           <div className="card overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">Opening</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Alert at</th><th className="p-3" /></tr></thead>
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
               <tbody>
                 {tracked.map((i) => (
                   <tr key={i.id} className="border-t border-ink/5">
                     <td className="p-3 font-medium">{i.item}</td>
-                    <td className="p-3 text-right text-ink-3">{i.opening}</td>
                     <td className={`p-3 text-right font-display text-lg ${i.balance <= 0 ? 'text-red-600' : i.low ? 'text-amber-600' : ''}`}>{i.balance}</td>
+                    <td className="p-3 text-right text-ink-2">{i.rate === null ? '—' : inr(i.rate)}</td>
                     <td className="p-3 text-right">
                       <input inputMode="numeric" className="input w-20 text-right" defaultValue={i.lowAt} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v !== i.lowAt) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { lowAt: Math.round(v) } }), `Alert level for ${i.item} saved.`); }} />
                     </td>
+                    <td className="p-3 text-right font-medium">{i.rate === null ? '—' : inr(i.balance * i.rate)}</td>
                     <td className="p-3 text-right"><button className="btn-ghost py-1 text-xs" onClick={() => setAdj({ item: i.item, qty: '', dir: 'in', reason: 'PURCHASE', price: '', note: '' })}>Adjust</button></td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-ink/15 font-semibold">
+                  <td className="p-3">Total</td>
+                  <td className="p-3 text-right">{tracked.reduce((a, i) => a + i.balance, 0)}</td>
+                  <td className="p-3" /><td className="p-3" />
+                  <td className="p-3 text-right font-display text-lg">{inr(tracked.reduce((a, i) => a + (i.rate === null ? 0 : i.balance * i.rate), 0))}</td>
+                  <td className="p-3" />
+                </tr>
+                {tracked.some((i) => i.rate === null) && <tr><td colSpan={6} className="px-3 pb-3 text-xs text-ink-3">Rate missing for {tracked.filter((i) => i.rate === null).map((i) => i.item).join(', ')}; not in the total. Add a Purchase with price, or the purchase cost in Reports.</td></tr>}
+              </tfoot>
             </table>
           </div>
         )
