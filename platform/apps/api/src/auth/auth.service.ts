@@ -108,6 +108,15 @@ export class AuthService {
   async login(input: unknown, ip?: string) {
     const d = parse(LoginSchema, input);
     const user = await this.db.user.findUnique({ where: { email: d.email } });
+    // A client created by the admin with only an email (owner, 11 Dec 2026): the first sign-in proves the email with
+    // the emailed code, and the password typed now becomes the account's password.
+    if (user && user.type === 'CUSTOMER' && !user.passwordHash && user.isActive) {
+      if (d.password.length < 8) throw new BadRequestException('First sign-in: choose a password of at least 8 characters');
+      await this.emailCode(user, d.code, ip);
+      await this.db.user.update({ where: { id: user.id }, data: { passwordHash: await bcrypt.hash(d.password, 12), emailVerified: user.emailVerified ?? new Date(), lastLoginAt: new Date() } });
+      await this.audit.log({ actor: null, action: 'auth.first_login', entity: 'User', entityId: user.id, organizationId: user.organizationId, ip });
+      return this.issue(user.id);
+    }
     // Same error for unknown email / wrong password / disabled to avoid account enumeration.
     const ok = user?.passwordHash && user.isActive && (await bcrypt.compare(d.password, user.passwordHash));
     if (!user || !ok) {

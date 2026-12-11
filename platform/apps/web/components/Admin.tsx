@@ -72,9 +72,31 @@ function ClientsPanel({ onFlash }: { onFlash: (m: FlashMsg) => void }) {
   const [q, setQ] = useState('');
   const [detail, setDetail] = useState<string | null>(null);
   const rows = (list.data ?? []).filter((c) => !q || `${c.name} ${c.legalName} ${c.contactEmail} ${c.gstin ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const [creating, setCreating] = useState(false);
   return (
     <div className="space-y-3">
-      <input className="input max-w-sm" placeholder="Search name, email, GSTIN" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search clients" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <input className="input max-w-sm" placeholder="Search name, email, GSTIN" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search clients" />
+        <button className="btn-primary py-1.5 text-sm" onClick={() => setCreating(true)}>Create client</button>
+      </div>
+      {creating && (
+        <Modal title="Create client (email only)" onClose={() => setCreating(false)}>
+          <form className="space-y-3" onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              const r = await api<{ message: string }>('/admin/clients/invite', { method: 'POST', body: formBody(e.currentTarget) });
+              onFlash({ kind: 'ok', text: r.message }); setCreating(false); list.reload();
+            } catch (err) { onFlash({ kind: 'err', text: errText(err) }); }
+          }}>
+            <p className="text-sm text-ink-3">Only the client's email is needed. No code is sent now. When the client signs in with this email for the first time, they get a 6-digit code by email and the password they type becomes theirs; then they continue onboarding.</p>
+            <div><label className="label" htmlFor="ic-email">Client email</label><input className="input" id="ic-email" name="email" type="email" required placeholder="client@gmail.com" /></div>
+            <div><label className="label" htmlFor="ic-name">Business name (optional)</label><input className="input" id="ic-name" name="businessName" placeholder="Super Soft Care Products Pvt Ltd" /></div>
+            <div><label className="label" htmlFor="ic-fk">Flipkart store name (optional)</label><input className="input" id="ic-fk" name="flipkartStore" placeholder="As shown top right in Seller Hub" /></div>
+            <div><label className="label" htmlFor="ic-amz">Amazon store name (optional)</label><input className="input" id="ic-amz" name="amazonStore" /></div>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setCreating(false)}>Cancel</button><button className="btn-primary">Create</button></div>
+          </form>
+        </Modal>
+      )}
       <div className="card overflow-x-auto">
         <table className="w-full min-w-[860px] text-sm">
           <thead><tr className="border-b border-ink/10 text-left text-xs uppercase tracking-wider text-ink-3"><th className="p-3">Client</th><th>Plan</th><th>Renews / ends</th><th>Manager</th><th>Open</th><th>Status</th><th /></tr></thead>

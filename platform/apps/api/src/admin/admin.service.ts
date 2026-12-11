@@ -44,6 +44,32 @@ export class AdminService {
 
   // ───────── Clients ─────────
 
+  /**
+   * Owner, 11 Dec 2026: the super admin creates a client with only an email (temporary account, no OTP now, no email
+   * sent). The client's FIRST sign-in with that email asks for the emailed code and the password they type becomes
+   * theirs; then they continue onboarding as usual. Business name and store names are optional helpers.
+   */
+  async inviteClient(actor: AuthUser, input: unknown) {
+    const d = parse(z.object({
+      email: z.string().trim().toLowerCase().email(),
+      businessName: z.string().trim().max(200).optional(),
+      flipkartStore: z.string().trim().max(200).optional(),
+      amazonStore: z.string().trim().max(200).optional(),
+    }), input);
+    if (await this.db.user.findUnique({ where: { email: d.email } })) throw new BadRequestException('An account with this email already exists');
+    const name = d.businessName || d.email.split('@')[0];
+    const org = await this.db.$transaction(async (tx) => {
+      const o = await tx.organization.create({ data: { legalName: name, brandName: d.businessName ?? null, contactEmail: d.email, contactPhone: '' } });
+      await tx.conversation.create({ data: { organizationId: o.id } });
+      await tx.user.create({ data: { type: 'CUSTOMER', email: d.email, name, organizationId: o.id } }); // no password until the first sign-in
+      if (d.flipkartStore) await tx.marketplaceAccount.create({ data: { organizationId: o.id, marketplace: 'FLIPKART', storeName: d.flipkartStore } });
+      if (d.amazonStore) await tx.marketplaceAccount.create({ data: { organizationId: o.id, marketplace: 'AMAZON', storeName: d.amazonStore } });
+      await this.audit.log({ actor, action: 'client.invited', entity: 'Organization', entityId: o.id, organizationId: o.id, after: { email: d.email, flipkartStore: d.flipkartStore, amazonStore: d.amazonStore } }, tx);
+      return o;
+    });
+    return { id: org.id, email: d.email, message: `Client created. Ask them to sign in at the website with ${d.email} and a password of their choice: the first sign-in emails them a code, then that password is theirs.` };
+  }
+
   async clients() {
     const orgs = await this.db.organization.findMany({
       orderBy: { createdAt: 'desc' },

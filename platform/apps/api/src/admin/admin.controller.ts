@@ -21,6 +21,7 @@ export class AdminController {
 
   @Get('overview') overview() { return this.admin.overview(); }
   @Get('client-list') clients() { return this.admin.clients(); }
+  @Post('clients/invite') @StaffOnly('SUPER_ADMIN') invite(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.admin.inviteClient(u, body); }
   @Get('clients/:orgId/detail') client(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string) { return this.admin.client(u, orgId); }
   @Patch('clients/:orgId/suspension') suspend(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string, @Body() body: unknown) { return this.admin.suspend(u, orgId, body); }
   @Get('team') team() { return this.admin.team(); }
