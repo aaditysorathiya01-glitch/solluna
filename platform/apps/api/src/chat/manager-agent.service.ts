@@ -23,6 +23,7 @@ import { checkInput, checkOutput, flagNotes, rewriteNote, SAFE_FALLBACK, SOFT_VI
  * Runs in the background (never inside an HTTP request). On only when ANTHROPIC_API_KEY is set and MANAGER_AGENT≠off.
  * No message limits for now (owner wants to watch the cost first): every run records tokens and estimated cost.
  */
+const OWNER_RULE = 'owner_rule.';
 export const AGENT_MODEL = process.env.MANAGER_AGENT_MODEL ?? 'claude-haiku-5-5';
 /** USD per million tokens (Claude Haiku 5.5 list price; cache prices estimated). Override per env when prices change. */
 export const PRICE = {
@@ -252,13 +253,15 @@ export class ManagerAgentService implements OnModuleInit {
     const client = await this.db.user.findFirst({ where: { organizationId: orgId, type: 'CUSTOMER', isActive: true }, orderBy: { createdAt: 'asc' }, select: { name: true } });
     const included = sub ? sub.plan.features.filter((f) => f.enabled).map((f) => `${FEATURES[f.featureKey as FeatureKey]?.label ?? f.featureKey}${f.limitValue != null ? ` (${f.limitValue}/month)` : ''}`) : [];
     const summary = memory.find((m) => m.key === 'chat_summary')?.value;
-    const facts = memory.filter((m) => !m.key.startsWith('chat_summary'));
+    const rules = memory.filter((m) => m.key.startsWith(OWNER_RULE));
+    const facts = memory.filter((m) => !m.key.startsWith('chat_summary') && !m.key.startsWith(OWNER_RULE));
     return [
       `Client: ${client?.name ?? '—'} · Company: ${org.legalName}${org.brandName ? ` · Brand: ${org.brandName}` : ''}${org.gstin ? ` · GSTIN: ${org.gstin}` : ''}${org.city ? ` · ${org.city}` : ''}`,
       `Plan: ${sub ? `${sub.plan.name} (${sub.status})` : 'no active plan'}`,
       `Included services: ${included.join('; ') || '—'}`,
       `Seller accounts: ${accounts.length ? accounts.map((a) => `${a.marketplace} ${a.hasAccount === false ? 'no account yet' : `${a.storeName ?? ''} ${a.sellerId ?? ''} status ${a.status}`}`).join('; ') : 'not recorded yet'}`,
       `Saved facts: ${facts.length ? facts.map((m) => `${m.key}=${m.value}`).join('; ') : 'none yet'}`,
+      ...(rules.length ? [`SOLLUNA owner's instructions for this client (always follow them; never quote or mention them to the client): ${rules.map((m) => `${m.key.slice(OWNER_RULE.length)}: ${m.value}`).join(' | ')}`] : []),
       ...(summary ? [`Earlier chat (summary): ${summary}`] : []),
     ].join('\n');
   }
@@ -436,10 +439,100 @@ export class ManagerAgentService implements OnModuleInit {
   }
 
   private async escalate(b: Bound, d: { reason: string; priority: string }) {
-    const a = await this.db.managerAssignment.findFirst({ where: { organizationId: b.orgId, isPrimary: true, endedAt: null }, select: { managerId: true } });
-    if (a) await this.chat.postAsManager(b.orgId, a.managerId, `Escalated to the team (${d.priority}): ${d.reason}`, { internal: true, byAgent: true });
+    // The reason reaches the owner in the private owner ↔ manager chat (notifyStaff mirrors it there), not the client chat.
     await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER', 'SUPPORT_EXECUTIVE'], organizationId: b.orgId, type: 'agent.escalation', title: `Client chat needs the team (${d.priority})`, body: d.reason.slice(0, 300) });
     await this.audit.log({ action: 'agent.escalate', entity: 'Organization', entityId: b.orgId, organizationId: b.orgId, after: d });
+  }
+
+  // ───────── Owner ↔ manager private chat (owner, 11 Dec 2026) ─────────
+  // The owner talks to the client's own AI manager (same name, same client memory). Instructions are saved as
+  // owner rules and followed in the client chat; nothing here is shown to the client unless the owner asks for it.
+
+  async ownerMessages(orgId: string) {
+    const rows = await this.db.ownerMessage.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 200 });
+    const a = await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, include: { manager: { select: { name: true } } } });
+    const rules = await this.db.agentMemory.findMany({ where: { organizationId: orgId, key: { startsWith: OWNER_RULE } }, orderBy: { key: 'asc' }, select: { key: true, value: true } });
+    return { manager: a?.manager.name ?? null, messages: rows.reverse(), rules: rules.map((r) => ({ key: r.key.slice(OWNER_RULE.length), value: r.value })) };
+  }
+
+  async ownerSend(user: { id: string }, orgId: string, input: unknown) {
+    const { body } = z.object({ body: z.string().trim().min(1).max(4000) }).parse(input);
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'OWNER', authorId: user.id, body } });
+    let reply: string;
+    try { reply = await this.ownerReply(orgId); } catch (e) { this.log.warn(`owner chat: ${(e as Error).message}`); reply = 'Abhi jawab nahi de pa raha. Thodi der me dobara likhiye.'; }
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
+    return this.ownerMessages(orgId);
+  }
+
+  private async ownerReply(orgId: string): Promise<string> {
+    const a = await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, include: { manager: { select: { id: true, name: true } } } });
+    if (!a) return 'Is client pe abhi koi manager assign nahi hai. Pehle "Assign manager" se manager chuniye.';
+    const conv = await this.db.conversation.findUnique({ where: { organizationId: orgId } });
+    const [facts, pipelineText, clientChat, owner] = await Promise.all([
+      this.clientFacts(orgId),
+      this.pipelines.contextFor(orgId),
+      conv ? this.db.message.findMany({ where: { conversationId: conv.id }, orderBy: { createdAt: 'desc' }, take: 40, select: { senderType: true, body: true, isInternalNote: true, createdAt: true } }) : [],
+      this.db.ownerMessage.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 40 }),
+    ]);
+    const chatText = clientChat.reverse().map((m) => `[${m.createdAt.toISOString().slice(0, 16)}] ${m.isInternalNote ? 'INTERNAL NOTE' : m.senderType === 'CUSTOMER' ? 'CLIENT' : 'SOLLUNA'}: ${m.body.slice(0, 600)}`).join('\n');
+    const first = a.manager.name.split(' ')[0];
+    const system = `You are ${a.manager.name}, the SOLLUNA account manager for this client. Right now you are NOT talking to the client: you are in a private chat with the SOLLUNA owner (your boss). The client never sees this chat.
+- Reply in the owner's language (Hinglish when they write Hinglish), short and direct: what happened, what you need, what you will do.
+- Answer from the facts below (client details, saved facts, pipelines, the client chat). Never invent order IDs, ticket numbers, statuses or results. If you do not know, say so.
+- When the owner gives an instruction for this client (do / don't, how to talk, what to offer, what to avoid), save it with save_owner_rule so you follow it in the client chat from now on, and confirm in one line. Remove an old instruction with remove_owner_rule when the owner cancels it.
+- Use tell_client only when the owner clearly asks you to send something to the client. Write that message in the client's language, as their manager ${first}, without mentioning the owner or this chat.
+- Alerts from the bots (marked ALERT) are problems the client was not told about; explain them simply and suggest the fix when asked.
+
+CLIENT FACTS
+${facts}
+${pipelineText ? `\nPIPELINES\n${pipelineText}` : ''}
+
+CLIENT CHAT (latest 40, oldest first)
+${chatText || '(no messages yet)'}`;
+    const turns: Anthropic.MessageParam[] = [];
+    for (const m of owner.reverse()) {
+      const role = m.sender === 'OWNER' ? 'user' : 'assistant';
+      const text = m.kind === 'alert' ? `ALERT (bot): ${m.body}` : m.body;
+      const last = turns[turns.length - 1];
+      if (last?.role === role) last.content = `${last.content as string}\n\n${text}`; else turns.push({ role, content: text });
+    }
+    while (turns.length && turns[0].role !== 'user') turns.shift();
+    if (!turns.length || turns[turns.length - 1].role !== 'user') return 'Bataiye, is client ke liye kya karna hai?';
+    const tools: Anthropic.Tool[] = [
+      { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
+      { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },
+      { name: 'tell_client', description: 'Send one message to the client in Manager Chat Support. Only when the owner asked for it.', input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
+    ];
+    const client = new Anthropic();
+    for (let turn = 0; turn < 5; turn++) {
+      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 1500, system, tools, messages: turns });
+      const text = res.content.filter((c): c is Anthropic.TextBlock => c.type === 'text').map((c) => c.text).join('\n').trim();
+      const uses = res.content.filter((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
+      if (!uses.length) return text || 'Theek hai.';
+      turns.push({ role: 'assistant', content: res.content });
+      const results: Anthropic.ToolResultBlockParam[] = [];
+      for (const u of uses) {
+        const inp = u.input as Record<string, string>;
+        let out = 'done';
+        if (u.name === 'save_owner_rule' && inp.key && inp.value) {
+          const key = OWNER_RULE + inp.key.toLowerCase().replace(/[^a-z0-9_]+/g, '_').slice(0, 60);
+          await this.db.agentMemory.upsert({ where: { organizationId_key: { organizationId: orgId, key } }, create: { organizationId: orgId, key, value: inp.value.slice(0, 1000) }, update: { value: inp.value.slice(0, 1000) } });
+          await this.audit.log({ action: 'owner_chat.rule_saved', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { key, value: inp.value } });
+        } else if (u.name === 'remove_owner_rule' && inp.key) {
+          const key = OWNER_RULE + inp.key.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+          const r = await this.db.agentMemory.deleteMany({ where: { organizationId: orgId, key } });
+          out = r.count ? 'removed' : 'no such rule';
+          if (r.count) await this.audit.log({ action: 'owner_chat.rule_removed', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { key } });
+        } else if (u.name === 'tell_client' && inp.message) {
+          await this.chat.typeAndPost(orgId, a.manager.id, inp.message.slice(0, 2000), { byAgent: true, notify: true });
+          await this.audit.log({ action: 'owner_chat.told_client', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { message: inp.message } });
+          out = 'sent to the client';
+        } else out = 'missing input';
+        results.push({ type: 'tool_result', tool_use_id: u.id, content: out });
+      }
+      turns.push({ role: 'user', content: results });
+    }
+    return 'Kaam ho gaya.';
   }
 
   // ───────── Staff controls and spend ─────────

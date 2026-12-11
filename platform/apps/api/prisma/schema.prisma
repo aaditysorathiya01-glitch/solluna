@@ -1367,3 +1367,17 @@ model BotProfile {
   value     String
   updatedAt DateTime @updatedAt
 }
+
+/// Private chat between the SOLLUNA owner and a client's AI manager (owner, 11 Dec 2026). Never shown to the client.
+/// MANAGER messages are the manager's replies and the bots' alerts for this client; OWNER messages are the owner's instructions.
+model OwnerMessage {
+  id             String   @id @default(cuid())
+  organizationId String
+  sender         String // OWNER | MANAGER
+  kind           String   @default("chat") // chat | alert
+  authorId       String?
+  body           String
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+}

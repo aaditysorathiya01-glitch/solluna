@@ -5,6 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { Logo } from './Logo';
 import { Status } from './Dashboard';
 import { ChatPanel, DocumentsPanel } from './Chat';
+import { OwnerChat } from './OwnerChat';
 import { OpsReporting } from './Reporting';
 import { OpsTickets } from './Tickets';
 import { OpsClients } from './OpsClients';
@@ -99,7 +100,7 @@ export function Ops() {
           <button key={v} onClick={() => setView(v)} className={view === v ? 'btn-primary py-1.5 text-xs' : 'btn-ghost py-1.5 text-xs'}>{label}</button>
         ))}
       </nav>
-      {view === 'tickets' ? <OpsTickets staff={staffList} /> : view === 'clients' ? <OpsClients /> : view === 'admin' ? <AdminConsole role={role} /> : view === 'payments' ? <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6"><h1 className="mb-4 font-display text-2xl">Payments</h1><PaymentsPanel /></main> : view === 'settings' ? <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6"><Flash msg={flash} onClose={() => setFlash(null)} /><AccountSettings me={full} onDone={(m) => { setFlash(m); api<MeFull>('/auth/me').then(setFull).catch(() => undefined); }} /></main> : view === 'reports' ? <OpsReporting /> : view === 'inbox' ? <Inbox canAssign={['SUPER_ADMIN', 'OPERATIONS_MANAGER'].includes(me.staffRole)} /> : (
+      {view === 'tickets' ? <OpsTickets staff={staffList} /> : view === 'clients' ? <OpsClients /> : view === 'admin' ? <AdminConsole role={role} /> : view === 'payments' ? <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6"><h1 className="mb-4 font-display text-2xl">Payments</h1><PaymentsPanel /></main> : view === 'settings' ? <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6"><Flash msg={flash} onClose={() => setFlash(null)} /><AccountSettings me={full} onDone={(m) => { setFlash(m); api<MeFull>('/auth/me').then(setFull).catch(() => undefined); }} /></main> : view === 'reports' ? <OpsReporting /> : view === 'inbox' ? <Inbox canAssign={['SUPER_ADMIN', 'OPERATIONS_MANAGER'].includes(me.staffRole)} owner={role === 'SUPER_ADMIN'} /> : (
       <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <section>
           <div className="mb-3 flex items-center justify-between"><h1 className="font-display text-2xl">Task queue</h1><button className="btn-ghost py-1.5 text-xs" onClick={loadQueue}>Refresh</button></div>
@@ -129,7 +130,7 @@ export function Ops() {
 
 interface InboxRow { organizationId: string; name: string; unread: number; waitingMinutes: number; overdue: boolean; managers: { id: string; name: string }[]; last: { body: string; senderType: string; createdAt: string } | null }
 
-function Inbox({ canAssign }: { canAssign: boolean }) {
+function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
   const [rows, setRows] = useState<InboxRow[]>([]);
   const [org, setOrg] = useState<string | null>(null);
   const [side, setSide] = useState<'request' | 'documents' | null>(null);
@@ -170,7 +171,12 @@ function Inbox({ canAssign }: { canAssign: boolean }) {
             </div>
             {side === 'request' && <LogRequest orgId={org} onDone={() => setSide(null)} />}
             {side === 'documents' && <DocumentsPanel orgId={org} staff />}
-            <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />
+            {owner ? (
+              <div className="grid gap-4 xl:grid-cols-2">
+                <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />
+                <OwnerChat key={`owner-${org}`} orgId={org} />
+              </div>
+            ) : <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />}
           </>
         ) : <div className="card p-10 text-center text-sm text-ink-3">Select a client conversation.</div>}
       </section>

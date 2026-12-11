@@ -80,6 +80,8 @@ export class DispatcherService {
     const roleUsers = opts.roles?.length
       ? await this.db.user.findMany({ where: { type: 'STAFF', isActive: true, staffRole: { in: opts.roles as never } }, select: { id: true } })
       : [];
+    // Anything the team is told about one client also lands in the owner ↔ manager chat for that client (owner, 11 Dec 2026).
+    if (opts.organizationId) await this.db.ownerMessage.create({ data: { organizationId: opts.organizationId, sender: 'MANAGER', kind: 'alert', body: `${opts.title}: ${opts.body}`.slice(0, 4000) } }).catch(() => undefined);
     const ids = [...new Set([...(opts.userIds ?? []), ...roleUsers.map((u) => u.id)])];
     if (!ids.length) return 0;
     await this.db.notification.createMany({ data: ids.map((userId) => ({ userId, organizationId: opts.organizationId ?? null, type: opts.type, title: opts.title, body: opts.body })) });
