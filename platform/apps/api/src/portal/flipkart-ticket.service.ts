@@ -210,8 +210,12 @@ export class FlipkartTicketService implements OnModuleInit {
   private async attach(page: Page, files: { name: string; mimeType: string; buffer: Buffer }[]) {
     // Flipkart shows "N Files Added" under Add More Files once each upload is taken.
     const uploadedCount = () => page.evaluate(() => {
-      const m = (document.body.textContent ?? '').match(/(\d+)\s+Files?\s+Added/i);
-      return m ? Number(m[1]) : 0;
+      // One file: its name shows after "Add More Files". Two or more: "N Files Added".
+      const t = document.body.textContent ?? '';
+      const m = t.match(/(\d+)\s+Files?\s+Added/i);
+      if (m) return Number(m[1]);
+      const i = t.indexOf('Add More Files');
+      return i >= 0 && /\.(pdf|jpe?g|png|docx?|csv|xlsx?|xlsm|bmp)/i.test(t.slice(i, i + 300)) ? 1 : 0;
     });
     let n = await uploadedCount();
     for (const f of files) {
