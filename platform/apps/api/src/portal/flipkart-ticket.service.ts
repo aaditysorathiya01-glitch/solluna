@@ -206,14 +206,19 @@ export class FlipkartTicketService implements OnModuleInit {
   }
 
   /** "Add More Files": a hidden file input if there is one, else the file chooser that "Add" opens. */
+  /** Flipkart's file box takes one file at a time (seen 11 Dec 2026): one by one, and each name must show before Proceed. */
   private async attach(page: Page, files: { name: string; mimeType: string; buffer: Buffer }[]) {
-    const input = page.locator('input[type="file"]');
-    if (await input.count()) await input.last().setInputFiles(files, { timeout: 15_000 });
-    else {
-      const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 15_000 }), page.getByRole('button', { name: /^add$/i }).first().click()]);
-      await chooser.setFiles(files);
+    for (const f of files) {
+      const input = page.locator('input[type="file"]');
+      if (await input.count()) await input.last().setInputFiles([f], { timeout: 15_000 });
+      else {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 15_000 }), page.getByRole('button', { name: /^add$/i }).first().click()]);
+        await chooser.setFiles([f]);
+      }
+      const shown = page.getByText(f.name.length > 30 ? f.name.slice(0, 30) : f.name, { exact: false }).first();
+      await shown.waitFor({ timeout: 20_000 }).catch(() => { throw new Error(`Flipkart did not take the file ${f.name} (type or size not accepted?)`); });
+      await page.waitForTimeout(2500);
     }
-    await page.waitForTimeout(3000 + 1500 * files.length);
   }
 
   // ───────── Ticket replies (owner, 9 Dec 2026): every day at 10 AM and 6 PM IST ─────────
