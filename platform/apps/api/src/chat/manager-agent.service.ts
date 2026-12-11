@@ -45,6 +45,8 @@ const MAX_TURNS = 6;
 
 const MEMORY_KEY = z.string().trim().min(1).max(60).regex(/^[a-z0-9_.-]+$/i);
 type Bound = { orgId: string; runId: string };
+/** Client-chat tools the manager may also run from the owner chat (owner, 11 Dec 2026: every taught skill for every manager). */
+const OWNER_WORK_TOOLS = ['start_pipeline', 'pipeline_save', 'pipeline_next', 'get_ca_files'];
 
 @Injectable()
 export class ManagerAgentService implements OnModuleInit {
@@ -490,6 +492,9 @@ export class ManagerAgentService implements OnModuleInit {
 - Use tell_client only when the owner clearly asks you to send something to the client. Write that message in the client's language, as their manager ${first}, without mentioning the owner or this chat.
 - Alerts from the bots (marked ALERT) are problems the client was not told about; explain them simply and suggest the fix when asked.
 - Skills you can run for this client when the owner asks (the result arrives in this chat, never in the client chat):
+  • Every client service you run in the client chat (Flipkart/Amazon support ticket or case, brand approval, catalog mapping, new listing, seller account registration, CA documents) also works from here: start_pipeline, then save the step fields from what the owner tells you with pipeline_save, then pipeline_next. The bots do the portal work exactly as in the client chat. Ask the owner (not the client) for missing step fields.
+  • get_ca_files: the CA files (GSTR, Sales, TDS / Amazon MTR) of a month.
+  • build_pl_report: monthly profit & loss for a range of months (downloads the missing months from Flipkart / Amazon, same as the client's period picker).
   • download_flipkart_reports: Flipkart Reports Centre (Orders, Settled Transactions, GSTR return, Sales, TDS) for a range of months, one file per month; months already downloaded are reused. "Last N months" means the N complete months before the current month.
   • download_flipkart_listing_file: Flipkart Seller Hub → Listings → Active → Downloads → Download Listing File, wait until Flipkart builds it, then download it here. Use it when the owner asks for the listing file / listing sheet / all listings of this client on Flipkart.
 - When the owner asks for marketplace work, run the matching skill yourself straight away; do not offer to ask the client for files the bot can download. If no skill above covers it, say plainly that this skill is not built yet (the owner can teach it), never that you are not allowed.
@@ -528,6 +533,8 @@ ${chatText || '(no messages yet)'}`;
       if (blocks.length) last.content = [...blocks, { type: 'text', text: last.content as string }];
     }
     const tools: Anthropic.Tool[] = [
+      ...TOOLS.filter((t) => OWNER_WORK_TOOLS.includes(t.name)),
+      { name: 'build_pl_report', description: 'Build the profit & loss report of this client for a range of months; months not downloaded yet are fetched from the marketplace first.', input_schema: { type: 'object', additionalProperties: false, required: ['marketplace', 'from_month', 'to_month'], properties: { marketplace: { type: 'string', enum: ['FLIPKART', 'AMAZON', 'ALL'] }, from_month: { type: 'string' }, to_month: { type: 'string' } } } },
       { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
       { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },
       { name: 'download_flipkart_listing_file', description: "Download this client's Flipkart Active listing file and post it in this owner chat (takes 2–10 minutes; the file arrives as a separate message).", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
@@ -535,7 +542,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'tell_client', description: 'Send one message to the client in Manager Chat Support. Only when the owner asked for it.', input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
     ];
     const client = new Anthropic();
-    for (let turn = 0; turn < 5; turn++) {
+    for (let turn = 0; turn < 8; turn++) {
       const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 1500, system, tools, messages: turns });
       const text = res.content.filter((c): c is Anthropic.TextBlock => c.type === 'text').map((c) => c.text).join('\n').trim();
       const uses = res.content.filter((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
@@ -545,7 +552,14 @@ ${chatText || '(no messages yet)'}`;
       for (const u of uses) {
         const inp = u.input as Record<string, string>;
         let out = 'done';
-        if (u.name === 'save_owner_rule' && inp.key && inp.value) {
+        if (OWNER_WORK_TOOLS.includes(u.name)) {
+          try { out = await this.useTool({ orgId, runId: 'owner-chat' }, u.name, u.input); } catch (e) { out = `Error: ${(e as Error).message}`; }
+          await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, input: u.input as Prisma.InputJsonValue, result: out.slice(0, 200) } });
+        } else if (u.name === 'build_pl_report') {
+          const job = this.ownerActions.get('pl_report');
+          out = job ? await job(orgId, u.input) : 'This skill is not available on this server.';
+          await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: 'pl_report', input: u.input as Prisma.InputJsonValue, result: out.slice(0, 200) } });
+        } else if (u.name === 'save_owner_rule' && inp.key && inp.value) {
           const key = OWNER_RULE + inp.key.toLowerCase().replace(/[^a-z0-9_]+/g, '_').slice(0, 60);
           await this.db.agentMemory.upsert({ where: { organizationId_key: { organizationId: orgId, key } }, create: { organizationId: orgId, key, value: inp.value.slice(0, 1000) }, update: { value: inp.value.slice(0, 1000) } });
           await this.audit.log({ action: 'owner_chat.rule_saved', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { key, value: inp.value } });

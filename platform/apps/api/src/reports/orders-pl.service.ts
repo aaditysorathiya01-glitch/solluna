@@ -58,6 +58,21 @@ export class OrdersPlService implements OnModuleInit {
 
   onModuleInit() {
     setInterval(() => this.tick().catch((e) => this.log.error(e)), 3000).unref();
+    this.agent.ownerActions.set('pl_report', (orgId, input) => this.ownerPl(orgId, input));
+  }
+
+  /** Owner chat skill: build (download if missing) the P&L for a range of months, same as the client's period picker. */
+  async ownerPl(orgId: string, input: unknown): Promise<string> {
+    const d = z.object({ marketplace: z.enum(['FLIPKART', 'AMAZON', 'ALL']), from_month: z.string().regex(/^\d{4}-\d{2}$/), to_month: z.string().regex(/^\d{4}-\d{2}$/) }).safeParse(input);
+    if (!d.success) return 'Need marketplace (FLIPKART, AMAZON or ALL) and from_month / to_month as YYYY-MM.';
+    const sys: AuthUser = { id: 'owner-chat', type: 'STAFF', staffRole: 'SUPER_ADMIN', organizationId: null, email: '', name: 'Owner chat' };
+    const q = { from: `${d.data.from_month}-01`, to: `${d.data.to_month}-${String(lastDay(d.data.to_month)).padStart(2, '0')}`, mp: d.data.marketplace };
+    try {
+      const c = await this.requestMonths(sys, orgId, q);
+      const part = (k: string, v: string[]) => (v.length ? `${k}: ${v.join(', ')}` : '');
+      return [part('Ready on the Reports page', c.ready), part('Being downloaded now (about 5–10 min each, one month after another)', [...c.fetching, ...c.missing]), part('Built, waiting for publish', c.review), part('No orders', c.empty), part('Failed earlier', c.failed), c.pending ? `Not settled yet: ${c.pending}` : '']
+        .filter(Boolean).join('. ') || 'No settled month in that range for the connected marketplaces.';
+    } catch (e) { return `Could not start: ${(e as Error).message}`; }
   }
 
   async start(user: AuthUser, orgId: string, period: string, input: unknown) {
