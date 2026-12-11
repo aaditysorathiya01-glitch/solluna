@@ -32,6 +32,9 @@ export class BillingController {
   @StaffOnly('SUPER_ADMIN') @Get('admin/promo-codes')
   promos() { return this.billing.listPromos(); }
 
+  @StaffOnly('SUPER_ADMIN') @Post('admin/clients/:orgId/free-trial') @HttpCode(200)
+  ownerFreeTrial(@CurrentUser() user: AuthUser, @Param('orgId') orgId: string, @Body() body: unknown) { return this.billing.ownerFreeTrial(user, orgId, body); }
+
   @StaffOnly('SUPER_ADMIN') @Post('admin/promo-codes')
   createPromo(@CurrentUser() user: AuthUser, @Body() body: unknown) { return this.billing.createPromo(user, body); }
 

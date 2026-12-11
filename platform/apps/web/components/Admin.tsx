@@ -163,6 +163,12 @@ function ClientDetail({ id, staff, onClose, onFlash }: { id: string; staff: { id
               <select name="planCode" className="input" defaultValue={x.invitedPlanCode ?? ''} aria-label="Plan for this client" required><option value="">Choose plan</option><option value="RESELLER">Reseller · ₹1,999</option><option value="GROWTH">Growth · ₹4,999</option><option value="PREMIUM">Premium · ₹9,999</option></select>
               <button className="btn-ghost whitespace-nowrap py-1.5 text-xs">Save plan</button>
             </form>)}
+          {!x.subscriptions.some((s) => ['ACTIVE', 'GRACE_PERIOD', 'PAST_DUE'].includes(s.status)) && (
+            <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); const b = formBody(e.currentTarget); if (!confirm(`Start ${b.planCode} free for this client with promo ${b.promoCode}? No payment, no invoice.`)) return; act(() => api(`/billing/admin/clients/${id}/free-trial`, { method: 'POST', body: b }), 'Plan started free with the promo code.'); }}>
+              <select name="planCode" className="input" defaultValue={x.invitedPlanCode ?? ''} aria-label="Plan to start free" required><option value="">Plan</option><option value="RESELLER">Reseller</option><option value="GROWTH">Growth</option><option value="PREMIUM">Premium</option></select>
+              <input name="promoCode" className="input uppercase" placeholder="100% promo code" aria-label="100% promo code" required />
+              <button className="btn-ghost whitespace-nowrap py-1.5 text-xs">Start free trial</button>
+            </form>)}
         </div>
         <div><p className="label">Invoices</p>{x.invoices.map((i) => <p key={i.id}><Link className="underline" href={`/invoices/${i.id}?staff=1`} target="_blank">{i.number}</Link> · {inrExact(i.amountPaise)} · {d(i.issuedAt)}</p>)}{!x.invoices.length && <p className="text-ink-3">None</p>}</div>
         <div className="rounded-xl border border-red-200 p-4">

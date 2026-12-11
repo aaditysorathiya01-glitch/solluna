@@ -338,8 +338,23 @@ export class BillingService {
   }
 
   /** 100% promo: the plan starts without a payment (no gateway, no invoice). Audited as promo.free_activation. */
-  private async activateFree(user: AuthUser, plan: { id: string; code: string; name: string; pricePaise: number }, promo: { id: string; code: string }, discountPaise: number) {
-    const orgId = user.organizationId!;
+  /**
+   * Owner's free trial (owner, 11 Dec 2026): the super admin applies a 100% promo code for a client from the admin panel,
+   * no client step. The client has not accepted the Terms here, so none is recorded on the subscription.
+   */
+  async ownerFreeTrial(user: AuthUser, orgId: string, input: unknown) {
+    const d = parse(z.object({ planCode: z.enum(['RESELLER', 'GROWTH', 'PREMIUM']), promoCode: z.string().trim().toUpperCase().min(4).max(40) }), input);
+    const org = await this.db.organization.findUnique({ where: { id: orgId }, select: { id: true } });
+    if (!org) throw new BadRequestException('Client not found');
+    const plan = await this.db.plan.findUniqueOrThrow({ where: { code: d.planCode } });
+    const promo = await this.validPromo(orgId, d.promoCode, plan.code);
+    const discountPaise = Math.round((plan.pricePaise * promo.percentOff) / 100);
+    if (plan.pricePaise - discountPaise > 0) throw new BadRequestException('Only a 100% promo code starts a plan from here');
+    return this.activateFree(user, plan, promo, discountPaise, orgId);
+  }
+
+  private async activateFree(user: AuthUser, plan: { id: string; code: string; name: string; pricePaise: number }, promo: { id: string; code: string }, discountPaise: number, forOrg?: string) {
+    const orgId = forOrg ?? user.organizationId!;
     const previous = await this.db.subscription.findFirst({ where: { organizationId: orgId, status: { in: ['ACTIVE', 'GRACE_PERIOD', 'PAST_DUE'] } }, include: { plan: true }, orderBy: { createdAt: 'desc' } });
     if (previous?.planId === plan.id && previous.status === 'ACTIVE') throw new ConflictException(`${plan.name} is already active`);
     const start = new Date();
@@ -349,9 +364,9 @@ export class BillingService {
       const taken = await tx.$executeRaw`UPDATE "PromoCode" SET "usedCount" = "usedCount" + 1 WHERE "id" = ${promo.id} AND "isActive" AND ("maxUses" IS NULL OR "usedCount" < "maxUses")`;
       if (!taken) throw new BadRequestException('This promo code has been fully used');
       await tx.subscription.updateMany({ where: { organizationId: orgId, status: { in: ['ACTIVE', 'GRACE_PERIOD', 'PAST_DUE', 'PENDING_PAYMENT'] } }, data: { status: 'CANCELLED' } });
-      const created = await tx.subscription.create({ data: { organizationId: orgId, planId: plan.id, status: 'ACTIVE', currentPeriodStart: start, currentPeriodEnd: end, ...accepted() } });
+      const created = await tx.subscription.create({ data: { organizationId: orgId, planId: plan.id, status: 'ACTIVE', currentPeriodStart: start, currentPeriodEnd: end, ...(forOrg ? {} : accepted()) } });
       await tx.promoRedemption.create({ data: { promoCodeId: promo.id, organizationId: orgId, subscriptionId: created.id, planCode: plan.code, discountPaise } });
-      await this.audit.log({ actor: user, action: 'promo.free_activation', entity: 'Subscription', entityId: created.id, after: { plan: plan.code, promo: promo.code, termsVersion: TERMS_VERSION } }, tx);
+      await this.audit.log({ actor: user, action: forOrg ? 'promo.free_activation_by_owner' : 'promo.free_activation', entity: 'Subscription', entityId: created.id, organizationId: orgId, after: { plan: plan.code, promo: promo.code, termsVersion: forOrg ? null : TERMS_VERSION } }, tx);
       return created;
     });
     await this.dispatch.emit({ type: 'subscription.activated', organizationId: orgId, title: `${plan.name} plan active`, body: `Activated with promo code ${promo.code} — no payment needed. Active until ${end.toDateString()}.` });
