@@ -140,12 +140,23 @@ export class FlipkartAdsService implements OnModuleInit {
 
   /** The ads seller id the page itself sends (fed-ads/navbar/seller?sellerId=…). */
   private async adsSellerId(page: Page) {
-    const seen = page.waitForRequest((q) => /fed-ads\/navbar\/seller\?sellerId=/.test(q.url()), { timeout: 60_000 });
-    await page.goto(PAGE, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    const id = new URL((await seen).url()).searchParams.get('sellerId');
+    // The ads app sends it in its first calls (navbar ?sellerId=…, GraphQL baAccountId); a reload makes sure they are sent.
+    let id: string | null = null;
+    const look = (q: import('playwright-core').Request) => {
+      if (id) return;
+      const u = q.url();
+      if (/fed-ads\/navbar\/seller\?/.test(u)) id = new URL(u).searchParams.get('sellerId');
+      else if (/fed-ads\/api/.test(u)) id = /"baAccountId":"([0-9a-z]+)"/.exec(q.postData() ?? '')?.[1] ?? null;
+    };
+    page.on('request', look);
+    try {
+      await page.goto(PAGE, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      for (let i = 0; i < 15 && !id; i++) await page.waitForTimeout(1000);
+      if (!id) { await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }); for (let i = 0; i < 40 && !id; i++) await page.waitForTimeout(1000); }
+    } finally { page.off('request', look); }
     if (!id) throw new Error('Could not read the Flipkart ads account of this seller');
-    await page.waitForTimeout(3000);
-    return id;
+    await page.waitForTimeout(2000);
+    return id as string;
   }
 
   /** Same call as the Download button: PLA · Consolidated FSN Report for one date range (at most one month). */
