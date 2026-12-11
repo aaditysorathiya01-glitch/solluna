@@ -128,7 +128,17 @@ export function Ops() {
   );
 }
 
-interface InboxRow { organizationId: string; name: string; unread: number; waitingMinutes: number; overdue: boolean; managers: { id: string; name: string }[]; last: { body: string; senderType: string; createdAt: string } | null }
+interface InboxRow { organizationId: string; name: string; unread: number; waitingMinutes: number; overdue: boolean; managers: { id: string; name: string }[]; plan: { name: string; status: string } | null; last: { body: string; senderType: string; createdAt: string } | null }
+
+/** Running plan next to the client's name, so the team knows what is included (Reseller / Growth / Premium). */
+function PlanChip({ plan, big }: { plan: { name: string; status: string } | null; big?: boolean }) {
+  const size = big ? 'px-3 py-1 text-sm' : 'px-2 py-0.5 text-[11px]';
+  if (!plan) return <span className={`rounded-full bg-ink/5 font-medium text-ink-3 ${size}`}>No plan</span>;
+  const live = plan.status === 'ACTIVE';
+  const tone = live ? 'bg-emerald-50 text-emerald-800' : plan.status === 'GRACE_PERIOD' || plan.status === 'PAST_DUE' ? 'bg-amber-50 text-amber-800' : 'bg-ink/5 text-ink-3';
+  const label = live ? 'Running' : plan.status === 'AWAITING_PAYMENT' || plan.status === 'PENDING_PAYMENT' ? 'awaiting payment' : plan.status.toLowerCase().replace(/_/g, ' ');
+  return <span className={`rounded-full font-medium ${tone} ${size}`}>{plan.name} · {label}</span>;
+}
 
 function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
   const [rows, setRows] = useState<InboxRow[]>([]);
@@ -148,7 +158,7 @@ function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
             <li key={r.organizationId}>
               <button onClick={() => { setOrg(r.organizationId); setSide(null); }} className={`card w-full p-4 text-left hover:border-sun ${org === r.organizationId ? 'border-sun ring-1 ring-sun' : ''}`} data-testid="inbox-row">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-semibold">{r.name}</p>
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">{r.name} <PlanChip plan={r.plan} /></p>
                   {r.unread > 0 && <span className={`chip ${r.overdue ? 'bg-red-50 text-red-800' : 'bg-sun text-ink'}`}>{r.unread} new · {wait(r.waitingMinutes)}</span>}
                 </div>
                 <p className="mt-1 line-clamp-1 text-xs text-ink-3">{r.last ? `${r.last.senderType === 'CUSTOMER' ? '' : 'You: '}${r.last.body || 'Attachment'}` : 'No messages yet'}</p>
@@ -163,7 +173,7 @@ function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
         {org && current ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-xl">{current.name}</h2>
+              <h2 className="flex flex-wrap items-center gap-3 font-display text-xl">{current.name} <PlanChip plan={current.plan} big /></h2>
               <div className="flex flex-wrap gap-2">
                 <button className="btn-ghost py-1.5 text-xs" onClick={() => setSide(side === 'request' ? null : 'request')}>Log request</button>
                 <button className="btn-ghost py-1.5 text-xs" onClick={() => setSide(side === 'documents' ? null : 'documents')}>Documents</button>
@@ -174,8 +184,8 @@ function Inbox({ canAssign, owner }: { canAssign: boolean; owner: boolean }) {
             {side === 'documents' && <DocumentsPanel orgId={org} staff />}
             {owner && (
               <div className="flex gap-2" role="tablist" aria-label="Chat">
-                <button role="tab" aria-selected={pane === 'client'} className={`chip ${pane === 'client' ? 'bg-ink text-white' : ''}`} onClick={() => setPane('client')}>Client ↔ Manager</button>
-                <button role="tab" aria-selected={pane === 'owner'} className={`chip ${pane === 'owner' ? 'bg-ink text-white' : ''}`} onClick={() => setPane('owner')}>Me ↔ Manager (private)</button>
+                <button role="tab" aria-selected={pane === 'client'} className={`rounded-full border px-5 py-2.5 text-sm font-semibold ${pane === 'client' ? 'border-ink bg-ink text-white' : 'border-ink/15 bg-white hover:border-ink/40'}`} onClick={() => setPane('client')}>Client ↔ Manager</button>
+                <button role="tab" aria-selected={pane === 'owner'} className={`rounded-full border px-5 py-2.5 text-sm font-semibold ${pane === 'owner' ? 'border-ink bg-ink text-white' : 'border-ink/15 bg-white hover:border-ink/40'}`} onClick={() => setPane('owner')}>Me ↔ Manager (private)</button>
               </div>
             )}
             {owner && pane === 'owner' ? <OwnerChat key={`owner-${org}`} orgId={org} /> : <ChatPanel key={org} mode="staff" orgId={org} onActivity={load} />}

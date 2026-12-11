@@ -220,7 +220,7 @@ export class ChatService implements OnModuleInit {
     const orgIds = await this.access.staffOrgIds(user);
     const convs = await this.db.conversation.findMany({
       where: orgIds ? { organizationId: { in: orgIds } } : {},
-      include: { organization: { select: { id: true, legalName: true, brandName: true, managerAssignments: { where: { endedAt: null }, include: { manager: { select: { id: true, name: true } } } } } } },
+      include: { organization: { select: { id: true, legalName: true, brandName: true, invitedPlanCode: true, subscriptions: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true, plan: { select: { name: true } } } }, managerAssignments: { where: { endedAt: null }, include: { manager: { select: { id: true, name: true } } } } } } },
     });
     const rows = await Promise.all(convs.map(async (c) => {
       const [unread, oldestUnread, last] = await Promise.all([
@@ -232,6 +232,7 @@ export class ChatService implements OnModuleInit {
       return {
         organizationId: c.organizationId, name: c.organization.brandName ?? c.organization.legalName,
         managers: c.organization.managerAssignments.map((a) => a.manager),
+        plan: c.organization.subscriptions[0] ? { name: c.organization.subscriptions[0].plan.name, status: c.organization.subscriptions[0].status as string } : c.organization.invitedPlanCode ? { name: c.organization.invitedPlanCode.charAt(0) + c.organization.invitedPlanCode.slice(1).toLowerCase(), status: 'AWAITING_PAYMENT' } : null,
         unread, waitingSince: oldestUnread?.createdAt ?? null, waitingMinutes,
         // Default P3 target until a message is triaged into a request with its own priority.
         overdue: Boolean(oldestUnread) && waitingMinutes > ACK_TARGET_MINUTES.P3,
