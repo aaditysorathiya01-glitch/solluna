@@ -5,7 +5,7 @@ import { api, inr, SECTION_LABEL } from '@/lib/api';
 import { Empty, Flash, Modal, Status, SubTabs, d, dt, errText, formBody, human, inrExact, useApi, type FlashMsg } from './ui';
 
 interface Overview { clients: number; activeSubscriptions: number; byPlan: Record<string, number>; grace: number; pastDue: number; mrrPaise: number; revenue30: { taxablePaise: number; collectedPaise: number; payments: number }; failedPayments30: number; openTickets: number; overdueP1: number; openTasks: number; blockedTasks: number; newInquiries: number; staff: number }
-interface Client { id: string; name: string; legalName: string; gstin: string | null; contactEmail: string; contactPhone: string; isSuspended: boolean; suspendedReason: string | null; onboardedAt: string | null; createdAt: string; plan: { name: string; code: string; status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean } | null; managers: { id: string; name: string; staffRole: string }[]; openTickets: number; openTasks: number }
+interface Client { id: string; name: string; legalName: string; gstin: string | null; contactEmail: string; contactPhone: string; isSuspended: boolean; suspendedReason: string | null; onboardedAt: string | null; createdAt: string; invitedPlanCode: string | null; plan: { name: string; code: string; status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean } | null; managers: { id: string; name: string; staffRole: string }[]; openTickets: number; openTasks: number }
 interface Staff { id: string; name: string; email: string; staffRole: string; isActive: boolean; twoFactorEnabled: boolean; lastLoginAt: string | null; clients: number; openTasks: number; openTickets: number }
 interface PlanRow { code: string; name: string; pricePaise: number; isActive: boolean; activeSubscriptions: number; features: { key: string; label: string; section: string; enabled: boolean; limitValue: number | null; metered: boolean }[] }
 interface Payment { id: string; amountPaise: number; taxablePaise: number; taxPaise: number; status: string; failureReason: string | null; createdAt: string; verifiedAt: string | null; razorpayOrderId: string | null; razorpayPaymentId: string | null; organization: { legalName: string; brandName: string | null }; invoice: { id: string; number: string } | null }
@@ -90,6 +90,7 @@ function ClientsPanel({ onFlash }: { onFlash: (m: FlashMsg) => void }) {
           }}>
             <p className="text-sm text-ink-3">Only the client's email is needed. No code is sent now. When the client signs in with this email for the first time, they get a 6-digit code by email and the password they type becomes theirs; then they continue onboarding.</p>
             <div><label className="label" htmlFor="ic-email">Client email</label><input className="input" id="ic-email" name="email" type="email" required placeholder="client@gmail.com" /></div>
+            <div><label className="label" htmlFor="ic-plan">Plan</label><select className="input" id="ic-plan" name="planCode" required defaultValue=""><option value="" disabled>Choose plan</option><option value="RESELLER">Reseller · ₹1,999</option><option value="GROWTH">Growth · ₹4,999</option><option value="PREMIUM">Premium · ₹9,999</option></select><p className="mt-1 text-xs text-ink-3">The plan starts when the client pays on first sign-in, or uses a promo code (100% off = free).</p></div>
             <div><label className="label" htmlFor="ic-name">Business name (optional)</label><input className="input" id="ic-name" name="businessName" placeholder="Super Soft Care Products Pvt Ltd" /></div>
             <div><label className="label" htmlFor="ic-fk">Flipkart store name (optional)</label><input className="input" id="ic-fk" name="flipkartStore" placeholder="As shown top right in Seller Hub" /></div>
             <div><label className="label" htmlFor="ic-amz">Amazon store name (optional)</label><input className="input" id="ic-amz" name="amazonStore" /></div>
@@ -104,7 +105,7 @@ function ClientsPanel({ onFlash }: { onFlash: (m: FlashMsg) => void }) {
             {rows.map((c) => (
               <tr key={c.id} className="border-t border-ink/5">
                 <td className="p-3"><p className="font-medium">{c.name}</p><p className="text-xs text-ink-3">{c.contactEmail}{c.gstin ? ` · ${c.gstin}` : ''}</p></td>
-                <td>{c.plan ? <><span className="font-medium">{c.plan.name}</span> <Status s={c.plan.status} /></> : <span className="text-ink-3">—</span>}</td>
+                <td>{c.plan ? <><span className="font-medium">{c.plan.name}</span> <Status s={c.plan.status} /></> : c.invitedPlanCode ? <><span className="font-medium">{human(c.invitedPlanCode)}</span> <span className="text-xs text-amber-800">awaiting payment</span></> : <span className="text-ink-3">—</span>}</td>
                 <td className="text-xs">{c.plan?.currentPeriodEnd ? `${d(c.plan.currentPeriodEnd)}${c.plan.cancelAtPeriodEnd ? ' (cancelling)' : ''}` : '—'}</td>
                 <td className="text-xs">{c.managers.map((m) => m.name).join(', ') || <span className="text-amber-800">Unassigned</span>}</td>
                 <td className="text-xs">{c.openTasks} tasks · {c.openTickets} tickets</td>
@@ -121,7 +122,7 @@ function ClientsPanel({ onFlash }: { onFlash: (m: FlashMsg) => void }) {
 }
 
 interface ClientFull {
-  id: string; legalName: string; brandName: string | null; gstin: string | null; isSuspended: boolean; suspendedReason: string | null; address: string | null; city: string | null; pincode: string | null;
+  id: string; legalName: string; brandName: string | null; gstin: string | null; invitedPlanCode: string | null; isSuspended: boolean; suspendedReason: string | null; address: string | null; city: string | null; pincode: string | null;
   users: { id: string; name: string; email: string; phone: string | null; isActive: boolean; emailVerified: string | null; lastLoginAt: string | null }[];
   subscriptions: { id: string; status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; plan: { name: string } }[];
   payments: { id: string; amountPaise: number; status: string; createdAt: string; failureReason: string | null }[];
@@ -156,7 +157,13 @@ function ClientDetail({ id, staff, onClose, onFlash }: { id: string; staff: { id
             <button className="btn-ghost whitespace-nowrap py-1.5 text-xs">Assign</button>
           </form>
         </div>
-        <div><p className="label">Subscriptions</p>{x.subscriptions.map((s) => <p key={s.id}>{s.plan.name} <Status s={s.status} /> {s.currentPeriodEnd && `until ${d(s.currentPeriodEnd)}`}{s.cancelAtPeriodEnd && ' · cancelling'}</p>)}{!x.subscriptions.length && <p className="text-ink-3">None</p>}<p className="mt-1 text-xs text-ink-3">Plans activate only through a verified Razorpay payment.</p></div>
+        <div><p className="label">Subscriptions</p>{x.subscriptions.map((s) => <p key={s.id}>{s.plan.name} <Status s={s.status} /> {s.currentPeriodEnd && `until ${d(s.currentPeriodEnd)}`}{s.cancelAtPeriodEnd && ' · cancelling'}</p>)}{!x.subscriptions.length && <p className="text-ink-3">None</p>}<p className="mt-1 text-xs text-ink-3">Plans activate only through a verified Razorpay payment, or a promo code.</p>
+          {!x.subscriptions.some((s) => ['ACTIVE', 'GRACE_PERIOD', 'PAST_DUE'].includes(s.status)) && (
+            <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); const b = formBody(e.currentTarget); act(() => api(`/admin/clients/${id}/plan`, { method: 'PATCH', body: b }), 'Plan saved. The client sees it ready to pay when they sign in.'); }}>
+              <select name="planCode" className="input" defaultValue={x.invitedPlanCode ?? ''} aria-label="Plan for this client" required><option value="">Choose plan</option><option value="RESELLER">Reseller · ₹1,999</option><option value="GROWTH">Growth · ₹4,999</option><option value="PREMIUM">Premium · ₹9,999</option></select>
+              <button className="btn-ghost whitespace-nowrap py-1.5 text-xs">Save plan</button>
+            </form>)}
+        </div>
         <div><p className="label">Invoices</p>{x.invoices.map((i) => <p key={i.id}><Link className="underline" href={`/invoices/${i.id}?staff=1`} target="_blank">{i.number}</Link> · {inrExact(i.amountPaise)} · {d(i.issuedAt)}</p>)}{!x.invoices.length && <p className="text-ink-3">None</p>}</div>
         <div className="rounded-xl border border-red-200 p-4">
           <p className="label text-red-800">Access</p>

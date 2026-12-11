@@ -6,7 +6,7 @@ import { errText, formBody, type FlashMsg } from './ui';
 
 export interface MeFull {
   user: { id: string; name: string; email: string; type: string; staffRole: string | null; phone: string | null; emailVerified: boolean; twoFactorEnabled: boolean; twoFactorRequired: boolean };
-  organization: { id: string; legalName: string; brandName: string | null; gstin: string | null; pan: string | null; category: string | null; contactEmail: string; contactPhone: string } | null;
+  organization: { id: string; legalName: string; brandName: string | null; gstin: string | null; pan: string | null; category: string | null; contactEmail: string; contactPhone: string; invitedPlanCode?: string | null } | null;
 }
 
 type Done = (m: FlashMsg) => void;

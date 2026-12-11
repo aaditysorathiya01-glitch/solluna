@@ -55,19 +55,29 @@ export class AdminService {
       businessName: z.string().trim().max(200).optional(),
       flipkartStore: z.string().trim().max(200).optional(),
       amazonStore: z.string().trim().max(200).optional(),
+      planCode: z.enum(['RESELLER', 'GROWTH', 'PREMIUM']),
     }), input);
     if (await this.db.user.findUnique({ where: { email: d.email } })) throw new BadRequestException('An account with this email already exists');
     const name = d.businessName || d.email.split('@')[0];
     const org = await this.db.$transaction(async (tx) => {
-      const o = await tx.organization.create({ data: { legalName: name, brandName: d.businessName ?? null, contactEmail: d.email, contactPhone: '' } });
+      const o = await tx.organization.create({ data: { legalName: name, brandName: d.businessName ?? null, contactEmail: d.email, contactPhone: '', invitedPlanCode: d.planCode } });
       await tx.conversation.create({ data: { organizationId: o.id } });
       await tx.user.create({ data: { type: 'CUSTOMER', email: d.email, name, organizationId: o.id } }); // no password until the first sign-in
       if (d.flipkartStore) await tx.marketplaceAccount.create({ data: { organizationId: o.id, marketplace: 'FLIPKART', storeName: d.flipkartStore } });
       if (d.amazonStore) await tx.marketplaceAccount.create({ data: { organizationId: o.id, marketplace: 'AMAZON', storeName: d.amazonStore } });
-      await this.audit.log({ actor, action: 'client.invited', entity: 'Organization', entityId: o.id, organizationId: o.id, after: { email: d.email, flipkartStore: d.flipkartStore, amazonStore: d.amazonStore } }, tx);
+      await this.audit.log({ actor, action: 'client.invited', entity: 'Organization', entityId: o.id, organizationId: o.id, after: { email: d.email, planCode: d.planCode, flipkartStore: d.flipkartStore, amazonStore: d.amazonStore } }, tx);
       return o;
     });
     return { id: org.id, email: d.email, message: `Client created. Ask them to sign in at the website with ${d.email} and a password of their choice: the first sign-in emails them a code, then that password is theirs.` };
+  }
+
+  /** Plan the client will buy. It starts only after payment (Razorpay) or a promo code, never directly. */
+  async setInvitedPlan(actor: AuthUser, orgId: string, input: unknown) {
+    const { planCode } = parse(z.object({ planCode: z.enum(['RESELLER', 'GROWTH', 'PREMIUM']) }), input);
+    const before = await this.db.organization.findUniqueOrThrow({ where: { id: orgId }, select: { invitedPlanCode: true } });
+    await this.db.organization.update({ where: { id: orgId }, data: { invitedPlanCode: planCode } });
+    await this.audit.log({ actor, action: 'client.plan_chosen', entity: 'Organization', entityId: orgId, organizationId: orgId, before, after: { invitedPlanCode: planCode } });
+    return { ok: true };
   }
 
   async clients() {
@@ -81,7 +91,7 @@ export class AdminService {
     });
     return orgs.map((o) => ({
       id: o.id, name: o.brandName ?? o.legalName, legalName: o.legalName, gstin: o.gstin, contactEmail: o.contactEmail, contactPhone: o.contactPhone,
-      isSuspended: o.isSuspended, suspendedReason: o.suspendedReason, onboardedAt: o.onboardedAt, createdAt: o.createdAt,
+      isSuspended: o.isSuspended, suspendedReason: o.suspendedReason, onboardedAt: o.onboardedAt, createdAt: o.createdAt, invitedPlanCode: o.invitedPlanCode,
       plan: o.subscriptions[0] ? { name: o.subscriptions[0].plan.name, code: o.subscriptions[0].plan.code, status: o.subscriptions[0].status, currentPeriodEnd: o.subscriptions[0].currentPeriodEnd, cancelAtPeriodEnd: o.subscriptions[0].cancelAtPeriodEnd } : null,
       managers: o.managerAssignments.map((a) => a.manager), openTickets: o._count.supportTickets, openTasks: o._count.tasks,
     }));

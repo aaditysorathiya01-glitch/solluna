@@ -129,7 +129,7 @@ export function Dashboard() {
         <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
           {flashBox}
           <PlanPicker
-            firstName={me.user.name.split(' ')[0]} billing={billing} plans={plans} preselect={params.get('plan')} lapsed={lapsed}
+            firstName={me.user.name.split(' ')[0]} billing={billing} plans={plans} preselect={params.get('plan') ?? me.organization?.invitedPlanCode ?? null} lapsed={lapsed}
             verifying={catalog.subscriptionVerified === null}
             onDone={(m, activated) => { setFlash(m); if (activated) go('chat'); load(); }}
           />
@@ -173,7 +173,7 @@ export function Dashboard() {
         {current === 'notifications' && <NotificationsCenter approvals={pendingApprovals} onDecide={decide} onRead={refreshUnread} />}
         {current === 'settings' && <AccountSettings me={me} onDone={(m) => { setFlash(m); api<Me>('/auth/me').then(setMe).catch(() => undefined); }} />}
         {current === 'documents' && <div className="space-y-4"><h1 className="font-display text-3xl">Documents</h1><DocumentsPanel myId={me.user.id} /></div>}
-        {current === 'billing' && <BillingTab billing={billing} plans={plans} current={catalog.plan?.code} preselect={params.get('plan')} onDone={(m) => { setFlash(m); load(); }} />}
+        {current === 'billing' && <BillingTab billing={billing} plans={plans} current={catalog.plan?.code} preselect={params.get('plan') ?? me.organization?.invitedPlanCode ?? null} onDone={(m) => { setFlash(m); load(); }} />}
       </main>
     </div>
   );

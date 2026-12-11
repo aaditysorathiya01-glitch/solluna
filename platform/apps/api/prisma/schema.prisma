@@ -220,6 +220,7 @@ model Organization {
   stateCode       String? // GST state code for place of supply (derived from GSTIN when present)
   isSuspended     Boolean   @default(false)
   suspendedReason String?
+  invitedPlanCode String? // plan the super admin chose when creating the client; the client still pays (Razorpay or promo)
   onboardedAt     DateTime? // business + marketplace details + documents complete
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

@@ -379,7 +379,7 @@ export class AuthService {
     ]);
     return {
       user: { ...user, phone: u.phone, emailVerified: Boolean(u.emailVerified), twoFactorEnabled: Boolean(u.twoFactorEnabledAt), twoFactorRequired: u.staffRole === 'SUPER_ADMIN' && config.requireAdmin2fa && !u.twoFactorEnabledAt && !emailOtpFor(u.type), loginCodeByEmail: emailOtpFor(u.type) },
-      organization: org && { id: org.id, legalName: org.legalName, brandName: org.brandName, gstin: org.gstin, pan: org.pan, category: org.category, contactEmail: org.contactEmail, contactPhone: org.contactPhone, onboardedAt: org.onboardedAt },
+      organization: org && { id: org.id, legalName: org.legalName, brandName: org.brandName, gstin: org.gstin, pan: org.pan, category: org.category, contactEmail: org.contactEmail, contactPhone: org.contactPhone, onboardedAt: org.onboardedAt, invitedPlanCode: org.invitedPlanCode },
     };
   }
 

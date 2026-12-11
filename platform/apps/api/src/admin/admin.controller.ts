@@ -23,6 +23,7 @@ export class AdminController {
   @Get('client-list') clients() { return this.admin.clients(); }
   @Post('clients/invite') @StaffOnly('SUPER_ADMIN') invite(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.admin.inviteClient(u, body); }
   @Get('clients/:orgId/detail') client(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string) { return this.admin.client(u, orgId); }
+  @Patch('clients/:orgId/plan') @StaffOnly('SUPER_ADMIN') plan(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string, @Body() body: unknown) { return this.admin.setInvitedPlan(u, orgId, body); }
   @Patch('clients/:orgId/suspension') suspend(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string, @Body() body: unknown) { return this.admin.suspend(u, orgId, body); }
   @Get('team') team() { return this.admin.team(); }
   @Get('plans') plans() { return this.admin.plans(); }
