@@ -284,7 +284,7 @@ export class ManagerAgentService implements OnModuleInit {
     }
     if (update) {
       // Proactive update: keep the whole chat and add the team's news as the last (system) turn.
-      const note = `(SOLLUNA system update, not from the client) ${update} Message the client now about it, following the current pipeline step.`;
+      const note = `(SOLLUNA system update, not from the client) ${update} Message the client now about this update only: do not bring up other requests or pipelines the client did not ask about.`;
       if (turns[turns.length - 1]?.role === 'user') turns[turns.length - 1].text += `\n\n${note}`; else turns.push({ role: 'user', text: note });
     }
     // Bubbles of the previous reply can land after the newest client message: the chat must end on the client.

@@ -504,7 +504,7 @@ function PortalBotPanel({ onFlash }: { onFlash: (f: FlashMsg) => void }) {
             </div>
             <div className="flex gap-2">
               <button className="btn-ghost py-1.5 text-xs" onClick={() => view(r.id)}>Screenshots</button>
-              {r.status === 'SUBMITTED' && <button className="btn-ghost py-1.5 text-xs" disabled={busy} onClick={() => act(`/admin/portal-bot/runs/${r.id}/check-live`, 'Checked Flipkart My Listings')}>Check live now</button>}
+              {r.status === 'SUBMITTED' && (r.kind === 'FLIPKART_MAPPING' || r.kind === 'AMAZON_MAPPING') && <button className="btn-ghost py-1.5 text-xs" disabled={busy} onClick={() => act(`/admin/portal-bot/runs/${r.id}/check-live`, 'Checked Flipkart My Listings')}>Check live now</button>}
               {r.status === 'FAILED' && r.error?.startsWith('Submitted, but') && <button className="btn-primary py-1.5 text-xs" disabled={busy} onClick={() => act(`/admin/portal-bot/runs/${r.id}/confirm`, 'Marked as submitted — the manager will tell the client')}>Screenshot shows success → confirm</button>}
               {['FAILED', 'REJECTED'].includes(r.status) && r.requestId && !r.error?.startsWith('Submitted, but') && <button className="btn-ghost py-1.5 text-xs" disabled={busy} onClick={() => act(r.kind === 'FLIPKART_NEW_LISTING' ? `/admin/portal-bot/new-listing/${r.requestId}` : `/admin/portal-bot/mapping/${r.requestId}`, 'The bot started again')}>Run again</button>}
             </div>

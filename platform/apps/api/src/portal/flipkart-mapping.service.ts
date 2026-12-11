@@ -102,8 +102,9 @@ export class FlipkartMappingService implements OnModuleInit {
    * COMPLETED, pipeline step "Flipkart confirms" = LIVE, and the manager confirms to the client.
    */
   async checkLive(user: AuthUser | null, ids: string[]) {
-    const runs = await this.db.portalRun.findMany({ where: { id: { in: ids }, status: 'SUBMITTED' } });
-    if (!runs.length) throw new BadRequestException('No submitted run to check');
+    // Mapping runs only: a ticket or listing run must never be marked LIVE here (a ticket was, 11 Dec 2026).
+    const runs = await this.db.portalRun.findMany({ where: { id: { in: ids }, status: 'SUBMITTED', kind: { in: ['FLIPKART_MAPPING', 'AMAZON_MAPPING'] } } });
+    if (!runs.length) throw new BadRequestException('No submitted mapping run to check');
     if (runs[0].kind === 'AMAZON_MAPPING') return this.checkLiveAmazon(user, runs.filter((r) => r.kind === 'AMAZON_MAPPING'));
     const out: { id: string; live: boolean }[] = [];
     const opened = await this.bot.openPage('ops-flipkart', runs[0].organizationId);
