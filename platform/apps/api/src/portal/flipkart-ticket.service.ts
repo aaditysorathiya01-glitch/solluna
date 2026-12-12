@@ -338,14 +338,10 @@ export class FlipkartTicketService implements OnModuleInit {
       const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: orgId, deletedAt: null }, select: { fileKey: true, fileName: true, mimeType: true, sizeBytes: true } }) : [];
       for (const d of docs) if (d.sizeBytes <= 9 * 1024 * 1024) files.push({ name: d.fileName, mimeType: d.mimeType, buffer: await this.storage.get(d.fileKey) });
     }
-    const chosen = files.slice(0, 8);
-    // Flipkart takes at most 5 files per reply: the rest go in a short second reply.
-    const first = chosen.slice(0, 5); const rest = chosen.slice(5);
-    void (async () => {
-      const ok = await this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), first);
-      if (ok && rest.length) await this.postReply(orgId, run.id, tr.ticketId, `Attaching the remaining supporting file(s) referred to in our previous reply: ${rest.map((f) => f.name).join(', ')}.`, rest);
-    })().catch((e) => this.log.warn(`owner reply ${tr.ticketId}: ${(e as Error).message}`));
-    return `Replying on Flipkart ticket ${tr.ticketId} now with ${chosen.length} file(s): ${chosen.map((f) => f.name).join(', ') || 'none'}. The result arrives in this chat in 2–4 minutes.`;
+    // Flipkart takes at most 5 files per reply, and after a reply the ticket goes to "Pending Flipkart Action" with no reply box.
+    const chosen = files.slice(0, 5); const dropped = files.slice(5);
+    void this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), chosen).catch((e) => this.log.warn(`owner reply ${tr.ticketId}: ${(e as Error).message}`));
+    return `Replying on Flipkart ticket ${tr.ticketId} now with ${chosen.length} file(s): ${chosen.map((f) => f.name).join(', ') || 'none'}. ${dropped.length ? ` Flipkart allows only 5 files per reply, so these were left out: ${dropped.map((f) => f.name).join(', ')}.` : ''} The result arrives in this chat in 2–4 minutes.`;
   }
 
   private async postReply(orgId: string, id: string, ticketId: string, message: string, files: { name: string; mimeType: string; buffer: Buffer }[]): Promise<boolean> {
