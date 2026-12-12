@@ -71,6 +71,7 @@ export function LabelCropper() {
   if (!modes) return <p className="text-sm text-ink-3">Loading…</p>;
   return (
     <div className="space-y-6">
+      <AutoLabels modes={modes} />
       <section className="card space-y-5 p-6" aria-label="Label cropper">
         <div><h2 className="font-semibold">Crop your marketplace labels</h2><p className="text-xs text-ink-3">Official labels are only cropped and arranged for printing — barcodes and addresses are never edited.</p></div>
         <SubTabs tabs={[['FLIPKART', 'Flipkart'], ['AMAZON', 'Amazon'], ['OTHER', 'Other courier']] as const} value={market} onChange={switchMarket} />
@@ -257,5 +258,80 @@ function ManualCrop({ file, layout, preset, amazon, onDone, onError }: { file: F
       <button className="btn-primary" disabled={busy} onClick={generate}>{busy ? 'Building PDF…' : 'Crop and download'}</button>
       <p className="text-xs text-ink-3">Manual crop runs in your browser — the file never leaves your computer.</p>
     </div>
+  );
+}
+
+interface AutoSetting { enabled: boolean; time: string; layout: Layout; mode: 'AUTO' | 'SPECIAL'; includeInvoices: boolean; markRtd: boolean; rtdConsentAt: string | null }
+interface AutoRun { id: string; day: string; step: string; status: string; dry: boolean; accepted: number; labeled: number; rtd: number; missing: number; error: string | null }
+const STEP_NAME: Record<string, string> = { ACCEPT: 'Accepting orders', PRINT: 'Printing labels', RTD: 'Marking RTD', CHECK: 'Checking To Dispatch', CROP: 'Cropping', DONE: 'Done' };
+
+/** Daily Flipkart labels (Growth and Premium): the bot accepts, prints, optionally marks RTD, then crops. */
+export function AutoLabels({ modes }: { modes: Mode[] }) {
+  const [data, setData] = useState<{ included: boolean; setting: AutoSetting; runs: AutoRun[] } | null>(null);
+  const [form, setForm] = useState<AutoSetting | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok?: string; err?: string }>({});
+  const load = useCallback(async () => { const r = await api<{ included: boolean; setting: AutoSetting; runs: AutoRun[] }>('/labels/auto'); setData(r); setForm(r.setting); }, []);
+  useEffect(() => { load().catch(() => setData(null)); }, [load]);
+  if (!data || !form) return null;
+  const set = (p: Partial<AutoSetting>) => { setForm({ ...form, ...p }); setMsg({}); };
+  async function save(next: AutoSetting) {
+    setBusy(true); setMsg({});
+    try {
+      await api('/labels/auto', { method: 'PUT', body: { enabled: next.enabled, time: next.time, layout: next.layout, mode: next.mode, includeInvoices: next.includeInvoices, markRtd: next.markRtd } });
+      await load();
+      setMsg({ ok: next.enabled ? `Saved. Every day at ${next.time} the bot will process your Flipkart orders.` : 'Saved. Daily labels are off.' });
+    } catch (e) { setMsg({ err: (e as Error).message }); }
+    setBusy(false);
+  }
+  return (
+    <section className="card space-y-4 p-6" aria-label="Daily Flipkart labels">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">Daily Flipkart labels (auto)</h2>
+          <p className="text-xs text-ink-3">Every day at your time we accept new Flipkart orders, print every label once, {form.markRtd ? 'mark them Ready to Dispatch, ' : ''}and crop them. The PDF appears below in Your cropped files.</p>
+        </div>
+        {data.included ? (
+          <button type="button" role="switch" aria-checked={form.enabled} disabled={busy} onClick={() => save({ ...form, enabled: !form.enabled })}
+            className={`relative h-8 w-14 shrink-0 rounded-full transition ${form.enabled ? 'bg-ink' : 'bg-ink/20'}`}>
+            <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition ${form.enabled ? 'left-7' : 'left-1'}`} />
+            <span className="sr-only">Daily labels {form.enabled ? 'on' : 'off'}</span>
+          </button>
+        ) : <span className="text-xs text-ink-3">Growth and Premium plans</span>}
+      </div>
+      {data.included && form.enabled && (
+        <div className="grid gap-4 md:grid-cols-3">
+          <div><label className="label" htmlFor="auto-time">Every day at</label>
+            <input id="auto-time" type="time" className="input" value={form.time} onChange={(e) => set({ time: e.target.value })} /></div>
+          <div><label className="label" htmlFor="auto-layout">Print layout</label>
+            <select id="auto-layout" className="input" value={form.layout} onChange={(e) => set({ layout: e.target.value as Layout })}>
+              {(['A4_4UP', 'A4_6UP', 'SINGLE', 'THERMAL_4X6'] as Layout[]).map((v) => <option key={v} value={v}>{LAYOUT_NAME[v]}</option>)}</select></div>
+          <div><label className="label" htmlFor="auto-mode">Crop</label>
+            <select id="auto-mode" className="input" value={form.mode} onChange={(e) => set({ mode: e.target.value as 'AUTO' | 'SPECIAL' })}>
+              <option value="AUTO">Auto crop</option>
+              {modes.includes('SPECIAL') && <option value="SPECIAL">Auto + specialised (SKU line, sort, picklist)</option>}</select></div>
+          <label className="flex items-start gap-3 rounded-lg border border-ink/15 p-3 md:col-span-3">
+            <input type="checkbox" className="mt-1" checked={form.markRtd} onChange={(e) => set({ markRtd: e.target.checked })} />
+            <span className="text-sm"><b>Also mark orders Ready to Dispatch (RTD)</b><br />
+              <span className="text-ink-3">On: after the labels are printed, every labelled order is marked RTD and we check it reached To Dispatch. Off: we stop after downloading the labels and only crop them; you mark RTD yourself.</span></span>
+          </label>
+          <label className="flex items-center gap-2 text-sm md:col-span-3"><input type="checkbox" checked={form.includeInvoices} onChange={(e) => set({ includeInvoices: e.target.checked })} /> Keep the tax invoices at the end of the PDF</label>
+          <div className="md:col-span-3"><button className="btn-primary" disabled={busy} onClick={() => save(form)}>{busy ? 'Saving…' : 'Save settings'}</button></div>
+        </div>
+      )}
+      {msg.ok && <p className="text-sm text-green-700">{msg.ok}</p>}
+      {msg.err && <p className="text-sm text-red-700">{msg.err}</p>}
+      {data.runs.filter((r) => !r.dry).length > 0 && (
+        <div className="space-y-1 border-t border-ink/10 pt-3">
+          <p className="text-xs font-semibold text-ink-3">Recent runs</p>
+          {data.runs.filter((r) => !r.dry).map((r) => (
+            <p key={r.id} className="text-sm">
+              <span className="font-medium">{r.day}</span> · {r.status === 'FAILED' ? <span className="text-red-700">Stopped at {STEP_NAME[r.step] ?? r.step}: {r.error}</span> : r.status === 'DONE' ? 'Done' : STEP_NAME[r.step] ?? r.step}
+              {' '}· {r.accepted} accepted · {r.labeled} labelled{r.rtd ? ` · ${r.rtd} RTD` : ''}{r.missing ? ` · ${r.missing} not in To Dispatch` : ''}
+            </p>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

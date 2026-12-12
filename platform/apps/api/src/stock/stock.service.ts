@@ -395,7 +395,7 @@ export class StockService implements OnModuleInit {
   }
 
   /** Orders → To Dispatch, "Order ID" view: every shipment with its order items (read only). */
-  private async readOrders(page: Page, tile = 'pendingToDispatch'): Promise<StockLine[]> {
+  async readOrders(page: Page, tile = 'pendingToDispatch'): Promise<StockLine[]> {
     let count: number | null = null;
     const lists: unknown[] = [];
     let more = false;

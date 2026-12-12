@@ -1418,3 +1418,44 @@ model StockMove {
   @@unique([organizationId, kind, ref])
   @@index([organizationId, at])
 }
+
+/// Daily Flipkart label run settings per client (owner, 12 Dec 2026). markRtd = the client's standing approval to mark RTD.
+model LabelAutoSetting {
+  id              String    @id @default(cuid())
+  organizationId  String    @unique
+  enabled         Boolean   @default(false)
+  time            String    @default("11:00") // HH:MM IST, every day
+  layout          String    @default("A4_4UP")
+  mode            String    @default("AUTO") // AUTO | SPECIAL
+  includeInvoices Boolean   @default(false)
+  markRtd         Boolean   @default(false)
+  rtdConsentAt    DateTime?
+  rtdConsentById  String?
+  updatedById     String
+  updatedAt       DateTime  @updatedAt
+}
+
+/// One daily label run: accept → print labels → (mark RTD → check To Dispatch) → crop. Browser closed while waiting.
+model LabelAutoRun {
+  id             String   @id @default(cuid())
+  organizationId String
+  day            String // YYYY-MM-DD IST
+  step           String   @default("ACCEPT") // ACCEPT | PRINT | RTD | CHECK | CROP | DONE | FAILED
+  status         String   @default("WAITING") // WAITING | RUNNING | DONE | FAILED
+  dry            Boolean  @default(false)
+  checks         Int      @default(0)
+  nextAt         DateTime @default(now())
+  accepted       Int      @default(0)
+  labeled        String[] // order item IDs whose labels were downloaded (never twice)
+  rtd            String[] // order item IDs marked RTD
+  missing        String[] // labeled but not in To Dispatch at the check
+  pdfKeys        String[]
+  cropJobIds     String[]
+  log            Json?
+  error          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, day, dry])
+  @@index([status, nextAt])
+}

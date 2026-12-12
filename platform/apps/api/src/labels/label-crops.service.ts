@@ -83,6 +83,17 @@ export class LabelCropsService implements OnModuleInit {
     return job;
   }
 
+  /** Daily label bot (owner, 12 Dec 2026): crop the PDF it downloaded from Flipkart, with the client's saved layout. */
+  async createFromBot(orgId: string, sourceKey: string, fileName: string, o: { mode: string; layout: string; includeInvoices: boolean }) {
+    const modes = await this.modes(orgId);
+    const mode = modes.includes(o.mode as 'AUTO' | 'SPECIAL') ? o.mode : modes.includes('AUTO') ? 'AUTO' : null;
+    if (!mode) throw new Error('Auto crop is not in this client\'s plan');
+    const job = await this.db.labelCropJob.create({ data: { organizationId: orgId, createdById: 'portal-bot', marketplace: 'FLIPKART', mode, layout: o.layout, includeInvoices: o.includeInvoices, fileName: safeName(fileName), sourceKey, unrecognisedPages: [], reviewPages: [], expiresAt: new Date(Date.now() + KEEP_DAYS * 86_400_000) } });
+    await this.audit.log({ action: 'labels.crop_requested', entity: 'LabelCropJob', entityId: job.id, organizationId: orgId, after: { by: 'label-bot', mode, layout: o.layout } });
+    setImmediate(() => this.tick().catch((e) => this.log.error(e)));
+    return job.id;
+  }
+
   async download(user: AuthUser, id: string, ip?: string) {
     const job = await this.db.labelCropJob.findFirst({ where: { id, organizationId: user.organizationId! } });
     if (!job) throw new NotFoundException('Not found');

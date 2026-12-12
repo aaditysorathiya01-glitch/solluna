@@ -1,0 +1,285 @@
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import type { Page } from 'playwright-core';
+import { readFile } from 'node:fs/promises';
+import { PrismaService } from '../common/prisma.service';
+import { AuditService } from '../common/audit.service';
+import { AccessService } from '../common/access.service';
+import { parse } from '../common/zod';
+import { StorageService } from '../documents/storage.service';
+import { DispatcherService } from '../connectors/dispatcher.service';
+import { EntitlementsService } from '../features/entitlements.service';
+import { PortalBotService, nextWaitMs } from '../portal/portal-bot.service';
+import { StockService } from '../stock/stock.service';
+import { LabelCropsService } from './label-crops.service';
+import type { AuthUser } from '../auth/auth.types';
+
+/**
+ * Daily Flipkart labels (owner, 12 Dec 2026). At the client's time each day the bot:
+ *  1. Orders → To Accept: selects every order and accepts.
+ *  2. Orders → To Pack: selects every order not labelled yet and prints labels (each order item's label once).
+ *  3. If the client turned on "mark RTD": marks the labelled orders Ready To Dispatch.
+ *  4. Orders → To Dispatch: checks every RTD order is there.
+ *  5. Crops the label PDF with the client's layout; the file appears in Labels → Your cropped files.
+ * Waiting rule on every step: after an action the browser closes and a fresh one checks after 30 s, 1, 5, 10, 20 min.
+ * Turning on the daily run is the client's approval for accepting orders and printing labels; "mark RTD" is a separate
+ * approval recorded with who and when.
+ */
+const SettingSchema = z.object({
+  enabled: z.boolean(),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be HH:MM'),
+  layout: z.enum(['A4_4UP', 'A4_6UP', 'SINGLE', 'THERMAL_4X6']),
+  mode: z.enum(['AUTO', 'SPECIAL']).default('AUTO'),
+  includeInvoices: z.boolean().default(false),
+  markRtd: z.boolean(),
+});
+const MAX_CHECKS = 8;
+const istNow = () => new Date(Date.now() + 330 * 60_000);
+const istDay = () => istNow().toISOString().slice(0, 10);
+type Step = 'ACCEPT' | 'PRINT' | 'RTD' | 'CHECK' | 'CROP' | 'DONE';
+interface LogLine { at: string; step: string; note: string }
+
+@Injectable()
+export class LabelAutoService implements OnModuleInit {
+  private readonly log = new Logger('LabelBot');
+  private busy = false;
+  constructor(
+    private readonly db: PrismaService, private readonly audit: AuditService, private readonly access: AccessService,
+    private readonly storage: StorageService, private readonly dispatch: DispatcherService, private readonly ent: EntitlementsService,
+    private readonly bot: PortalBotService, private readonly stock: StockService, private readonly crops: LabelCropsService,
+  ) {}
+
+  onModuleInit() {
+    if (process.env.LABEL_BOT !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
+  }
+
+  private async included(orgId: string) { return this.ent.check(await this.ent.context(orgId), 'DAILY_LABEL_PROCESSING').allowed; }
+
+  async get(user: AuthUser, orgIdParam?: string) {
+    const orgId = user.type === 'CUSTOMER' ? user.organizationId! : orgIdParam!;
+    await this.access.assertOrg(user, orgId);
+    const [setting, runs] = await Promise.all([
+      this.db.labelAutoSetting.findUnique({ where: { organizationId: orgId } }),
+      this.db.labelAutoRun.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 7, select: { id: true, day: true, step: true, status: true, dry: true, accepted: true, labeled: true, rtd: true, missing: true, error: true, updatedAt: true } }),
+    ]);
+    return {
+      included: await this.included(orgId),
+      setting: setting ?? { enabled: false, time: '11:00', layout: 'A4_4UP', mode: 'AUTO', includeInvoices: false, markRtd: false, rtdConsentAt: null },
+      runs: runs.map((r) => ({ ...r, labeled: r.labeled.length, rtd: r.rtd.length, missing: r.missing.length })),
+    };
+  }
+
+  async save(user: AuthUser, input: unknown, orgIdParam?: string) {
+    const orgId = user.type === 'CUSTOMER' ? user.organizationId! : orgIdParam!;
+    await this.access.assertOrg(user, orgId);
+    const d = parse(SettingSchema, input);
+    if (d.enabled && !(await this.included(orgId))) throw new BadRequestException('Daily label processing is part of the Growth and Premium plans');
+    const before = await this.db.labelAutoSetting.findUnique({ where: { organizationId: orgId } });
+    const consent = d.markRtd && !before?.markRtd ? { rtdConsentAt: new Date(), rtdConsentById: user.id } : d.markRtd ? {} : { rtdConsentAt: null, rtdConsentById: null };
+    const row = await this.db.labelAutoSetting.upsert({ where: { organizationId: orgId }, create: { organizationId: orgId, ...d, ...consent, updatedById: user.id }, update: { ...d, ...consent, updatedById: user.id } });
+    await this.audit.log({ actor: user, action: 'labels.auto_settings', entity: 'LabelAutoSetting', entityId: row.id, organizationId: orgId, before: before ?? undefined, after: d });
+    return row;
+  }
+
+  /** Staff: start today's run now (dry = stop before every Flipkart button and save screenshots). */
+  async runNow(user: AuthUser, orgId: string, dry: boolean) {
+    await this.access.assertOrg(user, orgId);
+    const day = istDay();
+    await this.db.labelAutoRun.deleteMany({ where: { organizationId: orgId, day, dry: true } });
+    const row = dry
+      ? await this.db.labelAutoRun.create({ data: { organizationId: orgId, day, dry: true } })
+      : await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: orgId, day, dry: false } }, create: { organizationId: orgId, day }, update: { status: 'WAITING', nextAt: new Date(), error: null } });
+    await this.audit.log({ actor: user, action: 'labels.auto_run_now', entity: 'LabelAutoRun', entityId: row.id, organizationId: orgId, after: { dry } });
+    setImmediate(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)));
+    return { id: row.id };
+  }
+
+  /** Every minute: open today's run at each client's time, then run what is due (one at a time). */
+  async tick() {
+    if (this.busy || !this.bot.configured) return;
+    this.busy = true;
+    try {
+      const hm = istNow().toISOString().slice(11, 16);
+      const day = istDay();
+      for (const s of await this.db.labelAutoSetting.findMany({ where: { enabled: true, time: { lte: hm } } })) {
+        if (!(await this.included(s.organizationId))) continue;
+        await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: s.organizationId, day, dry: false } }, create: { organizationId: s.organizationId, day }, update: {} });
+      }
+      const due = await this.db.labelAutoRun.findMany({ where: { status: 'WAITING', nextAt: { lte: new Date() } }, orderBy: { nextAt: 'asc' }, take: 3 });
+      for (const r of due) {
+        const claimed = await this.db.labelAutoRun.updateMany({ where: { id: r.id, status: 'WAITING' }, data: { status: 'RUNNING' } });
+        if (claimed.count) await this.step(r.id).catch((e) => this.log.warn(`label run ${r.id}: ${(e as Error).message}`));
+      }
+    } finally { this.busy = false; }
+  }
+
+  private async step(id: string) {
+    const run = await this.db.labelAutoRun.findUniqueOrThrow({ where: { id } });
+    const setting = await this.db.labelAutoSetting.findUnique({ where: { organizationId: run.organizationId } });
+    const log = ((run.log as LogLine[] | null) ?? []);
+    const note = (step: string, n: string) => log.push({ at: new Date().toISOString(), step, note: n });
+    const shots: { step: string; png: string }[] = [];
+    const save = async (data: Partial<Prisma.LabelAutoRunUpdateInput>) => this.db.labelAutoRun.update({ where: { id }, data: { ...data, log: log.slice(-80) as unknown as Prisma.InputJsonValue } });
+    const later = (next: Step, checks: number) => save({ step: next, status: 'WAITING', checks, nextAt: new Date(Date.now() + nextWaitMs(checks)) });
+
+    // CROP needs no browser.
+    if (run.step === 'CROP') return this.crop(run.id, run.organizationId, run.pdfKeys, setting, log, save);
+
+    const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
+    const page = opened.holder.page;
+    const shot = async (label: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step: label, png: png.toString('base64') }); };
+    try {
+      await this.bot.flipkartLogin(page, run.organizationId);
+      if (run.step === 'ACCEPT') {
+        const lines = await this.stock.readOrders(page, 'pendingToAccept');
+        if (!lines.length) { note('ACCEPT', 'Nothing to accept'); await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); return; }
+        if (run.checks >= MAX_CHECKS) throw new Error(`${lines.length} order item(s) are still in To Accept after ${MAX_CHECKS} tries`);
+        await this.selectAll(page);
+        await shot(`To Accept: ${lines.length} selected`);
+        if (run.dry) { note('ACCEPT', `DRY: would accept ${lines.length} order item(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
+        await this.action(page, /^\s*accept/i, 'Accept');
+        await shot('After Accept');
+        note('ACCEPT', `Accepted ${lines.length} order item(s)`);
+        await later('ACCEPT', run.checks + 1); // reopen later to confirm To Accept is empty
+        await this.audit.log({ action: 'labels.bot_accept', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: lines.map((l) => l.ref) } });
+        await this.db.labelAutoRun.update({ where: { id }, data: { accepted: run.accepted + lines.length } });
+        return;
+      }
+      if (run.step === 'PRINT') {
+        const lines = await this.stock.readOrders(page, 'pendingToPack');
+        const todo = lines.filter((l) => !run.labeled.includes(l.ref));
+        if (!todo.length) { note('PRINT', lines.length ? `${lines.length} in To Pack, all labelled already` : 'Nothing to pack'); return this.after('PRINT', run, setting, save); }
+        if (run.checks >= MAX_CHECKS) throw new Error(`Labels for ${todo.length} order item(s) did not download after ${MAX_CHECKS} tries`);
+        if (todo.length === lines.length) await this.selectAll(page); else await this.selectRows(page, [...new Set(todo.map((l) => l.orderId).filter((x): x is string => Boolean(x)))]);
+        await shot(`To Pack: ${todo.length} selected`);
+        if (run.dry) { note('PRINT', `DRY: would print labels for ${todo.length} order item(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
+        const pdf = await this.printLabels(page);
+        await shot('After Print labels');
+        if (!pdf) { note('PRINT', 'Flipkart is preparing the labels; checking again'); await later('PRINT', run.checks + 1); return; }
+        const key = await this.storage.put(pdf);
+        const labeled = [...run.labeled, ...todo.map((l) => l.ref)];
+        note('PRINT', `Labels downloaded for ${todo.length} order item(s) (${Math.round(pdf.length / 1024)} KB)`);
+        await this.audit.log({ action: 'labels.bot_print', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: todo.map((l) => l.ref) } });
+        await save({ labeled, pdfKeys: [...run.pdfKeys, key], checks: 0 });
+        return this.after('PRINT', { ...run, labeled }, setting, save);
+      }
+      if (run.step === 'RTD') {
+        if (!setting?.markRtd || !setting.rtdConsentAt) { note('RTD', 'Mark RTD is off'); await save({ step: 'CROP', status: 'WAITING', nextAt: new Date() }); return; }
+        const lines = await this.stock.readOrders(page, 'pendingToPack');
+        const todo = lines.filter((l) => run.labeled.includes(l.ref) && !run.rtd.includes(l.ref));
+        if (!todo.length) { note('RTD', 'No labelled order left in To Pack'); await save({ step: 'CHECK', status: 'WAITING', checks: 0, nextAt: new Date(Date.now() + nextWaitMs(0)) }); return; }
+        if (run.checks >= MAX_CHECKS) throw new Error(`${todo.length} labelled order item(s) are still in To Pack after ${MAX_CHECKS} RTD tries`);
+        if (todo.length === lines.length) await this.selectAll(page); else await this.selectRows(page, [...new Set(todo.map((l) => l.orderId).filter((x): x is string => Boolean(x)))]);
+        await shot(`RTD: ${todo.length} selected`);
+        await this.action(page, /mark\s*(as\s*)?rtd|ready\s*to\s*dispatch/i, 'Mark RTD');
+        await shot('After Mark RTD');
+        note('RTD', `Marked RTD: ${todo.length} order item(s)`);
+        await this.audit.log({ action: 'labels.bot_rtd', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: todo.map((l) => l.ref), consentAt: setting.rtdConsentAt } });
+        await save({ rtd: [...run.rtd, ...todo.map((l) => l.ref)] });
+        await later('RTD', run.checks + 1); // reopen: To Pack should no longer have them
+        return;
+      }
+      if (run.step === 'CHECK') {
+        const lines = await this.stock.readOrders(page, 'pendingToDispatch');
+        const there = new Set(lines.map((l) => l.ref));
+        const missing = run.rtd.filter((x) => !there.has(x));
+        if (missing.length && run.checks < 4) { note('CHECK', `${missing.length} RTD order item(s) not in To Dispatch yet`); await later('CHECK', run.checks + 1); return; }
+        note('CHECK', missing.length ? `${missing.length} RTD order item(s) never reached To Dispatch` : `All ${run.rtd.length} RTD order item(s) are in To Dispatch`);
+        if (missing.length) await this.alert(run.organizationId, `Daily labels: ${missing.length} order item(s) marked RTD are not in To Dispatch (${missing.slice(0, 10).join(', ')}). Please check Seller Hub.`);
+        await save({ missing, step: 'CROP', status: 'WAITING', checks: 0, nextAt: new Date() });
+        return;
+      }
+      await save({ status: 'DONE' });
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 600);
+      await shot('Stopped here');
+      note(run.step, `FAILED: ${msg}`);
+      await save({ status: 'FAILED', error: msg });
+      await this.db.portalRun.create({ data: { organizationId: run.organizationId, kind: 'FLIPKART_LABELS', status: 'FAILED', error: msg, input: { labelRun: id, step: run.step }, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      await this.alert(run.organizationId, `Daily labels stopped at ${run.step}: ${msg}. Nothing else was clicked. Fix it in Seller Hub or ask me to run it again.`);
+    } finally {
+      if (shots.length && !run.dry) await this.db.portalRun.create({ data: { organizationId: run.organizationId, kind: 'FLIPKART_LABELS', status: 'DONE', input: { labelRun: id, step: run.step }, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      await opened.close();
+    }
+  }
+
+  private async after(from: 'PRINT', run: { id: string; labeled: string[] }, setting: { markRtd: boolean; rtdConsentAt: Date | null } | null, save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
+    const rtd = Boolean(setting?.markRtd && setting.rtdConsentAt) && run.labeled.length > 0;
+    await save({ step: rtd ? 'RTD' : 'CROP', status: 'WAITING', checks: 0, nextAt: new Date() });
+  }
+
+  private async crop(id: string, orgId: string, keys: string[], setting: { layout: string; mode: string; includeInvoices: boolean } | null, log: LogLine[], save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
+    const day = istDay();
+    const jobIds: string[] = [];
+    for (const [i, key] of keys.entries()) jobIds.push(await this.crops.createFromBot(orgId, key, `flipkart-labels-${day}${keys.length > 1 ? `-${i + 1}` : ''}.pdf`, { mode: setting?.mode ?? 'AUTO', layout: setting?.layout ?? 'A4_4UP', includeInvoices: setting?.includeInvoices ?? false }));
+    log.push({ at: new Date().toISOString(), step: 'CROP', note: keys.length ? `Crop started for ${keys.length} file(s)` : 'No new labels today' });
+    await save({ step: 'DONE', status: 'DONE', cropJobIds: jobIds });
+    const run = await this.db.labelAutoRun.findUniqueOrThrow({ where: { id } });
+    if (keys.length) await this.dispatch.emit({ type: 'labels.ready', organizationId: orgId, title: 'Today\'s Flipkart labels are ready', body: `${run.labeled.length} order item(s) labelled${run.rtd.length ? `, ${run.rtd.length} marked RTD` : ''}. Download the cropped PDF in Labels → Your cropped files.` });
+  }
+
+  private async dryStop(id: string, orgId: string, shots: { step: string; png: string }[], log: LogLine[]) {
+    await this.db.labelAutoRun.update({ where: { id }, data: { status: 'DONE', step: 'DONE', log: log as unknown as Prisma.InputJsonValue } });
+    await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_LABELS', status: 'READY', input: { labelRun: id, dry: true }, shots: shots as unknown as Prisma.InputJsonValue } });
+  }
+
+  private async alert(orgId: string, body: string) {
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body } }).catch(() => undefined);
+  }
+
+  /** The header "select all" checkbox of the order list (the list shows every order: the bot asks for 500 per page). */
+  private async selectAll(page: Page) {
+    await this.bot.dismissPopups(page);
+    const boxes = page.locator('input[type="checkbox"]');
+    const n = await boxes.count();
+    if (!n) throw new Error('No order checkboxes on the page');
+    const header = page.locator('thead input[type="checkbox"], [aria-label*="select all" i], input[name*="selectAll" i]').first();
+    const target = (await header.count()) ? header : boxes.first();
+    await target.evaluate((e) => (e as HTMLElement).click());
+    await page.waitForTimeout(1200);
+    const checked = await page.locator('input[type="checkbox"]:checked').count();
+    if (!checked) throw new Error('Select all did not select any order');
+  }
+
+  /** Select only the rows of these order IDs (orders already labelled stay unselected). */
+  private async selectRows(page: Page, orderIds: string[]) {
+    for (const oid of orderIds) {
+      const row = page.locator(`tr:has-text("${oid}"), [role="row"]:has-text("${oid}")`).first();
+      const box = row.locator('input[type="checkbox"]').first();
+      if (!(await box.count())) throw new Error(`Order ${oid} has no checkbox on the page`);
+      if (!(await box.isChecked().catch(() => false))) await box.evaluate((e) => (e as HTMLElement).click());
+    }
+    await page.waitForTimeout(800);
+  }
+
+  /** Click the bulk action, then confirm Flipkart's dialog if one opens. */
+  private async action(page: Page, name: RegExp, label: string) {
+    const btn = page.getByRole('button', { name }).first();
+    if (!(await btn.count())) throw new Error(`"${label}" button not found`);
+    if (await btn.isDisabled().catch(() => false)) throw new Error(`"${label}" button is disabled`);
+    await btn.click({ timeout: 15_000 });
+    await page.waitForTimeout(2500);
+    const dlg = page.locator('[role="dialog"], .modal, [class*="Modal"]').last();
+    if (await dlg.isVisible().catch(() => false)) {
+      const ok = dlg.getByRole('button', { name: /confirm|yes|accept|proceed|submit|mark|continue|ok/i }).first();
+      if (await ok.count()) { await ok.click({ timeout: 10_000 }); await page.waitForTimeout(3000); }
+    }
+  }
+
+  /** Print labels: the PDF comes as a download, a new tab, or a PDF response. Null = Flipkart is still preparing it. */
+  private async printLabels(page: Page): Promise<Buffer | null> {
+    const ctx = page.context();
+    let pdf: Buffer | null = null;
+    const isPdf = (b: Buffer | null | undefined): b is Buffer => Boolean(b && b.subarray(0, 5).toString('latin1') === '%PDF-');
+    const onResp = (r: import('playwright-core').Response) => { if ((r.headers()['content-type'] ?? '').includes('pdf')) void r.body().then((b) => { if (!pdf && isPdf(b)) pdf = b; }, () => undefined); };
+    const onDl = (d: import('playwright-core').Download) => { void d.path().then(async (p) => { if (p && !pdf) { const b = await readFile(p); if (isPdf(b)) pdf = b; } }, () => undefined); };
+    const onPage = (p: Page) => { p.on('download', onDl); void p.waitForLoadState('domcontentloaded').then(async () => { const u = p.url(); if (/^https?:/.test(u) && !pdf) { const r = await ctx.request.get(u).catch(() => null); const b = r ? await r.body().catch(() => null) : null; if (isPdf(b)) pdf = b; } }, () => undefined); };
+    ctx.on('response', onResp); page.on('download', onDl); ctx.on('page', onPage);
+    try {
+      await this.action(page, /print\s*labels?|generate\s*labels?|download\s*labels?/i, 'Print labels');
+      for (let i = 0; i < 90 && !pdf; i++) await page.waitForTimeout(1000);
+      return pdf;
+    } finally { ctx.off('response', onResp); page.off('download', onDl); ctx.off('page', onPage); }
+  }
+}
