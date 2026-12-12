@@ -30,7 +30,7 @@ const itemKey = (s: string) => s.toUpperCase().replace(/\s+/g, ' ').trim();
 const istNow = (d = new Date()) => new Date(d.getTime() + 330 * 60_000);
 const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
 
-export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string }
+export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string; at?: string }
 type Kind = 'ORDER_OUT' | 'RETURN_IN';
 
 /**
@@ -66,12 +66,14 @@ export function parseReturns(json: unknown): StockLine[] {
   const out: StockLine[] = [];
   for (const r of list as Record<string, unknown>[]) {
     const tracking = (r.tracking_id as { trackingId?: string } | undefined)?.trackingId ?? '';
+    // When it reached the seller (Handed Over / delivered date), whatever Flipkart names that field.
+    const at = Object.entries(r).find(([k, v]) => /deliver|handover|handed/i.test(k) && (typeof v === 'string' || typeof v === 'number') && String(v).length >= 8)?.[1];
     const rid = typeof r.return_id === 'string' || typeof r.return_id === 'number' ? String(r.return_id) : ((r.return_type as { returnId?: string } | undefined)?.returnId ?? '');
     for (const p of (r.product as Record<string, unknown>[] | undefined) ?? []) {
       const oi = String(p.order_item_id ?? '');
       const sku = String(p.sku ?? '');
       if (!oi || !sku) continue;
-      out.push({ ref: `${rid || tracking}:${oi}`, sku, qty: Number(p.quantity ?? 1) || 1, orderId: String(p.order_id ?? ''), note: tracking ? `tracking ${tracking}` : undefined });
+      out.push({ ref: `${rid || tracking}:${oi}`, sku, qty: Number(p.quantity ?? 1) || 1, orderId: String(p.order_id ?? ''), note: tracking ? `tracking ${tracking}` : undefined, at: at !== undefined ? String(at) : undefined });
     }
   }
   return out;
