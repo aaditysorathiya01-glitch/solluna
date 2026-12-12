@@ -34,6 +34,7 @@ export function LabelCropper() {
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok?: string; err?: string }>({});
+  const [autoOn, setAutoOn] = useState(false);
 
   const load = useCallback(async () => {
     const r = await api<{ modes: Mode[]; jobs: Job[] }>('/label-crops');
@@ -89,6 +90,11 @@ export function LabelCropper() {
             );
           })}
         </div>
+        {market === 'FLIPKART' && mode !== 'MANUAL' && <AutoLabels mode={mode as 'AUTO' | 'SPECIAL'} layout={layout} onEnabled={setAutoOn} onLoaded={(st) => { setMode(st.mode); setLayout(st.layout); }} />}
+        {market === 'FLIPKART' && mode !== 'MANUAL' && autoOn ? (
+          <div className="sm:max-w-sm"><label className="label" htmlFor="crop-layout">Print layout</label>
+            <select id="crop-layout" className="input" value={layout} onChange={(e) => setLayout(e.target.value as Layout)}>{cfg.layouts.map((v) => <option key={v} value={v}>{LAYOUT_NAME[v]}</option>)}</select></div>
+        ) : <>
         <div className="grid gap-3 sm:grid-cols-[1.4fr_1fr]">
           <div><label className="label" htmlFor="crop-file">{cfg.name} label PDF</label><input key={market} id="crop-file" type="file" accept="application/pdf,.pdf" className="input" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setMsg({}); }} /></div>
           <div><label className="label" htmlFor="crop-layout">Print layout</label>
@@ -98,9 +104,9 @@ export function LabelCropper() {
           <>
             {cfg.invoices && <label className="flex items-center gap-2 text-sm"><input id="crop-invoices" type="checkbox" checked={invoices} onChange={(e) => setInvoices(e.target.checked)} /> Also include the tax invoices (to pack inside each parcel)</label>}
             <button className="btn-primary" disabled={busy || !file} onClick={submitAuto}>{busy ? 'Uploading…' : !file ? 'Choose a PDF to crop' : mode === 'SPECIAL' ? `Crop ${cfg.name} labels with description boxes` : `Crop ${cfg.name} labels`}</button>
-            {market === 'FLIPKART' && <AutoLabels mode={mode as 'AUTO' | 'SPECIAL'} layout={layout} invoices={invoices && cfg.invoices} onLoaded={(st) => { setMode(st.mode); setLayout(st.layout); setInvoices(st.includeInvoices); }} />}
           </>
         )}
+        </>}
         {mode === 'MANUAL' && !file && <p className="rounded-xl bg-ivory px-3 py-2 text-sm text-ink-2">Choose the PDF above — a preview opens with the label area already marked.</p>}
         {mode === 'MANUAL' && file && <ManualCrop key={`${market}:${file.name}:${file.size}`} file={file} layout={layout} preset={cfg.preset} amazon={market === 'AMAZON'} onDone={(t) => setMsg({ ok: t })} onError={(t) => setMsg({ err: t })} />}
         {msg.ok && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-900">{msg.ok}</p>}
@@ -266,19 +272,19 @@ interface AutoRun { id: string; day: string; step: string; status: string; dry: 
 const STEP_NAME: Record<string, string> = { ACCEPT: 'Accepting orders', PRINT: 'Printing labels', RTD: 'Marking RTD', CHECK: 'Checking To Dispatch', CROP: 'Cropping', DONE: 'Done' };
 
 /** Daily Flipkart labels (Growth and Premium): the bot accepts, prints, optionally marks RTD, then crops. */
-export function AutoLabels({ mode, layout, invoices, onLoaded }: { mode: 'AUTO' | 'SPECIAL'; layout: Layout; invoices: boolean; onLoaded: (s: AutoSetting) => void }) {
+export function AutoLabels({ mode, layout, onLoaded, onEnabled }: { mode: 'AUTO' | 'SPECIAL'; layout: Layout; onLoaded: (s: AutoSetting) => void; onEnabled: (on: boolean) => void }) {
   const [data, setData] = useState<{ included: boolean; setting: AutoSetting; runs: AutoRun[] } | null>(null);
   const [form, setForm] = useState<AutoSetting | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok?: string; err?: string }>({});
-  const load = useCallback(async () => { const r = await api<{ included: boolean; setting: AutoSetting; runs: AutoRun[] }>('/labels/auto'); setData(r); setForm(r.setting); return r; }, []);
+  const load = useCallback(async () => { const r = await api<{ included: boolean; setting: AutoSetting; runs: AutoRun[] }>('/labels/auto'); setData(r); setForm(r.setting); onEnabled(r.setting.enabled); return r; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load().then((r) => { if (r.setting.enabled) onLoaded(r.setting); }).catch(() => setData(null)); }, [load]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data || !form) return null;
   const set = (p: Partial<AutoSetting>) => { setForm({ ...form, ...p }); setMsg({}); };
   async function save(next: AutoSetting) {
     setBusy(true); setMsg({});
     try {
-      await api('/labels/auto', { method: 'PUT', body: { enabled: next.enabled, time: next.time, layout, mode, includeInvoices: invoices, markRtd: next.markRtd } });
+      await api('/labels/auto', { method: 'PUT', body: { enabled: next.enabled, time: next.time, layout, mode, includeInvoices: false, markRtd: next.markRtd } });
       await load();
       setMsg({ ok: next.enabled ? `Saved. Every day at ${next.time} the bot will process your Flipkart orders.` : 'Saved. Daily labels are off.' });
     } catch (e) { setMsg({ err: (e as Error).message }); }
@@ -289,7 +295,7 @@ export function AutoLabels({ mode, layout, invoices, onLoaded }: { mode: 'AUTO' 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="font-semibold">Auto crop every day (no upload)</h3>
-          <p className="text-xs text-ink-3">At your time we accept new Flipkart orders, print every label once, {form.markRtd ? 'mark them Ready to Dispatch, ' : ''}and crop them with the mode, layout and invoice choice above. The PDF appears below in Your cropped files.</p>
+          <p className="text-xs text-ink-3">At your time we accept new Flipkart orders, print every label once, {form.markRtd ? 'mark them Ready to Dispatch, ' : ''}and crop them with the mode and print layout chosen here. No upload needed: the cropped PDF appears below in Your cropped files.</p>
         </div>
         {data.included ? (
           <button type="button" role="switch" aria-checked={form.enabled} disabled={busy} onClick={() => save({ ...form, enabled: !form.enabled })}
@@ -302,7 +308,7 @@ export function AutoLabels({ mode, layout, invoices, onLoaded }: { mode: 'AUTO' 
       {data.included && form.enabled && (
         <div className="grid gap-4 md:grid-cols-3">
           <div><label className="label" htmlFor="auto-time">Every day at</label>
-            <input id="auto-time" type="time" className="input" value={form.time} onChange={(e) => set({ time: e.target.value })} /></div>
+            <ClockPicker value={form.time} onChange={(t) => set({ time: t })} /></div>
           <label className="flex items-start gap-3 rounded-lg border border-ink/15 p-3 md:col-span-3">
             <input type="checkbox" className="mt-1" checked={form.markRtd} onChange={(e) => set({ markRtd: e.target.checked })} />
             <span className="text-sm"><b>Also mark orders Ready to Dispatch (RTD)</b><br />
@@ -324,6 +330,48 @@ export function AutoLabels({ mode, layout, invoices, onLoaded }: { mode: 'AUTO' 
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Clock-face time picker: pick the hour on the dial, then the minutes, and AM / PM. Value is 24-hour "HH:MM". */
+function ClockPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [h24, m] = value.split(':').map(Number);
+  const pm = h24 >= 12;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const [stage, setStage] = useState<'H' | 'M'>('H');
+  const emit = (h: number, min: number, isPm: boolean) => onChange(`${String((h % 12) + (isPm ? 12 : 0)).padStart(2, '0')}:${String(min).padStart(2, '0')}`);
+  const nums = stage === 'H' ? [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+  const sel = stage === 'H' ? h12 : m - (m % 5);
+  const angle = ((stage === 'H' ? (h12 % 12) * 30 : (m / 60) * 360) - 90) * (Math.PI / 180);
+  const R = 80;
+  return (
+    <div className="inline-flex flex-col items-center gap-3 rounded-xl border border-ink/15 p-3">
+      <div className="flex items-center gap-1 text-2xl font-semibold tabular-nums">
+        <button type="button" className={`rounded px-1 ${stage === 'H' ? 'bg-ink text-ivory' : ''}`} onClick={() => setStage('H')}>{String(h12).padStart(2, '0')}</button>:
+        <button type="button" className={`rounded px-1 ${stage === 'M' ? 'bg-ink text-ivory' : ''}`} onClick={() => setStage('M')}>{String(m).padStart(2, '0')}</button>
+        <span className="ml-2 flex flex-col text-xs">
+          <button type="button" className={`rounded px-1.5 ${!pm ? 'bg-ink text-ivory' : 'text-ink-3'}`} onClick={() => emit(h12, m, false)}>AM</button>
+          <button type="button" className={`rounded px-1.5 ${pm ? 'bg-ink text-ivory' : 'text-ink-3'}`} onClick={() => emit(h12, m, true)}>PM</button>
+        </span>
+      </div>
+      <div className="relative h-[200px] w-[200px] rounded-full bg-ink/5" role="listbox" aria-label={stage === 'H' ? 'Hour' : 'Minutes'}>
+        <span className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-ink" />
+        <span className="absolute left-1/2 top-1/2 h-0.5 origin-left bg-ink" style={{ width: R - 14, transform: `rotate(${angle}rad)` }} />
+        {nums.map((n, i) => {
+          const a = (i * 30 - 90) * (Math.PI / 180);
+          const on = n === sel;
+          return (
+            <button key={n} type="button" role="option" aria-selected={on}
+              className={`absolute flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-sm ${on ? 'bg-ink text-ivory' : 'hover:bg-ink/10'}`}
+              style={{ left: 100 + R * Math.cos(a), top: 100 + R * Math.sin(a) }}
+              onClick={() => { if (stage === 'H') { emit(n, m, pm); setStage('M'); } else emit(h12, n, pm); }}>
+              {stage === 'H' ? n : String(n).padStart(2, '0')}
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-xs text-ink-3">{stage === 'H' ? 'Pick the hour' : 'Pick the minutes'} · India time</p>
     </div>
   );
 }
