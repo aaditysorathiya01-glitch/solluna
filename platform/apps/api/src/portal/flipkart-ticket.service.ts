@@ -296,8 +296,10 @@ export class FlipkartTicketService implements OnModuleInit {
         let replied = false;
         const box = page().locator('textarea.reply-textarea');
         if (a.reply_to_flipkart && (await box.count())) {
-          await box.fill(a.reply_to_flipkart.slice(0, 3900));
-          await page().getByRole('button', { name: /^submit$/i }).first().click({ timeout: 15_000 });
+          const txt = a.reply_to_flipkart.slice(0, 3900);
+          await box.fill(txt.slice(0, -1)); await box.press('End'); await box.type(txt.slice(-1));
+          await box.evaluate((el) => { for (const t of ['input', 'keyup', 'change', 'blur']) el.dispatchEvent(new Event(t, { bubbles: true })); });
+          await page().locator('button:visible', { hasText: /^\s*Submit\s*$/ }).last().click({ timeout: 15_000 });
           await page().waitForTimeout(5000);
           replied = true;
           thread.push({ from: 'SOLLUNA', at: new Date().toISOString(), text: a.reply_to_flipkart.slice(0, 3900) });
@@ -355,7 +357,12 @@ export class FlipkartTicketService implements OnModuleInit {
       await this.bot.flipkartLogin(page(), orgId);
       const t = await this.readTicket(page(), ticketId);
       if (!t.canReply) throw new Error(`Flipkart shows no reply box on ticket ${ticketId} (status ${t.status})`);
-      await page().locator('textarea.reply-textarea').fill(message, { timeout: 15_000 });
+      // The reply box is an old Backbone widget that reads the text on key / change events, not on "input" (a plain fill left it empty).
+      const box = page().locator('textarea.reply-textarea');
+      await box.fill(message.slice(0, -1), { timeout: 15_000 });
+      await box.press('End');
+      await box.type(message.slice(-1));
+      await box.evaluate((el) => { for (const t of ['input', 'keyup', 'change', 'blur']) el.dispatchEvent(new Event(t, { bubbles: true })); });
       for (const f of files) {
         const input = page().locator('input[type="file"]');
         if (!(await input.count())) throw new Error('No file upload on the reply box');
