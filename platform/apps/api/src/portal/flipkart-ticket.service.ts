@@ -39,6 +39,9 @@ interface ThreadMsg { from: 'SOLLUNA' | 'FLIPKART'; at: string; text: string; fi
 interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean; thread?: ThreadMsg[] }
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
+/** Owner rule (12 Dec 2026): ticket text never ends with a "Seller account: FLIPKART <store>" line. */
+const stripSellerLine = (t: string) => t.replace(/\s*\n?\s*Seller account:[^\n]*$/gim, '').trim();
+
 @Injectable()
 export class FlipkartTicketService implements OnModuleInit {
   private readonly log = new Logger('FlipkartTicketBot');
@@ -103,6 +106,7 @@ export class FlipkartTicketService implements OnModuleInit {
 
   /** Fill the form and stop before Proceed. */
   async prepare(organizationId: string, t: TicketInput) {
+    t = { ...t, description: stripSellerLine(t.description) };
     const run = await this.db.portalRun.create({ data: { organizationId, kind: 'FLIPKART_TICKET', status: 'RUNNING', input: { mp: 'FLIPKART', sku: '', title: `Ticket: ${t.subject.slice(0, 80)}`, values: { ...t } } as unknown as Prisma.InputJsonValue } });
     // Auto-submit (owner, 9 Dec 2026): the bot clicks Proceed itself. PORTAL_BOT_TICKET_REVIEW=on restores the stop before Proceed.
     void this.run(run.id, process.env.PORTAL_BOT_TICKET_REVIEW !== 'on').catch((e) => this.log.warn(`ticket run ${run.id}: ${(e as Error).message}`));
@@ -323,7 +327,7 @@ export class FlipkartTicketService implements OnModuleInit {
    * owner chat in the last 2 hours and the bot's latest match Excel (attach_files). Clicks Submit and checks the reply shows.
    */
   async ownerReply(orgId: string, input: { ticket_id?: string; message?: string; attach_files?: boolean }): Promise<string> {
-    const message = (input.message ?? '').trim();
+    const message = stripSellerLine(input.message ?? '');
     if (message.length < 20) return 'Write the full reply for Flipkart first (message).';
     const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: { in: ['SUBMITTED', 'LIVE'] } }, orderBy: { createdAt: 'desc' } });
     const run = runs.find((x) => !input.ticket_id || trackOf(x)?.ticketId === input.ticket_id.trim());
