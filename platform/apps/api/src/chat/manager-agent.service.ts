@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { FEATURES, FEATURE_KEYS, type FeatureKey } from '../../../../packages/permissions/src/features';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../documents/storage.service';
+import { readXlsx } from '../reports/xlsx';
 import { AuditService } from '../common/audit.service';
 import { config } from '../common/config';
 import { DispatcherService } from '../connectors/dispatcher.service';
@@ -24,6 +25,20 @@ import { checkInput, checkOutput, flagNotes, rewriteNote, SAFE_FALLBACK, SOFT_VI
  * Runs in the background (never inside an HTTP request). On only when ANTHROPIC_API_KEY is set and MANAGER_AGENT≠off.
  * No message limits for now (owner wants to watch the cost first): every run records tokens and estimated cost.
  */
+/** A spreadsheet the owner attached, as text the model can read: every sheet's header and first rows, plus per-column sums of number columns. */
+function sheetText(name: string, buf: Buffer): string {
+  let wb: Record<string, unknown[][]>;
+  if (/\.csv$/i.test(name)) wb = { CSV: buf.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean).map((l) => l.split(',')) };
+  else { try { wb = readXlsx(buf) as Record<string, unknown[][]>; } catch { return `FILE ${name}: could not be read`; } }
+  const out: string[] = [`FILE ${name}`];
+  for (const [sheet, rows] of Object.entries(wb)) {
+    const body = rows.filter((r) => r.some((c) => c !== null && c !== undefined && String(c).trim() !== ''));
+    out.push(`--- sheet "${sheet}" (${body.length} rows)`);
+    for (const r of body.slice(0, 60)) out.push(r.map((c) => String(c ?? '').slice(0, 40)).join(' | '));
+    if (body.length > 60) out.push(`… ${body.length - 60} more rows`);
+  }
+  return out.join('\n').slice(0, 40_000);
+}
 const OWNER_RULE = 'owner_rule.';
 export const AGENT_MODEL = process.env.MANAGER_AGENT_MODEL ?? 'claude-haiku-5-5';
 /** USD per million tokens (Claude Haiku 5.5 list price; cache prices estimated). Override per env when prices change. */
@@ -491,12 +506,19 @@ export class ManagerAgentService implements OnModuleInit {
     const a = await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, include: { manager: { select: { id: true, name: true } } } });
     if (!a) return 'Is client pe abhi koi manager assign nahi hai. Pehle "Assign manager" se manager chuniye.';
     const conv = await this.db.conversation.findUnique({ where: { organizationId: orgId } });
-    const [facts, pipelineText, clientChat, owner] = await Promise.all([
+    const [facts, pipelineText, clientChat, owner, ticketRuns] = await Promise.all([
       this.clientFacts(orgId),
       this.pipelines.contextFor(orgId),
       conv ? this.db.message.findMany({ where: { conversationId: conv.id }, orderBy: { createdAt: 'desc' }, take: 40, select: { senderType: true, body: true, isInternalNote: true, createdAt: true } }) : [],
       this.db.ownerMessage.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 40 }),
+      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] }, status: { in: ['SUBMITTED', 'LIVE'] } }, orderBy: { createdAt: 'desc' }, take: 10, select: { kind: true, createdAt: true, input: true } }),
     ]);
+    // Marketplace tickets already raised (source of truth; older alerts in this chat may be out of date).
+    const ticketText = ticketRuns.map((t) => {
+      const i = t.input as { values?: { subject?: string }; track?: { ticketId?: string; status?: string; thread?: { from: string; text: string }[] } };
+      const last = i.track?.thread?.[i.track.thread.length - 1];
+      return `- ${t.kind === 'AMAZON_TICKET' ? 'Amazon case' : 'Flipkart ticket'} ${i.track?.ticketId ?? '(no ID)'} raised ${t.createdAt.toISOString().slice(0, 10)}, status ${i.track?.status ?? 'Open'}: ${i.values?.subject ?? ''}${last ? ` | last message from ${last.from}: ${last.text.slice(0, 200)}` : ''}`;
+    }).join('\n');
     const chatText = clientChat.reverse().map((m) => `[${m.createdAt.toISOString().slice(0, 16)}] ${m.isInternalNote ? 'INTERNAL NOTE' : m.senderType === 'CUSTOMER' ? 'CLIENT' : 'SOLLUNA'}: ${m.body.slice(0, 600)}`).join('\n');
     const first = a.manager.name.split(' ')[0];
     const system = `You are ${a.manager.name}, the SOLLUNA account manager for this client. Right now you are NOT talking to the client: you are in a private chat with the SOLLUNA owner (your boss). The client never sees this chat.
@@ -511,7 +533,7 @@ export class ManagerAgentService implements OnModuleInit {
   • get_ca_files: the CA files (GSTR, Sales, TDS / Amazon MTR) of a month.
   • build_pl_report: monthly profit & loss for a range of months (downloads the missing months from Flipkart / Amazon, same as the client's period picker).
   • download_flipkart_ads_spend: Flipkart Ads → Reports → Other Reports → PLA + Consolidated FSN Report, one file per month (Flipkart allows one month per file).
-  • match_flipkart_ads_spend: ads spend vs what Flipkart cut in the payments (Settled Transactions → Ads sheet), campaign by campaign, with an Excel file. Use it when the owner asks whether ads spend matches the payment / deductions. When the result comes, explain the mismatch simply (total, where, how much). If the owner then asks to raise a ticket, use the support-ticket pipeline (start_pipeline MARKETPLACE_SUPPORT, marketplace FLIPKART) with the campaign IDs, dates and amounts from the result. Files the owner attached in this chat go with the ticket as proof (at most 5).
+  • match_flipkart_ads_spend: ads spend vs what Flipkart cut in the payments (Settled Transactions → Ads sheet), campaign by campaign, with an Excel file. Flipkart commission invoice Excel files the owner attached in this chat (last 30 days) are matched too (ads billed per campaign vs cut vs spend): when the owner sends invoices and asks to match them, run this skill for the months of the ticket; never say you cannot read them. Use it when the owner asks whether ads spend matches the payment / deductions. When the result comes, explain the mismatch simply (total, where, how much). If the owner then asks to raise a ticket, use the support-ticket pipeline (start_pipeline MARKETPLACE_SUPPORT, marketplace FLIPKART) with the campaign IDs, dates and amounts from the result. Files the owner attached in this chat go with the ticket as proof (at most 5).
   • download_flipkart_reports: Flipkart Reports Centre (Orders, Settled Transactions, GSTR return, Sales, TDS) for a range of months, one file per month; months already downloaded are reused. "Last N months" means the N complete months before the current month.
   • download_flipkart_listing_file: Flipkart Seller Hub → Listings → Active → Downloads → Download Listing File, wait until Flipkart builds it, then download it here. Use it when the owner asks for the listing file / listing sheet / all listings of this client on Flipkart.
   • flipkart_keyword_research: Seller Hub → Growth → NXT Insights → Search Trends. Give a topic (e.g. "floor cleaner", "sanitary pad"); the bot searches it and reads the matching vertical's Top Searched, Low Competition and Trending lists, keeps every keyword with 1,000+ weekly searches, and sends the list with an Excel file here. Use it whenever the owner asks for keyword research or keywords for a product.
@@ -522,6 +544,7 @@ export class ManagerAgentService implements OnModuleInit {
 CLIENT FACTS
 ${facts}
 ${pipelineText ? `\nPIPELINES\n${pipelineText}` : ''}
+${ticketText ? `\nMARKETPLACE TICKETS ALREADY RAISED (these are true even if an older ALERT says a ticket failed)\n${ticketText}` : ''}
 
 CLIENT CHAT (latest 40, oldest first)
 ${chatText || '(no messages yet)'}`;
@@ -547,6 +570,7 @@ ${chatText || '(no messages yet)'}`;
         if (!data) continue;
         if (/^image\/(png|jpeg|gif|webp)$/.test(doc.mimeType)) blocks.push({ type: 'image', source: { type: 'base64', media_type: doc.mimeType as 'image/png', data } });
         else if (doc.mimeType === 'application/pdf') blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } });
+        else if (/spreadsheet|excel|csv/.test(doc.mimeType) || /\.(xlsx|csv)$/i.test(f.fileName)) blocks.push({ type: 'text', text: sheetText(f.fileName, Buffer.from(data, 'base64')) });
       }
       const last = turns[turns.length - 1];
       if (blocks.length) last.content = [...blocks, { type: 'text', text: last.content as string }];

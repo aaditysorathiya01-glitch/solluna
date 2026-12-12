@@ -83,6 +83,17 @@ export function parseSettlementAds(buf: Buffer) {
   });
 }
 
+/** Flipkart commission invoice (Payments → Invoices → Commission invoice transactions): ads "Wallet Redeem" lines per campaign. */
+export function parseCommissionInvoiceAds(buf: Buffer) {
+  const sheet = readXlsx(buf)['Commission Invoice Transactions'];
+  if (!sheet?.length) return null;
+  const h = sheet[0].map((c) => String(c ?? '').trim());
+  const [svc, id, amt] = [h.indexOf('Service Type'), h.findIndex((c) => c.startsWith('Order Item ID/')), h.indexOf('Total Fee Amount(Rs.)')];
+  const tax = ['CGST Amount', 'SGST/UTGST Amount', 'IGST Amount'].map((c) => h.indexOf(c));
+  if (svc < 0 || id < 0 || amt < 0) return null;
+  return sheet.slice(1).filter((r) => String(r[svc] ?? '') === 'Ads').map((r) => ({ id: String(r[id]), amount: -Number(r[amt] || 0), gst: -tax.reduce((t, i) => t + (i >= 0 ? Number(r[i] || 0) : 0), 0) }));
+}
+
 @Injectable()
 export class FlipkartAdsService implements OnModuleInit {
   private readonly log = new Logger('FlipkartAdsBot');
@@ -224,6 +235,18 @@ export class FlipkartAdsService implements OnModuleInit {
     type Camp = { name: string; spend: number; revenue: number; redeem: number; gst: number; dates: Set<string> };
     const camps = new Map<string, Camp>();
     const camp = (id: string) => { let c = camps.get(id); if (!c) { c = { name: '', spend: 0, revenue: 0, redeem: 0, gst: 0, dates: new Set() }; camps.set(id, c); } return c; };
+    // Commission invoices the owner attached in the owner chat (last 30 days): ads billed per campaign.
+    const ownerMsgs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, sender: 'OWNER', createdAt: { gte: new Date(Date.now() - 30 * 86_400_000) } }, select: { attachments: true } });
+    const attIds = ownerMsgs.flatMap((m) => ((m.attachments as { id: string }[] | null) ?? []).map((a) => a.id));
+    const invDocs = attIds.length ? await this.db.document.findMany({ where: { id: { in: attIds }, organizationId: orgId, deletedAt: null }, select: { fileKey: true, fileName: true } }) : [];
+    const invoiced = new Map<string, number>(); let invGst = 0; const invFiles: string[] = [];
+    for (const d of invDocs) {
+      if (!/\.xlsx$/i.test(d.fileName)) continue;
+      const lines = await this.storage.get(d.fileKey).then(parseCommissionInvoiceAds).catch(() => null);
+      if (!lines) continue;
+      invFiles.push(d.fileName);
+      for (const x of lines) { invoiced.set(x.id, (invoiced.get(x.id) ?? 0) + x.amount); invGst += x.gst; }
+    }
     const monthly: { m: string; spend: number; redeem: number; gst: number; topup: number; refund: number; ads: boolean; settle: boolean }[] = [];
     const missing: string[] = [];
     for (const m of months) {
@@ -254,6 +277,17 @@ export class FlipkartAdsService implements OnModuleInit {
     const moreCut = list.filter((c) => c.spend > 0 && c.diff >= 1).sort((a, b) => b.diff - a.diff);
     const lessCut = list.filter((c) => c.redeem >= 0 && c.diff <= -1).sort((a, b) => a.diff - b.diff);
     const top = (xs: typeof list, f: (c: (typeof list)[number]) => string) => xs.slice(0, 3).map(f).join('; ');
+    const invTotal = [...invoiced.values()].reduce((t, v) => t + v, 0);
+    const invList = [...new Set([...invoiced.keys(), ...camps.keys()])].map((id) => ({ id, inv: invoiced.get(id) ?? 0, redeem: camps.get(id)?.redeem ?? 0, spend: camps.get(id)?.spend ?? 0, dates: [...(camps.get(id)?.dates ?? [])].sort() }));
+    const invNoSpend = invList.filter((c) => c.inv > 0 && c.spend === 0).sort((a, b) => b.inv - a.inv);
+    const cutNotBilled = invList.filter((c) => c.redeem - c.inv >= 1).sort((a, b) => (b.redeem - b.inv) - (a.redeem - a.inv));
+    const invoiceLines = invFiles.length ? [
+      `Invoices (${invFiles.length} commission invoice file(s) you attached): ads billed ${inr(invTotal)} + GST ${inr(invGst)}`,
+      `Settlement cut vs billed in these invoices: ${inr(redeem)} vs ${inr(invTotal)} → ${inr(redeem - invTotal)} cut but not in these invoices (${cutNotBilled.length} campaigns). Biggest: ${cutNotBilled.slice(0, 3).map((c) => `${c.id} cut ${inr(c.redeem)}, billed ${inr(c.inv)} (${c.dates.join(', ')})`).join('; ')}`,
+      `Billed vs ads spend: ${inr(invTotal)} vs ${inr(spend)} → ${inr(invTotal - spend)}`,
+      invNoSpend.length ? `Billed with no ad spend: ${inr(invNoSpend.reduce((t, c) => t + c.inv, 0))}. Biggest: ${invNoSpend.slice(0, 3).map((c) => `${c.id} ${inr(c.inv)}`).join('; ')}` : '',
+      'The invoices may not cover every month: if a cut line is missing from them, the invoice of that month is not attached yet.',
+    ].filter(Boolean) : [];
 
     const lines = [
       `Ads spend vs payment, Flipkart ${months[0]} to ${months[months.length - 1]}`,
@@ -266,6 +300,7 @@ export class FlipkartAdsService implements OnModuleInit {
       noAds.length ? `Cut with no ad spend in these months: ${inr(noAds.reduce((t, c) => t + c.redeem, 0))} (${noAds.length} lines). Biggest: ${top(noAds, (c) => `${c.id} ${inr(c.redeem)} on ${[...c.dates].sort().join(', ')}`)}` : '',
       moreCut.length ? `Cut more than spent: ${inr(moreCut.reduce((t, c) => t + c.diff, 0))} (${moreCut.length} campaigns). Biggest: ${top(moreCut, (c) => `${c.id} spent ${inr(c.spend)}, cut ${inr(c.redeem)}`)}` : '',
       lessCut.length ? `Spent more than cut: ${inr(-lessCut.reduce((t, c) => t + c.diff, 0))} (${lessCut.length} campaigns). Biggest: ${top(lessCut, (c) => `${c.id} spent ${inr(c.spend)}, cut ${inr(c.redeem)}`)}` : '',
+      ...invoiceLines,
       missing.length ? `Missing files: ${missing.join(', ')}.` : '',
       'Note: Flipkart cuts ads from the wallet on its own dates (often weeks later), so single months rarely match; spend from before this range can appear here. Wallet statement (Ads → Wallet) confirms the rest.',
     ].filter(Boolean);
@@ -273,6 +308,7 @@ export class FlipkartAdsService implements OnModuleInit {
     const xls = writeXlsx([
       { name: 'Summary', rows: [['Month', 'Ads report spend', 'Settlement redeem', 'GST on ads', 'Topup from payout', 'Ads file', 'Settlement file'], ...monthly.map((x) => [x.m, r2(x.spend), r2(x.redeem), r2(x.gst), r2(x.topup), x.ads ? 'yes' : 'no', x.settle ? 'yes' : x.m < SETTLEMENT_FROM ? 'not in Reports Centre' : 'no']), ['Total', r2(spend), r2(redeem), r2(gst), r2(topup)]], widths: [10, 18, 18, 14, 18, 10, 22], boldRows: [0, monthly.length + 1], moneyCols: [1, 2, 3, 4] },
       { name: 'Campaigns', rows: [['Campaign ID', 'Campaign name', 'Ads report spend', 'Settlement redeem', 'Difference (redeem − spend)', 'GST', 'Redeem dates', 'Result'], ...list.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff)).map((c) => [c.id, c.name, r2(c.spend), r2(c.redeem), r2(c.diff), r2(c.gst), [...c.dates].sort().join(', '), Math.abs(c.diff) < 1 ? 'match' : c.spend === 0 ? 'cut, no spend in range' : c.diff > 0 ? 'cut more than spent' : 'spent more than cut'])], widths: [18, 40, 16, 16, 20, 12, 30, 22], boldRows: [0], moneyCols: [2, 3, 4, 5] },
+      ...(invFiles.length ? [{ name: 'Invoice match', rows: [['Campaign ID', 'Ads report spend', 'Settlement redeem', 'Billed in invoices', 'Cut − billed', 'Billed − spend', 'Redeem dates'], ...invList.sort((x, y) => Math.abs(y.redeem - y.inv) - Math.abs(x.redeem - x.inv)).map((c) => [c.id, r2(c.spend), r2(c.redeem), r2(c.inv), r2(c.redeem - c.inv), r2(c.inv - c.spend), c.dates.join(', ')]), ['Total', r2(spend), r2(redeem), r2(invTotal), r2(redeem - invTotal), r2(invTotal - spend), ''], ['Invoice files', invFiles.join(', ')]] }] : []),
     ]);
     const sha256 = createHash('sha256').update(xls).digest('hex');
     const doc = await this.db.$transaction(async (tx) => tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title: `Flipkart ads vs payment ${months[0]} to ${months[months.length - 1]}`, fileName: `flipkart-ads-vs-payment-${months[0]}-to-${months[months.length - 1]}.xlsx`, visibility: 'INTERNAL', fileKey: await this.storage.put(xls, tx), sha256, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: xls.length, uploadedById: 'portal-bot' } }));
