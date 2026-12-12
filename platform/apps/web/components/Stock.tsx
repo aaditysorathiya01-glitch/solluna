@@ -199,7 +199,8 @@ function HistoryByDay({ moves }: { moves: Move[] }) {
           else r.adj += m.units;
           rows.set(m.item, r);
         }
-        const items = [...rows.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        const items = [...rows.entries()].filter(([, r]) => r.out || r.inn || r.adj).sort((a, b) => a[0].localeCompare(b[0]));
+        if (!items.length) return null;
         const tot = items.reduce((a, [, r]) => ({ out: a.out + r.out, inn: a.inn + r.inn, adj: a.adj + r.adj }), { out: 0, inn: 0, adj: 0 });
         return (
           <section key={day} className="card overflow-x-auto">
