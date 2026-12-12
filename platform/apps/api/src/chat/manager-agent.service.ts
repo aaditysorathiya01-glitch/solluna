@@ -92,7 +92,7 @@ export class ManagerAgentService implements OnModuleInit {
 
   /** Set by the portal bot's report service (avoids a module cycle): fetch / point to CA files for a month. */
   caFiles?: (orgId: string, mp: 'FLIPKART' | 'AMAZON', period: string) => Promise<string>;
-  stockForecast?: (orgId: string) => Promise<string>;
+  stockForecast?: (orgId: string, months: number) => Promise<string>;
 
   get enabled() { return Boolean(process.env.ANTHROPIC_API_KEY) && process.env.MANAGER_AGENT !== 'off'; }
 
@@ -434,7 +434,14 @@ export class ManagerAgentService implements OnModuleInit {
     }
     if (name === 'stock_forecast') {
       if (!this.stockForecast) return 'Stock estimate is not available right now; use escalate_to_team.';
-      return `${await this.stockForecast(b.orgId)}\n\nReply to the client in their language, one item per line: item, need next month, in stock, to buy, and the amount at the Stock tab rate; end with the rough purchase total. No markdown. Rates are already in the Stock tab: never ask the client for a rate unless the result says it is missing. Say it is an estimate from last month's sales.`;
+      const d = z.object({ months: z.number().int().min(1).max(6).optional() }).parse(input ?? {});
+      const text = await this.stockForecast(b.orgId, d.months ?? 1);
+      if (!/^Next month stock estimate/.test(text)) return text;
+      const a = await this.db.managerAssignment.findFirst({ where: { organizationId: b.orgId, isPrimary: true, endedAt: null }, select: { managerId: true } });
+      if (!a) return 'No manager assigned yet; the estimate was not sent.';
+      // The full item-wise list goes to the client as it is (owner, 12 Dec 2026): the model never retypes or shortens it.
+      await this.chat.typeAndPost(b.orgId, a.managerId, text, { byAgent: true });
+      return 'The full item-wise estimate (every item, rate, amount and total) was sent to the client. Do not repeat or summarise it and do not promise more messages; add at most one short line in the client\'s language.';
     }
     if (name === 'get_ca_files') {
       const d = z.object({ marketplace: z.enum(['AMAZON', 'FLIPKART']), period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(input);
@@ -548,7 +555,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
       { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },
       { name: 'flipkart_keyword_research', description: "Flipkart keyword research for a topic (Search Trends): keywords with 1,000+ weekly searches, list + Excel in this owner chat (2–5 minutes).", input_schema: { type: 'object', additionalProperties: false, required: ['topic'], properties: { topic: { type: 'string' } } } },
-      { name: 'stock_forecast', description: "Next month's stock requirement per item: units sold last month (Flipkart + Amazon, delivered only), current stock and how many to buy.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
+      { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_update_now', description: "Update this client's stock from Flipkart now: what=orders takes out To Dispatch orders, what=returns adds back returns handed over. Each order/return counts once.", input_schema: { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string', enum: ['orders', 'returns'] } } } },
       { name: 'download_flipkart_listing_file', description: "Download this client's Flipkart Active listing file and post it in this owner chat (takes 2–10 minutes; the file arrives as a separate message).", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
@@ -593,7 +600,16 @@ ${chatText || '(no messages yet)'}`;
           const job = this.ownerActions.get('flipkart_reports');
           out = job ? await job(orgId, u.input) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: 'flipkart_reports', input: u.input as Prisma.InputJsonValue, result: out.slice(0, 200) } });
-        } else if (u.name === 'stock_status' || u.name === 'stock_forecast' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {
+        } else if (u.name === 'stock_forecast') {
+          const text = this.stockForecast ? await this.stockForecast(orgId, Number(inp.months ?? 1)) : 'Stock estimate is not available.';
+          if (/^Next month stock estimate/.test(text)) {
+            const toClient = String(inp.send_to_client) === 'true';
+            const mgr = toClient ? await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, select: { managerId: true } }) : null;
+            if (mgr) await this.chat.typeAndPost(orgId, mgr.managerId, text, { byAgent: true });
+            await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: mgr ? `Sent to the client:\n${text}` : text } });
+            out = `The full item-wise estimate was posted in this chat${mgr ? ' and sent to the client exactly as shown' : ''}. Do not repeat it; add at most one short line.`;
+          } else out = text;
+        } else if (u.name === 'stock_status' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {
           const job = this.ownerActions.get(u.name === 'flipkart_keyword_research' ? 'flipkart_keywords' : u.name);
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, result: out.slice(0, 200) } });

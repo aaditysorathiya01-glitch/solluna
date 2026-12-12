@@ -74,8 +74,8 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'stock_forecast', strict: true,
-    description: 'The client asks how much stock / which items they will need next month, a purchase or reorder estimate, or "last month ke hisaab se requirement". Use this at once (no questions): it returns every item with units sold last month, need next month, current stock, quantity to buy, the purchase rate from the Stock tab and the rough purchase amount. Purchase rates are already saved in the Stock tab; never ask the client for them.',
-    input_schema: { type: 'object', additionalProperties: false, properties: {} },
+    description: 'The client asks how much stock / which items they need next month, a purchase or reorder estimate, or the amount to buy. Call it at once (no questions). months = how many past months to average (1-6): "last month" = 1, "Oct and Nov average" / "last 2 months" = 2, "last 3 months" = 3. The tool itself sends the full item-wise list (every item, rate from the Stock tab, amount, total) to the client; never type the list yourself, never shorten it, never ask for rates.',
+    input_schema: { type: 'object', additionalProperties: false, required: ['months'], properties: { months: { type: 'integer', description: 'Months to average, 1-6' } } },
   },
   {
     name: 'get_ca_files', strict: true,
