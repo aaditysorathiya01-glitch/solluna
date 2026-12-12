@@ -7,6 +7,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { StorageService } from '../documents/storage.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { PipelineService } from '../chat/pipeline.service';
+import { ManagerAgentService } from '../chat/manager-agent.service';
 import { ChatService } from '../chat/chat.service';
 import Anthropic from '@anthropic-ai/sdk';
 import { PortalBotService } from './portal-bot.service';
@@ -44,9 +45,11 @@ export class FlipkartTicketService implements OnModuleInit {
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
     private readonly dispatch: DispatcherService, private readonly pipelines: PipelineService, private readonly bot: PortalBotService, private readonly chat: ChatService,
+    private readonly agent: ManagerAgentService,
   ) {}
 
   onModuleInit() {
+    this.agent.ownerActions.set('reply_flipkart_ticket', (orgId, input) => this.ownerReply(orgId, input as { ticket_id?: string; message?: string; attach_files?: boolean }));
     if (process.env.TICKET_WATCH !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)), 10 * 60_000).unref();
     this.pipelines.teamStepListeners.push(async (run, stepKey) => {
       if (run.pipeline !== 'MARKETPLACE_SUPPORT' || run.branch !== 'FLIPKART_SUPPORT' || stepKey !== 'raise') return;
@@ -310,6 +313,75 @@ export class FlipkartTicketService implements OnModuleInit {
       }
       await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: next } as unknown as Prisma.InputJsonValue } });
       return next;
+    } finally { await opened.close(); }
+  }
+
+  /**
+   * Owner chat: reply on a raised Flipkart ticket with the owner's message, plus the files the owner attached in the
+   * owner chat in the last 2 hours and the bot's latest match Excel (attach_files). Clicks Submit and checks the reply shows.
+   */
+  async ownerReply(orgId: string, input: { ticket_id?: string; message?: string; attach_files?: boolean }): Promise<string> {
+    const message = (input.message ?? '').trim();
+    if (message.length < 20) return 'Write the full reply for Flipkart first (message).';
+    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: { in: ['SUBMITTED', 'LIVE'] } }, orderBy: { createdAt: 'desc' } });
+    const run = runs.find((x) => !input.ticket_id || trackOf(x)?.ticketId === input.ticket_id.trim());
+    if (!run) return `No raised Flipkart ticket ${input.ticket_id ?? ''} for this client.`;
+    const tr = trackOf(run)!;
+    const files: { name: string; mimeType: string; buffer: Buffer }[] = [];
+    if (input.attach_files !== false) {
+      const msgs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, createdAt: { gte: new Date(Date.now() - 2 * 3_600_000) } }, orderBy: { createdAt: 'asc' }, select: { sender: true, attachments: true } });
+      const ownerIds = msgs.filter((m) => m.sender === 'OWNER').flatMap((m) => ((m.attachments as { id: string }[] | null) ?? []).map((a) => a.id));
+      const matchId = msgs.filter((m) => m.sender === 'MANAGER').flatMap((m) => ((m.attachments as { id: string; fileName?: string }[] | null) ?? []).filter((a) => /vs-payment|match/i.test(a.fileName ?? '')).map((a) => a.id)).pop();
+      const ids = [...new Set([...ownerIds, ...(matchId ? [matchId] : [])])];
+      const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: orgId, deletedAt: null }, select: { fileKey: true, fileName: true, mimeType: true, sizeBytes: true } }) : [];
+      for (const d of docs) if (d.sizeBytes <= 9 * 1024 * 1024) files.push({ name: d.fileName, mimeType: d.mimeType, buffer: await this.storage.get(d.fileKey) });
+    }
+    const chosen = files.slice(0, 8);
+    void this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), chosen).catch((e) => this.log.warn(`owner reply ${tr.ticketId}: ${(e as Error).message}`));
+    return `Replying on Flipkart ticket ${tr.ticketId} now with ${chosen.length} file(s): ${chosen.map((f) => f.name).join(', ') || 'none'}. The result arrives in this chat in 2–4 minutes.`;
+  }
+
+  private async postReply(orgId: string, id: string, ticketId: string, message: string, files: { name: string; mimeType: string; buffer: Buffer }[]) {
+    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const page = () => opened.holder.page;
+    const shots: { step: string; png: string }[] = [];
+    const snap = async (step: string) => { const png = await page().screenshot({ type: 'png', fullPage: true }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
+    try {
+      await this.bot.flipkartLogin(page(), orgId);
+      const t = await this.readTicket(page(), ticketId);
+      if (!t.canReply) throw new Error(`Flipkart shows no reply box on ticket ${ticketId} (status ${t.status})`);
+      await page().locator('textarea.reply-textarea').fill(message, { timeout: 15_000 });
+      for (const f of files) {
+        const input = page().locator('input[type="file"]');
+        if (!(await input.count())) throw new Error('No file upload on the reply box');
+        await input.last().setInputFiles([f], { timeout: 15_000 });
+        await page().waitForTimeout(3500);
+      }
+      await snap('Reply filled');
+      const body = await page().locator('body').innerText();
+      const missing = files.filter((f) => !body.includes(f.name.slice(0, 14)) && !/\d+\s+Files?\s+Added/i.test(body));
+      if (missing.length) throw new Error(`Flipkart did not show these files as added: ${missing.map((f) => f.name).join(', ')}`);
+      await page().getByRole('button', { name: /^submit$/i }).first().click({ timeout: 15_000 });
+      await page().waitForTimeout(6000);
+      const after = await this.readTicket(page(), ticketId);
+      await snap('After Submit');
+      const shown = after.from.toLowerCase() === 'seller' && after.body.replace(/\s+/g, ' ').includes(message.replace(/\s+/g, ' ').slice(0, 60));
+      const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
+      const input = run.input as unknown as { track: Track };
+      const tr = trackOf(run)!;
+      const thread: ThreadMsg[] = tr.thread?.length ? [...tr.thread] : firstThread(run);
+      thread.push({ from: 'SOLLUNA', at: new Date().toISOString(), text: `${message}${files.length ? `\n\nAttached: ${files.map((f) => f.name).join(', ')}` : ''}` });
+      await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: { ...tr, thread, status: after.status || tr.status } } as unknown as Prisma.InputJsonValue } });
+      await this.audit.log({ action: 'portal_bot.ticket_replied', entity: 'PortalRun', entityId: id, organizationId: orgId, after: { ticketId, by: 'owner chat', files: files.map((f) => f.name), confirmed: shown } });
+      await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'DONE', input: { ticketId }, shots: shots as unknown as Prisma.InputJsonValue } });
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: shown
+        ? `Reply sent on Flipkart ticket ${ticketId} with ${files.length} file(s). Flipkart now shows it as the latest reply (status ${after.status}). Screenshots: Admin → Portal bot.`
+        : `Submit was clicked on Flipkart ticket ${ticketId}, but the reply did not show as the latest message yet. Check the screenshot in Admin → Portal bot.` } });
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 400);
+      await snap('Stopped here');
+      await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'FAILED', error: msg, input: { ticketId }, shots: shots as unknown as Prisma.InputJsonValue } });
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Reply on Flipkart ticket ${ticketId} was not sent: ${msg}. Nothing was submitted.` } });
     } finally { await opened.close(); }
   }
 
