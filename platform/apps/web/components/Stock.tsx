@@ -135,23 +135,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
       )}
 
       {tab === 'history' && (
-        data.moves.length === 0 ? <Empty>No stock changes yet.</Empty> : (
-          <div className="card overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">When</th><th className="p-3">Item</th><th className="p-3">What</th><th className="p-3 text-right">Units</th></tr></thead>
-              <tbody>
-                {data.moves.map((m) => (
-                  <tr key={m.id} className="border-t border-ink/5">
-                    <td className="whitespace-nowrap p-3 text-ink-3">{when(m.at)}</td>
-                    <td className="p-3">{m.item}{m.sku && <span className="block text-xs text-ink-3">SKU {m.sku}</span>}</td>
-                    <td className="p-3">{KIND[m.kind]}{m.note && <span className="block text-xs text-ink-3">{m.note}</span>}{!m.counted && <span className="block text-xs text-ink-3">Before opening stock, not counted</span>}</td>
-                    <td className={`p-3 text-right font-medium ${m.units < 0 ? 'text-red-600' : 'text-green-700'}`}>{m.units > 0 ? `+${m.units}` : m.units}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
+        data.moves.length === 0 ? <Empty>No stock changes yet.</Empty> : <HistoryByDay moves={data.moves} />
       )}
 
       <section className="card flex flex-wrap items-center gap-2 p-4">
@@ -190,6 +174,80 @@ export function StockArea({ orgId }: { orgId?: string }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const istDay = (iso: string) => new Date(new Date(iso).getTime() + 330 * 60_000).toISOString().slice(0, 10);
+const dayLabel = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const signed = (n: number) => (n > 0 ? `+${n}` : n === 0 ? '—' : String(n));
+
+function HistoryByDay({ moves }: { moves: Move[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const days = new Map<string, Move[]>();
+  for (const m of moves) { const d = istDay(m.at); days.set(d, [...(days.get(d) ?? []), m]); }
+  const list = [...days.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  return (
+    <div className="space-y-4">
+      {list.map(([day, ms]) => {
+        const rows = new Map<string, { out: number; inn: number; adj: number; skipped: number }>();
+        for (const m of ms) {
+          const r = rows.get(m.item) ?? { out: 0, inn: 0, adj: 0, skipped: 0 };
+          if (!m.counted) r.skipped += Math.abs(m.units);
+          else if (m.kind === 'ORDER_OUT') r.out += m.units;
+          else if (m.kind === 'RETURN_IN') r.inn += m.units;
+          else r.adj += m.units;
+          rows.set(m.item, r);
+        }
+        const items = [...rows.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        const tot = items.reduce((a, [, r]) => ({ out: a.out + r.out, inn: a.inn + r.inn, adj: a.adj + r.adj }), { out: 0, inn: 0, adj: 0 });
+        return (
+          <section key={day} className="card overflow-x-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/10 p-3">
+              <h3 className="font-display text-lg">{dayLabel(day)}</h3>
+              <button className="btn-ghost py-1 text-xs" onClick={() => setOpen(open === day ? null : day)}>{open === day ? 'Hide orders and returns' : `Show ${ms.length} entries`}</button>
+            </div>
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">Orders out</th><th className="p-3 text-right">Returns in</th><th className="p-3 text-right">Adjusted</th><th className="p-3 text-right">Net</th></tr></thead>
+              <tbody>
+                {items.map(([item, r]) => (
+                  <tr key={item} className="border-t border-ink/5">
+                    <td className="p-3 font-medium">{item}{r.skipped > 0 && <span className="block text-xs font-normal text-ink-3">{r.skipped} not counted (before opening stock)</span>}</td>
+                    <td className="p-3 text-right text-red-600">{signed(r.out)}</td>
+                    <td className="p-3 text-right text-green-700">{signed(r.inn)}</td>
+                    <td className="p-3 text-right">{signed(r.adj)}</td>
+                    <td className={`p-3 text-right font-semibold ${r.out + r.inn + r.adj < 0 ? 'text-red-600' : 'text-green-700'}`}>{signed(r.out + r.inn + r.adj)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-ink/15 font-semibold">
+                  <td className="p-3">Total</td>
+                  <td className="p-3 text-right text-red-600">{signed(tot.out)}</td>
+                  <td className="p-3 text-right text-green-700">{signed(tot.inn)}</td>
+                  <td className="p-3 text-right">{signed(tot.adj)}</td>
+                  <td className="p-3 text-right font-display text-lg">{signed(tot.out + tot.inn + tot.adj)}</td>
+                </tr>
+              </tfoot>
+            </table>
+            {open === day && (
+              <table className="w-full border-t border-ink/10 bg-ivory/50 text-xs">
+                <thead className="text-left uppercase text-ink-3"><tr><th className="p-2 pl-3">Time</th><th className="p-2">Item</th><th className="p-2">What</th><th className="p-2 pr-3 text-right">Units</th></tr></thead>
+                <tbody>
+                  {ms.map((m) => (
+                    <tr key={m.id} className="border-t border-ink/5">
+                      <td className="whitespace-nowrap p-2 pl-3 text-ink-3">{new Date(m.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</td>
+                      <td className="p-2">{m.item}{m.sku && <span className="block text-ink-3">SKU {m.sku}</span>}</td>
+                      <td className="p-2">{KIND[m.kind]}{m.note && <span className="block text-ink-3">{m.note}</span>}{!m.counted && <span className="block text-ink-3">Not counted</span>}</td>
+                      <td className={`p-2 pr-3 text-right font-medium ${!m.counted ? 'text-ink-3 line-through' : m.units < 0 ? 'text-red-600' : 'text-green-700'}`}>{m.units > 0 ? `+${m.units}` : m.units}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }

@@ -250,7 +250,7 @@ export class StockService implements OnModuleInit {
     if (!(await this.db.stockItem.count({ where: { organizationId: orgId } }))) await this.seed(orgId);
     const [items, moves, runs] = await Promise.all([
       this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } }),
-      this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 100 }),
+      this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 1000 }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 6, select: { id: true, status: true, error: true, input: true, createdAt: true, updatedAt: true } }),
     ]);
     const rates = await this.rates(orgId);
@@ -328,9 +328,22 @@ export class StockService implements OnModuleInit {
       const units = (kind === 'ORDER_OUT' ? -1 : 1) * l.qty * (m.packQty || 1);
       const ok = await this.db.$transaction(async (tx) => {
         const row = await tx.stockItem.upsert({ where: { organizationId_item: { organizationId: orgId, item } }, create: { organizationId: orgId, item }, update: {} });
-        const counted = row.openingSetAt !== null;
-        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, note: [l.orderId && `order ${l.orderId}`, l.note].filter(Boolean).join(' · ') || null }], skipDuplicates: true });
-        if (!made.count) return false;
+        // A return that reached the seller before the opening stock was entered is already inside that count.
+        const at = l.at ? new Date(l.at.replace(/^[^=]*=/, '')) : null;
+        const before = Boolean(row.openingSetAt && at && !Number.isNaN(at.getTime()) && at < row.openingSetAt);
+        const counted = row.openingSetAt !== null && !before;
+        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, note: [l.orderId && `order ${l.orderId}`, l.note, before && 'reached you before the opening stock was entered'].filter(Boolean).join(' · ') || null }], skipDuplicates: true });
+        if (!made.count) {
+          // Counted earlier by mistake (before this check existed): take it back out once.
+          if (before) {
+            const old = await tx.stockMove.findFirst({ where: { organizationId: orgId, kind, ref: l.ref, counted: true } });
+            if (old) {
+              await tx.stockMove.update({ where: { id: old.id }, data: { counted: false, note: `${old.note ?? ''} · reached you before the opening stock was entered, not counted`.replace(/^ · /, '') } });
+              await tx.stockItem.update({ where: { organizationId_item: { organizationId: orgId, item: old.item } }, data: { balance: { decrement: old.units } } });
+            }
+          }
+          return false;
+        }
         if (counted) await tx.stockItem.update({ where: { id: row.id }, data: { balance: { increment: units }, lastMoveAt: new Date() } });
         return true;
       });
