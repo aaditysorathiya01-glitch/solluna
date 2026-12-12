@@ -101,7 +101,7 @@ export function Dashboard() {
   const header = (
     <header className="border-b border-ink/10 bg-white">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
-        <Logo />
+        <Logo href="/dashboard" onClick={() => go('chat')} />
         <AccountMenu name={me.organization?.brandName ?? me.organization?.legalName ?? me.user.name} items={menu} labels={TAB_LABEL} onPick={go} onLogout={logout} />
       </div>
       {visible.length > 0 && (

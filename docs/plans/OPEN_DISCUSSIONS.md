@@ -92,3 +92,13 @@ Must be done before solluna.co.in switches to the platform / public launch:
 3. **Bot speed (owner, 29 Nov 2026 — do last, before launch):** measure every bot task (Admin view of minutes per task and per client per month) and cut the time, new listings first (≈50–60% of Growth/Premium time): several listings of one client in one login/session, remember each Flipkart vertical's form so Haiku does not re-read it, fewer waits, batch live checks and daily jobs. Estimates today (29 Nov): Reseller ≈ 2 h, Growth ≈ 10.5 h, Premium ≈ 17 h of browser time per client per month.
 4. Bot server: Oracle Cloud Always Free (Mumbai) + Steel browser, Pay-As-You-Go upgrade + ₹100 budget alert (Browserbase free minutes ran out on 28 Nov 2026).
 5. **Seller account switching for the bot (owner, 8 Dec 2026):** the ops login serves one seller per marketplace today (Infinite Multitrade on both). Before the second Amazon or Flipkart client, add a step that switches Seller Central (account switcher, top bar) / Seller Hub (account selector, top right) to the client's seller before any bot work. Until then the Amazon CA bot refuses any client whose store name does not match the open seller (nothing downloaded); Flipkart reports, mapping and listings have no such guard yet, so add the same check there too.
+
+## 10. To-do list (owner, 12 Dec 2026)
+- [ ] **Amazon case replies:** read Amazon Case log replies at 10 AM / 6 PM, answer from the case facts, update Notifications → Tickets (like Flipkart). Build with the first real Amazon complaint.
+- [ ] **Amazon case final send:** the last "send" click on the Amazon case form. Build with the first real Amazon complaint.
+- [ ] Flipkart ticket: payment/ads tickets should open from the Help Center Payments → Ads page (owner to share the link); today every ticket opens from the pickup page.
+- [ ] Flipkart ticket: when Flipkart asks for something the client then sends in chat, forward it to Flipkart by the bot (today the team does it).
+- [ ] Ticket card: "new update" marker.
+- [ ] Stock: Amazon orders and returns; cancelled orders after stock-out are not added back automatically.
+- [ ] New Listings (Flipkart finish + Amazon), SEO & Keywords, Seller Account Registration bot, Amazon brand approval bot, Amazon seller switching.
+- [ ] Financial Reports (Flipkart settlement before Jul'26) when the owner teaches it.

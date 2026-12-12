@@ -103,7 +103,7 @@ export function Ops() {
     <div className="min-h-screen">
       <header className="border-b border-ink/10 bg-ink">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6">
-          <div className="flex items-center gap-4"><Logo light /><span className="chip bg-sun/20 text-sun-2">Operations</span></div>
+          <div className="flex items-center gap-4"><Logo light href="/ops" onClick={() => setView('inbox')} /><span className="chip bg-sun/20 text-sun-2">Operations</span></div>
           <div className="flex items-center gap-3 text-sm text-ivory/70">
             <span className="hidden sm:inline">{me.name} · {me.staffRole.replace(/_/g, ' ').toLowerCase()}</span>
             <NotificationBell dark />

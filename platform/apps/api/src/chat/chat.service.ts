@@ -272,7 +272,9 @@ export class ChatService implements OnModuleInit {
       select: { id: true, _count: { select: { managedAssignments: { where: { endedAt: null } } } } },
     });
     if (!candidates.length) return null;
-    const pick = candidates.sort((a, b) => a._count.managedAssignments - b._count.managedAssignments || a.id.localeCompare(b.id))[0];
+    // One manager name for every client (owner, 12 Dec 2026): each client still gets its own chat, memory and browser.
+    const persona = await this.db.user.findFirst({ where: { type: 'STAFF', isActive: true, name: process.env.MANAGER_PERSONA ?? 'Kabir Mehta' }, select: { id: true } });
+    const pick = persona ? { id: persona.id } : candidates.sort((a, b) => a._count.managedAssignments - b._count.managedAssignments || a.id.localeCompare(b.id))[0];
     await this.db.managerAssignment.create({ data: { organizationId: orgId, managerId: pick.id, isPrimary: true } });
     await this.audit.log({ action: 'manager.auto_assign', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { managerId: pick.id } });
     return pick.id;
