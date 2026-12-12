@@ -337,11 +337,16 @@ export class FlipkartTicketService implements OnModuleInit {
       for (const d of docs) if (d.sizeBytes <= 9 * 1024 * 1024) files.push({ name: d.fileName, mimeType: d.mimeType, buffer: await this.storage.get(d.fileKey) });
     }
     const chosen = files.slice(0, 8);
-    void this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), chosen).catch((e) => this.log.warn(`owner reply ${tr.ticketId}: ${(e as Error).message}`));
+    // Flipkart takes at most 5 files per reply: the rest go in a short second reply.
+    const first = chosen.slice(0, 5); const rest = chosen.slice(5);
+    void (async () => {
+      const ok = await this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), first);
+      if (ok && rest.length) await this.postReply(orgId, run.id, tr.ticketId, `Attaching the remaining supporting file(s) referred to in our previous reply: ${rest.map((f) => f.name).join(', ')}.`, rest);
+    })().catch((e) => this.log.warn(`owner reply ${tr.ticketId}: ${(e as Error).message}`));
     return `Replying on Flipkart ticket ${tr.ticketId} now with ${chosen.length} file(s): ${chosen.map((f) => f.name).join(', ') || 'none'}. The result arrives in this chat in 2–4 minutes.`;
   }
 
-  private async postReply(orgId: string, id: string, ticketId: string, message: string, files: { name: string; mimeType: string; buffer: Buffer }[]) {
+  private async postReply(orgId: string, id: string, ticketId: string, message: string, files: { name: string; mimeType: string; buffer: Buffer }[]): Promise<boolean> {
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     const page = () => opened.holder.page;
     const shots: { step: string; png: string }[] = [];
@@ -370,6 +375,7 @@ export class FlipkartTicketService implements OnModuleInit {
       const ok = page().locator('[role="dialog"] button:visible, .modal button:visible').filter({ hasText: /^\s*(ok|okay|yes|confirm|submit|continue)\s*$/i }).first();
       if (await ok.count()) { await ok.click({ timeout: 10_000 }).catch(() => undefined); await page().waitForTimeout(3000); }
       await snap('Right after Submit');
+      const errText = await page().evaluate(() => [...document.querySelectorAll('[class*="error" i], [class*="Error"], [role="alert"], .toast, [class*="toast" i]')].map((e) => (e as HTMLElement).innerText.trim()).filter(Boolean).join(' | ').slice(0, 300)).catch(() => '');
       for (let i = 0; i < 6 && (await page().locator('textarea.reply-textarea').inputValue().catch(() => '')).length > 0; i++) await page().waitForTimeout(2000);
       const after = await this.readTicket(page(), ticketId);
       await snap('After Submit');
@@ -384,12 +390,14 @@ export class FlipkartTicketService implements OnModuleInit {
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'DONE', input: { ticketId }, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: shown
         ? `Reply sent on Flipkart ticket ${ticketId} with ${files.length} file(s). Flipkart now shows it as the latest reply (status ${after.status}). Screenshots: Admin → Portal bot.`
-        : `Submit was clicked on Flipkart ticket ${ticketId}, but the reply did not show as the latest message yet. Check the screenshot in Admin → Portal bot.` } });
+        : `Submit was clicked on Flipkart ticket ${ticketId}, but the reply did not show as the latest message yet${errText ? ` (Flipkart showed: ${errText})` : ''}. Check the screenshot in Admin → Portal bot.` } });
+      return shown;
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 400);
       await snap('Stopped here');
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'FAILED', error: msg, input: { ticketId }, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Reply on Flipkart ticket ${ticketId} was not sent: ${msg}. Nothing was submitted.` } });
+      return false;
     } finally { await opened.close(); }
   }
 
