@@ -14,7 +14,7 @@ interface ItemRow { item: string; grossUnits: number; returnedUnits: number; net
 interface SkuRow { sku: string; item: string; packQty: number; grossQty: number; grossUnits: number; returnedUnits: number; netUnits: number; purchase: number; sale: number; profit: number; orders: number; note: string; mapped: boolean }
 interface View {
   id: string; period: string; label: string; status: string; error: string | null; published: boolean; mp?: Mp; marketplaces?: string[];
-  meta?: { settlements: { from: string | null; to: string | null; rows: number }[]; settledThrough: string | null; recommendedThrough: string; complete: boolean } | null;
+  meta?: { settlements: { from: string | null; to: string | null; rows: number }[]; settledThrough: string | null; recommendedThrough: string; complete: boolean; provisional?: { period: string; generatedOn: string; finalOn: string }[] } | null;
   summary?: {
     funnel: Record<'overall' | 'delivered' | 'notReturned' | 'returned' | 'returnRequested' | 'undelivered' | 'courierReturn' | 'courierReceived' | 'courierInTransit' | 'cancelled' | 'rejected' | 'readyToShip', Grp>;
     settlement: { grossSale: number; sale: number; offer: number; addons: number; spf: number; deductions: number; myShare: number; fee: number; taxes: number; refund: number; total: number };
@@ -258,11 +258,21 @@ export function OrdersPlDashboard({ paths, months, period, onPeriod, staffAction
         </div>
       </div>
 
-      {(s.missingCost.length > 0 || s.pending.items > 0 || v.meta?.complete === false) && (
+      {v.meta?.provisional?.length ? (
+        <div className="rounded-2xl border-2 border-sun bg-sun/15 p-4 text-sm text-ink" role="status">
+          <p className="font-semibold">Temporary report</p>
+          {v.meta.provisional.map((p) => (
+            <p key={p.period} className="mt-1">
+              {new Date(`${p.period}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })} is built from Flipkart&apos;s own Profit and Loss Report (generated {dmy(p.generatedOn)}). Numbers are only as accurate as that file: settlements are Flipkart&apos;s projection and late returns are not in it yet. The final report comes on {dmy(p.finalOn)} and replaces this one.
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {(s.missingCost.length > 0 || s.pending.items > 0 || (v.meta?.complete === false && !v.meta?.provisional?.length)) && (
         <div className="space-y-1 rounded-2xl border border-sun/40 bg-sun/10 p-4 text-sm text-ink-2" role="status">
           {s.missingCost.length > 0 && <p><b>Purchase cost missing</b> for {s.missingCost.join(', ')}: their profit is not counted yet. Add the cost below.</p>}
           {s.pending.items > 0 && <p><b>{num(s.pending.items)} order item(s)</b> are not settled by {v.mp === 'AMAZON' ? 'Amazon' : v.mp === 'ALL' ? 'the marketplace' : 'Flipkart'} yet: counted in orders, not in amounts.</p>}
-          {v.meta?.complete === false && <p>Settlements are included up to {dmy(v.meta.settledThrough)}; the month is complete once settlements up to {dmy(v.meta.recommendedThrough)} are added.</p>}
+          {v.meta?.complete === false && !v.meta?.provisional?.length && <p>Settlements are included up to {dmy(v.meta.settledThrough)}; the month is complete once settlements up to {dmy(v.meta.recommendedThrough)} are added.</p>}
         </div>
       )}
       {staffActions?.(v, load)}

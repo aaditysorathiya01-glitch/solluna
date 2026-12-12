@@ -233,3 +233,40 @@ export function bySku(lines: PlLine[]) {
     return { ...t, purchase: r2(t.purchase), sale: r2(t.sale), profit: r2(profit), note };
   }).sort((a, b) => a.item.localeCompare(b.item) || a.sku.localeCompare(b.sku, undefined, { numeric: true }));
 }
+
+/**
+ * Flipkart's own "Profit and Loss Report" (Reports Centre → Payment Reports, owner 12 Dec 2026), sheet "Orders P&L":
+ * one row per order item with Flipkart's projected bank settlement. Used for the temporary P&L built on the 5th; the
+ * final P&L (Orders + Settled Transactions) replaces it on the 20th.
+ */
+export function parsePlReportOrders(wb: Workbook, period: string): StoredLine[] {
+  const rows = wb['Orders P&L'] ?? Object.values(wb).find((r) => header(r, ['order item id', 'bank settlement [projected]']));
+  if (!rows || rows.length < 3) throw new Error('This is not a Flipkart Profit and Loss Report (sheet "Orders P&L")');
+  const h0 = rows[0].map((c) => s(c).toLowerCase().replace(/\s+/g, ' '));
+  const h1 = (rows[1] ?? []).map((c) => s(c).toLowerCase().replace(/\s+/g, ' '));
+  const top = (w: string) => h0.findIndex((x) => x.startsWith(w));
+  const sub = (w: string) => h1.findIndex((x) => x.startsWith(w));
+  const c = {
+    d: top('order date'), oid: top('order id'), id: top('order item id'), sku: top('sku name'), st: top('order status'), q: top('gross units'),
+    rvp: sub('rvp (customer return)'), sale: sub('gross sale value'), offer: sub('seller-funded discount'), add: sub('customer add-ons amount'),
+    exp: top('total expenses'), gst: sub('taxes (gst)'), tcs: sub('taxes (tcs)'), tds: sub('taxes (tds)'), spf: top('rewards & other benefits'), bank: top('bank settlement [projected]'),
+  };
+  const missing = Object.entries(c).filter(([, i]) => i < 0).map(([k]) => k);
+  if (missing.length) throw new Error(`Flipkart P&L report columns not found: ${missing.join(', ')}`);
+  const r3 = (x: number) => Math.round(x * 1000) / 1000;
+  const out: StoredLine[] = [];
+  for (const r of rows.slice(2)) {
+    const id = itemId(r[c.id]);
+    const d = s(r[c.d]).slice(0, 10);
+    if (!id || !d.startsWith(period)) continue;
+    const st = s(r[c.st]).toUpperCase();
+    const tax = n(r[c.gst]) + n(r[c.tcs]) + n(r[c.tds]);
+    const sale = n(r[c.sale]), offer = n(r[c.offer]), add = n(r[c.add]), spf = n(r[c.spf]), fee = n(r[c.exp]) - tax, bank = n(r[c.bank]);
+    const del = st === 'DELIVERED' || st === 'RETURN_REQUESTED' || n(r[c.rvp]) > 0 ? 1 : 0;
+    const open = ['IN_TRANSIT', 'READY_TO_SHIP', 'APPROVED', 'PACKED', 'SHIPPED', 'PICKUP_COMPLETE', 'FORM_FAILED'].includes(st);
+    out.push({ id, oid: s(r[c.oid]), d, st, del, sku: cleanSku(r[c.sku]), q: n(r[c.q]) || 1, share: 1, set: open && !bank ? 0 : 1,
+      sale: r3(sale), offer: r3(offer), my: 0, add: r3(add), spf: r3(spf), fee: r3(fee), tax: r3(tax), ref: 0, fk: r3(bank), refAll: 0 });
+  }
+  if (!out.length) throw new Error(`The Flipkart P&L report has no orders dated in ${period}`);
+  return out;
+}

@@ -17,12 +17,14 @@ import { readXlsx } from './xlsx';
 import { writeXlsx } from './xlsx-writer';
 import { periodDate } from './reports.service';
 import { amazonToFlipkartShape, mergeAmazonTransactions, parseAmazonOrders, parseAmazonTransactions, rangeFromName } from './amazon-orders-pl';
-import { buildLines, bySku, byItem, mergeSettlements, parseOrdersReport, parseSettlement, skuKey, storeLines, suggestItem, summarize, type PlLine, type SettlementFile, type StoredLine } from './flipkart-orders-pl';
+import { buildLines, bySku, byItem, mergeSettlements, parseOrdersReport, parsePlReportOrders, parseSettlement, skuKey, storeLines, suggestItem, summarize, type PlLine, type SettlementFile, type StoredLine } from './flipkart-orders-pl';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const monthName = (p: string) => `${MONTHS[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
 const endOfMonth = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 23, 59, 59));
 const itemKey = (s: string) => s.toUpperCase().replace(/\s+/g, ' ').trim();
+/** Excel note for a temporary P&L (owner, 12 Dec 2026). */
+const tempNote = (ps: { period: string; generatedOn: string; finalOn: string }[]) => ps.map((p) => ` · TEMPORARY: ${monthName(p.period)} is from Flipkart's own Profit and Loss Report (generated ${p.generatedOn}), only as accurate as that file; final on ${p.finalOn}`).join('');
 const nextMonth20 = (p: string) => { const d = new Date(Date.UTC(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 20)); return d.toISOString().slice(0, 10); };
 
 const StartSchema = z.object({ documentIds: z.array(z.string().min(5)).min(2).max(6) });
@@ -95,6 +97,13 @@ export class OrdersPlService implements OnModuleInit {
   }
 
   /** Portal bot: the files it downloaded → build the month (draft; the team reviews and publishes). */
+  /** Temporary Flipkart P&L from Flipkart's own P&L report (the 5th, 10 PM; owner 12 Dec 2026). Skipped once the final exists. */
+  async startProvisional(orgId: string, period: string, documentId: string) {
+    const final = await this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', periodMonth: periodDate(period), status: 'DONE' }, select: { meta: true } });
+    if (final.some((f) => !(f.meta as { provisional?: unknown } | null)?.provisional)) return null;
+    return this.startSystem(orgId, period, [documentId]);
+  }
+
   async startSystem(orgId: string, period: string, documentIds: string[], marketplace: 'FLIPKART' | 'AMAZON' = 'FLIPKART') {
     const row = await this.db.ordersPl.create({ data: { organizationId: orgId, marketplace, periodMonth: periodDate(period), documentIds, startedById: 'portal-bot' } });
     await this.audit.log({ action: 'report.orders_pl_import', entity: 'OrdersPl', entityId: row.id, organizationId: orgId, after: { period, files: documentIds.length, by: 'portal-bot' } });
@@ -122,6 +131,7 @@ export class OrdersPlService implements OnModuleInit {
       const docs = await this.db.document.findMany({ where: { id: { in: row.documentIds } } });
       const settlements: SettlementFile[] = [];
       let lines: StoredLine[];
+      let provisional: { source: string; generatedOn: string; finalOn: string } | null = null;
       const notes: string[] = [];
       if (row.marketplace === 'AMAZON') {
         // Amazon (owner, 8 Dec 2026): All Orders .txt + Transaction .csv, mapped to the same order-wise lines.
@@ -133,6 +143,13 @@ export class OrdersPlService implements OnModuleInit {
         lines = storeLines(shaped.orders, shaped.settle, period);
         settlements.push(...txs);
         for (const u of tx.unassigned) notes.push(`${u.type} "${u.description}" ₹${u.total.toFixed(2)} has no order ID: not counted in any order`);
+      } else if (docs.length === 1 && docs[0].kind === 'FLIPKART_PL_REPORT') {
+        // Temporary: Flipkart's projected settlement per order (Profit and Loss Report); the final replaces it on the 20th.
+        const wb = readXlsx(await this.storage.get(docs[0].fileKey));
+        lines = parsePlReportOrders(wb, period);
+        const gen = (wb['Overall Summary'] ?? []).find((x) => /^generated on/i.test(String(x[0] ?? '')));
+        const on = /\d{4}-\d{2}-\d{2}/.exec(String(gen?.[1] ?? ''))?.[0];
+        provisional = { source: 'Flipkart Profit and Loss Report', generatedOn: on ?? row.createdAt.toISOString().slice(0, 10), finalOn: nextMonth20(period) };
       } else {
         const ordersDoc = docs.find((d) => d.kind === 'FLIPKART_ORDERS_REPORT')!;
         const orders = parseOrdersReport(readXlsx(await this.storage.get(ordersDoc.fileKey)));
@@ -144,10 +161,13 @@ export class OrdersPlService implements OnModuleInit {
       const meta = {
         settlements: settlements.map((s) => ({ from: s.from, to: s.to, rows: s.rows })).sort((a, b) => (a.from ?? '').localeCompare(b.from ?? '')),
         orderRows: lines.length, settledThrough: covered || null, recommendedThrough: nextMonth20(period),
-        complete: Boolean(covered) && covered >= nextMonth20(period),
+        complete: !provisional && Boolean(covered) && covered >= nextMonth20(period),
         ...(notes.length ? { notes } : {}),
+        ...(provisional ? { provisional } : {}),
       };
-      const earlier = await this.db.ordersPl.findFirst({ where: { organizationId: row.organizationId, marketplace: row.marketplace, periodMonth: row.periodMonth, publishedAt: { not: null }, id: { not: id } } });
+      // A published temporary P&L does not count: the final last month is still reviewed by the manager.
+      const earlier = provisional || (await this.db.ordersPl.findMany({ where: { organizationId: row.organizationId, marketplace: row.marketplace, periodMonth: row.periodMonth, publishedAt: { not: null }, id: { not: id } }, select: { meta: true } }))
+        .some((e) => !(e.meta as { provisional?: unknown } | null)?.provisional);
       // Older months the bot fetched (client asked for them, owner 8 Dec 2026) go straight to the client; last month is
       // still reviewed and published by the manager.
       const auto = earlier || (row.startedById === 'portal-bot' && period < plWindow(undefined, PL_DAY[row.marketplace] ?? 25).lastDue);
@@ -301,20 +321,22 @@ export class OrdersPlService implements OnModuleInit {
     const lines: PlLine[] = [];
     const settlements: { from: string | null; to: string | null; rows: number }[] = [];
     let complete = true;
+    const provisional: { period: string; generatedOn: string; finalOn: string }[] = [];
     let lastCosts: Map<string, { cost: number; confirmed: boolean }> | null = null;
     for (const r of [...latest.values()].sort((a, b) => a.periodMonth.getTime() - b.periodMonth.getTime())) {
       const costs = await this.costs(orgId, r.periodMonth);
       lastCosts = costs;
       const stored = (r.lines as unknown as StoredLine[]).filter((x) => x.d >= from && x.d <= to);
       lines.push(...buildLines(stored, map.get, (item) => costs.get(itemKey(item))?.cost ?? null));
-      const m = r.meta as { settlements?: typeof settlements; complete?: boolean } | null;
+      const m = r.meta as { settlements?: typeof settlements; complete?: boolean; provisional?: { generatedOn: string; finalOn: string } } | null;
       settlements.push(...(m?.settlements ?? []));
+      if (m?.provisional) provisional.push({ period: r.periodMonth.toISOString().slice(0, 7), ...m.provisional });
       if (m && m.complete === false) complete = false;
     }
     const items = byItem(lines).map((i) => ({ ...i, costConfirmed: lastCosts?.get(itemKey(i.item))?.confirmed ?? null }));
     const skus = bySku(lines).map((x) => ({ ...x, mapped: map.saved.has(skuKey(x.sku)) }));
     const uniq = [...new Map(settlements.map((x) => [`${x.from}-${x.to}`, x])).values()].sort((a, b) => (a.from ?? '').localeCompare(b.from ?? ''));
-    return { rows: [...latest.values()], lines, summary: summarize(lines), items, skus, meta: { settlements: uniq, complete, settledThrough: uniq.at(-1)?.to ?? null, recommendedThrough: nextMonth20(to.slice(0, 7)) } };
+    return { rows: [...latest.values()], lines, summary: summarize(lines), items, skus, meta: { settlements: uniq, complete, settledThrough: uniq.at(-1)?.to ?? null, recommendedThrough: nextMonth20(to.slice(0, 7)), ...(provisional.length ? { provisional } : {}) } };
   }
 
   async publish(user: AuthUser, orgId: string, period: string, mp?: string) {
@@ -353,7 +375,8 @@ export class OrdersPlService implements OnModuleInit {
     const row = await this.row(user, orgId, period, mp === 'AMAZON' ? 'AMAZON' : 'FLIPKART');
     if (!row || row.status !== 'DONE' || !row.lines) throw new NotFoundException('No Flipkart profit report for this month');
     const v = await this.compute(orgId, row.periodMonth, row.lines as unknown as StoredLine[]);
-    return { fileName: `SOLLUNA-Flipkart-${period}-orders-PL.xlsx`, buf: this.workbook(`Flipkart | ${monthName(period)} orders`, `Orders dated in ${monthName(period)}`, v) };
+    const tmp = (row.meta as { provisional?: { generatedOn: string; finalOn: string } } | null)?.provisional;
+    return { fileName: `SOLLUNA-Flipkart-${period}-orders-PL${tmp ? '-TEMPORARY' : ''}.xlsx`, buf: this.workbook(`Flipkart | ${monthName(period)} orders`, `Orders dated in ${monthName(period)}${tmp ? tempNote([{ period, ...tmp }]) : ''}`, v) };
   }
 
   /** Excel download of the period / marketplace the client picked. */
@@ -361,7 +384,7 @@ export class OrdersPlService implements OnModuleInit {
     const r = await this.range(user, orgId, q);
     if (r.status !== 'DONE') throw new NotFoundException('No profit report for this period');
     const v = await this.collect(user, orgId, r.from, r.to, r.mp);
-    return { fileName: `SOLLUNA-${r.mp === 'ALL' ? 'Amazon-Flipkart' : r.mp === 'AMAZON' ? 'Amazon' : 'Flipkart'}-${r.from}-to-${r.to}-PL.xlsx`, buf: this.workbook(`${MP_LABEL[r.mp]} | ${r.label}`, `Orders dated ${r.label}`, v) };
+    return { fileName: `SOLLUNA-${r.mp === 'ALL' ? 'Amazon-Flipkart' : r.mp === 'AMAZON' ? 'Amazon' : 'Flipkart'}-${r.from}-to-${r.to}-PL.xlsx`, buf: this.workbook(`${MP_LABEL[r.mp]} | ${r.label}`, `Orders dated ${r.label}${v.meta.provisional ? tempNote(v.meta.provisional) : ''}`, v) };
   }
 
   /** Summary, items, SKUs, every order line, purchase cost list. */

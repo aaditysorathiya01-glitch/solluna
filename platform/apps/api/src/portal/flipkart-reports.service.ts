@@ -33,12 +33,12 @@ const link = (type: string | null, sub: string | null) => RC + encodeURIComponen
   pagination: { page_size: 10, starting_page: 1 },
   request_report: { create_request: Boolean(type), report_type: type, report_subtype: sub, repeat_report: false },
 }));
-const LINKS: Record<Kind, string> = { ORDERS: link('Fulfilment Reports', 'Orders'), SETTLEMENT: link('Payment Reports', 'Settled Transactions'), GSTR: link('Tax Reports', 'GSTR return report'), SALES: link('Tax Reports', 'Sales Report'), TDS: link('Tax Reports', 'TDS') };
+const LINKS: Record<Kind, string> = { ORDERS: link('Fulfilment Reports', 'Orders'), SETTLEMENT: link('Payment Reports', 'Settled Transactions'), GSTR: link('Tax Reports', 'GSTR return report'), SALES: link('Tax Reports', 'Sales Report'), TDS: link('Tax Reports', 'TDS'), PNL: link('Payment Reports', 'Profit and Loss Report') };
 const LIST = link(null, null);
 /** First month Seller Hub still serves Settled Transactions for (older months moved to Financial Reports). */
 const SETTLEMENT_FROM = '2026-07';
-const SUBTYPE: Record<Kind, string> = { ORDERS: 'Orders', SETTLEMENT: 'Settled Transactions', GSTR: 'GSTR return report', SALES: 'Sales Report', TDS: 'TDS' };
-const DOC_KIND: Record<Kind, string> = { ORDERS: 'FLIPKART_ORDERS_REPORT', SETTLEMENT: 'FLIPKART_SETTLEMENT_REPORT', GSTR: 'FLIPKART_GSTR_REPORT', SALES: 'FLIPKART_SALES_REPORT', TDS: 'FLIPKART_TDS' };
+const SUBTYPE: Record<Kind, string> = { ORDERS: 'Orders', SETTLEMENT: 'Settled Transactions', GSTR: 'GSTR return report', SALES: 'Sales Report', TDS: 'TDS', PNL: 'Profit and Loss Report' };
+const DOC_KIND: Record<Kind, string> = { ORDERS: 'FLIPKART_ORDERS_REPORT', SETTLEMENT: 'FLIPKART_SETTLEMENT_REPORT', GSTR: 'FLIPKART_GSTR_REPORT', SALES: 'FLIPKART_SALES_REPORT', TDS: 'FLIPKART_TDS', PNL: 'FLIPKART_PL_REPORT' };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const SHORT = MONTHS.map((m) => m.slice(0, 3));
 const ymd = (d: string) => ({ y: Number(d.slice(0, 4)), m: Number(d.slice(5, 7)), d: Number(d.slice(8, 10)) });
@@ -50,6 +50,8 @@ const rowRange = (f: FileSpec) => { const a = ymd(f.from), b = ymd(f.to); return
 /** The month to fetch on a given day (IST): last month — P&L files from the 20th (owner, 9 Dec 2026), CA files from the 5th. */
 export function dueMonth(now = new Date(), purpose: Purpose = 'PL', plDay = 20) {
   const ist = new Date(now.getTime() + 5.5 * 3_600_000);
+  // Temporary P&L from Flipkart's own P&L report: the 5th from 10 PM IST until the final one on the 20th (owner, 12 Dec 2026).
+  if (purpose === 'PNL') { const d = ist.getUTCDate(); if (d < 5 || d >= plDay || (d === 5 && ist.getUTCHours() < 22)) return null; }
   if (ist.getUTCDate() < (purpose === 'CA' ? 5 : plDay)) return null;
   return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
 }
@@ -77,7 +79,7 @@ export class FlipkartReportsService implements OnModuleInit {
     if (this.running || !this.bot.configured || process.env.PORTAL_BOT_REPORTS === 'off') return;
     this.running = true;
     try {
-      for (const purpose of ['CA', 'PL'] as Purpose[]) {
+      for (const purpose of ['CA', 'PL', 'PNL'] as Purpose[]) {
         const period = dueMonth(now, purpose);
         if (!period) continue;
         const orgs = await this.db.marketplaceAccount.findMany({ where: { marketplace: 'FLIPKART', status: 'CONNECTED', organization: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } } } }, select: { organizationId: true } });
@@ -91,7 +93,7 @@ export class FlipkartReportsService implements OnModuleInit {
   /** Super admin: start (or restart) a month for one client now. */
   async start(user: AuthUser, orgId: string, period: string, purpose: Purpose = 'PL') {
     if (!/^\d{4}-\d{2}$/.test(period)) throw new BadRequestException('Period must be YYYY-MM');
-    if (!['PL', 'CA'].includes(purpose)) throw new BadRequestException('Purpose must be PL or CA');
+    if (!['PL', 'CA', 'PNL'].includes(purpose)) throw new BadRequestException('Purpose must be PL, CA or PNL');
     const row = await this.db.reportFetch.upsert({
       where: { organizationId_marketplace_purpose_period: { organizationId: orgId, marketplace: 'FLIPKART', purpose, period } },
       create: { organizationId: orgId, purpose, period, files: filesFor(period, purpose) as unknown as Prisma.InputJsonValue },
@@ -125,7 +127,8 @@ export class FlipkartReportsService implements OnModuleInit {
       const done = files.every((f) => f.documentId);
       const checks = row.checks + 1;
       if (done) {
-        const ordersPlId = row.purpose === 'PL' ? await this.opl.startSystem(row.organizationId, row.period, files.map((f) => f.documentId!)) : null;
+        const ordersPlId = row.purpose === 'PL' ? await this.opl.startSystem(row.organizationId, row.period, files.map((f) => f.documentId!))
+          : row.purpose === 'PNL' ? await this.opl.startProvisional(row.organizationId, row.period, files[0].documentId!) : null;
         await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', files: files as unknown as Prisma.InputJsonValue, checks, ordersPlId } });
         if (row.purpose === 'CA') await this.caDone(row.organizationId, row.period);
         if (row.purpose === 'OWNER') { const then = row.period.split('|')[1]; if (then) await this.afterOwner(row.organizationId, then); else await this.ownerDeliver(row.organizationId, files); }
@@ -150,11 +153,16 @@ export class FlipkartReportsService implements OnModuleInit {
 
   /** Direct link → date field → custom → first and last day → SUBMIT. */
   private async request(page: Page, f: FileSpec) {
-    await page.goto(LINKS[f.kind], { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    await page.getByText('Select Date Range').first().waitFor({ timeout: 30_000 });
-    await page.waitForTimeout(1500);
-    await this.bot.dismissPopups(page);
     const field = page.locator('label[for="dateRange"] ~ div .form-control').first();
+    // Seller Hub sometimes opens the form without the date field (owner, 12 Dec 2026): reload and it appears.
+    for (let attempt = 0; ; attempt++) {
+      await (attempt ? page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }) : page.goto(LINKS[f.kind], { waitUntil: 'domcontentloaded', timeout: 60_000 }));
+      const ok = await page.getByText('Select Date Range').first().waitFor({ timeout: 30_000 }).then(() => true, () => false);
+      await page.waitForTimeout(1500);
+      await this.bot.dismissPopups(page);
+      if (ok && await field.isVisible().catch(() => false) && (await field.innerText().catch(() => '')).trim()) break;
+      if (attempt >= 2) throw new Error(`Reports Centre did not show the date range for ${SUBTYPE[f.kind]} after reloading twice`);
+    }
     const a = ymd(f.from), b = ymd(f.to);
     const want = [`${SHORT[a.m - 1]} ${String(a.d).padStart(2, '0')}, ${a.y}`, `${SHORT[b.m - 1]} ${String(b.d).padStart(2, '0')}, ${b.y}`];
     const shown = async () => (await field.innerText().catch(() => '')).replace(/\s+/g, ' ');
