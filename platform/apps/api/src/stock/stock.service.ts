@@ -107,6 +107,8 @@ export class StockService implements OnModuleInit {
       const r = runs.map((x) => `${(x.input as { what?: string }).what} ${x.status} ${x.updatedAt.toISOString().slice(0, 16)}${x.error ? `: ${x.error}` : ` (${(x.input as { applied?: number }).applied ?? 0} new)`}`);
       return `${lines.join('\n')}\nLast runs: ${r.join('; ') || 'none'}`;
     });
+    this.agent.ownerActions.set('stock_forecast', (orgId) => this.forecastText(orgId));
+    this.agent.stockForecast = (orgId) => this.forecastText(orgId);
     this.agent.ownerActions.set('stock_update_now', async (orgId, input) => {
       const what = (input as { what?: string })?.what === 'returns' ? 'returns' : 'orders';
       if (!(await this.included(orgId))) return 'Stock tracking is not in this client\'s plan.';
@@ -115,6 +117,44 @@ export class StockService implements OnModuleInit {
       catch (e) { return `Failed: ${(e as Error).message}`; }
     });
     if (process.env.STOCK_BOT !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`stock tick: ${(e as Error).message}`)), 5 * 60_000).unref();
+  }
+
+  /**
+   * Next month's stock requirement (owner, 12 Dec 2026): units sold (delivered, not returned or cancelled) in the latest
+   * finished P&L month, Flipkart + Amazon, per item; need for next month = that, to buy = need − in stock.
+   */
+  async forecast(orgId: string) {
+    const last = await this.db.ordersPl.findFirst({ where: { organizationId: orgId, status: 'DONE' }, orderBy: { periodMonth: 'desc' }, select: { periodMonth: true } });
+    if (!last) return null;
+    const pls = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE', periodMonth: last.periodMonth }, select: { marketplace: true, lines: true } });
+    const map = await this.mapping(orgId);
+    const sold = new Map<string, number>();
+    let unmapped = 0;
+    for (const p of pls) for (const l of ((p.lines as StoredLine[] | null) ?? [])) {
+      if (!l.del || !l.sku) continue;
+      const m = map(l.sku);
+      const item = itemKey(m.item);
+      if (!item) { unmapped += l.q; continue; }
+      sold.set(item, (sold.get(item) ?? 0) + l.q * (m.packQty || 1));
+    }
+    const stock = new Map((await this.db.stockItem.findMany({ where: { organizationId: orgId } })).map((i) => [i.item, i]));
+    const names = new Set([...sold.keys(), ...stock.keys()]);
+    const rows = [...names].map((item) => {
+      const s = stock.get(item);
+      const need = sold.get(item) ?? 0;
+      const inStock = s?.openingSetAt ? s.balance : null;
+      return { item, soldLastMonth: need, need, inStock, toBuy: inStock === null ? null : Math.max(0, need - inStock) };
+    }).sort((a, b) => (b.toBuy ?? b.need) - (a.toBuy ?? a.need) || b.need - a.need);
+    return { month: last.periodMonth.toISOString().slice(0, 7), marketplaces: pls.map((p) => p.marketplace), rows, unmapped };
+  }
+  async forecastText(orgId: string) {
+    if (!(await this.included(orgId))) return 'Stock planning is not in this client\'s plan (Growth and Premium).';
+    const f = await this.forecast(orgId);
+    if (!f) return 'No finished P&L month yet, so there is no sales data to estimate from. Last month\'s data comes after the 20th.';
+    const mon = new Date(`${f.month}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const body = f.rows.filter((r) => r.need > 0 || (r.inStock ?? 0) > 0).map((r) => `${r.item}: sold ${r.soldLastMonth} in ${mon} → need about ${r.need} next month; in stock ${r.inStock ?? 'not entered'}; to buy ${r.toBuy ?? 'unknown (stock not entered)'}`);
+    return [`Estimate from ${mon} sales (${f.marketplaces.join(' + ')}, delivered units only; returns and cancellations not counted). Need next month = units sold last month. To buy = need minus current stock.`, ...body,
+      f.unmapped ? `${f.unmapped} unit(s) had SKUs not matched to an item and are not counted.` : ''].filter(Boolean).join('\n');
   }
 
   private async orgFor(user: AuthUser, orgId?: string) {

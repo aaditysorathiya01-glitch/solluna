@@ -92,6 +92,7 @@ export class ManagerAgentService implements OnModuleInit {
 
   /** Set by the portal bot's report service (avoids a module cycle): fetch / point to CA files for a month. */
   caFiles?: (orgId: string, mp: 'FLIPKART' | 'AMAZON', period: string) => Promise<string>;
+  stockForecast?: (orgId: string) => Promise<string>;
 
   get enabled() { return Boolean(process.env.ANTHROPIC_API_KEY) && process.env.MANAGER_AGENT !== 'off'; }
 
@@ -431,6 +432,10 @@ export class ManagerAgentService implements OnModuleInit {
       await this.chat.typeAndPost(b.orgId, a.managerId, g.text, { byAgent: true, images: g.images });
       return `The exact ${d.marketplace === 'FLIPKART' ? 'Flipkart' : 'Amazon'} steps with screenshots were sent to the client. Do not repeat them; add at most one short line.`;
     }
+    if (name === 'stock_forecast') {
+      if (!this.stockForecast) return 'Stock estimate is not available right now; use escalate_to_team.';
+      return `${await this.stockForecast(b.orgId)}\n\nReply to the client in their language with a short list: item, sold last month, need next month, in stock, to buy. No markdown. Say it is an estimate from last month's sales.`;
+    }
     if (name === 'get_ca_files') {
       const d = z.object({ marketplace: z.enum(['AMAZON', 'FLIPKART']), period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(input);
       if (!this.caFiles) return 'CA files cannot be fetched right now; use escalate_to_team so the team prepares them.';
@@ -543,6 +548,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
       { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },
       { name: 'flipkart_keyword_research', description: "Flipkart keyword research for a topic (Search Trends): keywords with 1,000+ weekly searches, list + Excel in this owner chat (2–5 minutes).", input_schema: { type: 'object', additionalProperties: false, required: ['topic'], properties: { topic: { type: 'string' } } } },
+      { name: 'stock_forecast', description: "Next month's stock requirement per item: units sold last month (Flipkart + Amazon, delivered only), current stock and how many to buy.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_update_now', description: "Update this client's stock from Flipkart now: what=orders takes out To Dispatch orders, what=returns adds back returns handed over. Each order/return counts once.", input_schema: { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string', enum: ['orders', 'returns'] } } } },
       { name: 'download_flipkart_listing_file', description: "Download this client's Flipkart Active listing file and post it in this owner chat (takes 2–10 minutes; the file arrives as a separate message).", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
@@ -587,7 +593,7 @@ ${chatText || '(no messages yet)'}`;
           const job = this.ownerActions.get('flipkart_reports');
           out = job ? await job(orgId, u.input) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: 'flipkart_reports', input: u.input as Prisma.InputJsonValue, result: out.slice(0, 200) } });
-        } else if (u.name === 'stock_status' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {
+        } else if (u.name === 'stock_status' || u.name === 'stock_forecast' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {
           const job = this.ownerActions.get(u.name === 'flipkart_keyword_research' ? 'flipkart_keywords' : u.name);
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, result: out.slice(0, 200) } });

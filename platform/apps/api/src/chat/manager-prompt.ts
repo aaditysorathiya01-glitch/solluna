@@ -73,6 +73,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['marketplace'], properties: { marketplace: { type: 'string', enum: ['FLIPKART', 'AMAZON'] } } },
   },
   {
+    name: 'stock_forecast', strict: true,
+    description: 'The client asks how much stock / which items they will need next month, a purchase or reorder estimate, or "last month ke hisaab se requirement". Use this at once (no questions): it returns every item with units sold last month, need next month, current stock and quantity to buy.',
+    input_schema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  {
     name: 'get_ca_files', strict: true,
     description: 'The client wants marketplace CA / tax files (GSTR return, Sales, TDS) for a month. For LAST month the tool tells you to point them to Reports → "Send reports to your CA" (one-click download). For an older month it has SOLLUNA fetch the files the same way and the client gets them as a download in Notifications. period = YYYY-MM.',
     input_schema: { type: 'object', additionalProperties: false, required: ['marketplace', 'period'], properties: { marketplace: { type: 'string', enum: ['FLIPKART', 'AMAZON'] }, period: { type: 'string', description: 'YYYY-MM' } } },
