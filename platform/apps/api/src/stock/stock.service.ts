@@ -359,8 +359,9 @@ export class StockService implements OnModuleInit {
     try {
       for (const { organizationId: orgId } of orgs) {
         if (!(await this.included(orgId))) continue;
-        const done = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND_RUN, input: { path: ['slot'], equals: slot } }, select: { id: true } });
-        if (done) continue;
+        const tries = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN, input: { path: ['slot'], equals: slot } }, select: { status: true, createdAt: true }, orderBy: { createdAt: 'desc' } });
+        if (tries.some((t) => t.status !== 'FAILED') || tries.length >= 3) continue;
+        if (tries[0] && now.getTime() - tries[0].createdAt.getTime() < 20 * 60_000) continue; // retry a failed run after 20 min
         await this.run(orgId, what, slot).catch((e) => this.log.warn(`stock ${what} ${orgId}: ${(e as Error).message}`));
       }
     } finally { this.busy = false; }
@@ -418,7 +419,7 @@ export class StockService implements OnModuleInit {
       if (!r.url().includes('/orchestrator/graphql')) return;
       const op = r.request().postData() ?? '';
       if (op.includes('"GetStateCount"')) void r.json().then((j) => { const c = j?.data?.shipmentStatesCountAndBreakdown?.shipmentStatesCountMetrics?.shipmentStatesCount?.[tile]; if (typeof c === 'number') count = c; }, () => undefined);
-      if (op.includes('GetShipmentListByOrderId')) void r.json().then((j) => { lists.push(j); if (j?.data?.filteredShipmentGroups?.pageInfo?.hasMore) more = true; }, () => undefined);
+      if (op.includes('GetShipmentListByOrderId') || op.includes('shipmentOrderItems')) void r.json().then((j) => { lists.push(j); if (j?.data?.filteredShipmentGroups?.pageInfo?.hasMore) more = true; }, () => undefined);
     });
     await page.goto(ORDERS_URL.replace('pendingToDispatch', tile), { waitUntil: 'domcontentloaded', timeout: 60_000 });
     for (let i = 0; i < 30 && count === null; i++) await page.waitForTimeout(1000);
@@ -427,8 +428,13 @@ export class StockService implements OnModuleInit {
     await page.waitForTimeout(3000);
     await this.bot.dismissPopups(page);
     await page.locator('button:has-text("Skip for Later")').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 3000 }).catch(() => undefined);
-    await page.locator('button:has-text("Order ID")').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 20_000 });
-    for (let i = 0; i < 30 && !lists.length; i++) await page.waitForTimeout(1000);
+    // Older layout had a "By SKU / Order ID" switch; the new one (12 Dec 2026) already lists by Order ID.
+    await page.locator('button:has-text("Order ID")').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 5_000 }).catch(() => undefined);
+    for (let i = 0; i < 15 && !lists.length; i++) await page.waitForTimeout(1000);
+    if (!lists.length) { // the list came before the listener: load it again so the 500-per-page request is made
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+      for (let i = 0; i < 30 && !lists.length; i++) await page.waitForTimeout(1000);
+    }
     if (!lists.length) throw new Error(`Flipkart shows ${count} order(s) to dispatch, but the order list did not load`);
     const lines = parseShipments(lists);
     if (more) throw new Error(`More than 500 orders to dispatch; only the first page was read`);
