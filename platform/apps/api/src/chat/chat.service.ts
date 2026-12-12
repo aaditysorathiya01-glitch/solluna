@@ -163,7 +163,7 @@ export class ChatService implements OnModuleInit {
   typing(orgId: string, name: string, on: boolean) { this.events.next({ type: 'typing', organizationId: orgId, name, on }); }
 
   /** Shows typing, waits about as long as a person would take to type `body`, then posts it. */
-  async typeAndPost(orgId: string, managerId: string, body: string, opts: { byAgent?: boolean; notify?: boolean; images?: string[] } = {}) {
+  async typeAndPost(orgId: string, managerId: string, body: string, opts: { byAgent?: boolean; notify?: boolean; images?: string[]; documentIds?: string[] } = {}) {
     const ms = typingMs(body);
     if (ms > 0) {
       const name = (await this.db.user.findUnique({ where: { id: managerId }, select: { name: true } }))?.name ?? 'Your manager';
@@ -173,12 +173,14 @@ export class ChatService implements OnModuleInit {
     return this.postAsManager(orgId, managerId, body, opts);
   }
 
-  async postAsManager(orgId: string, managerId: string, body: string, opts: { byAgent?: boolean; notify?: boolean; internal?: boolean; images?: string[] } = {}) {
+  async postAsManager(orgId: string, managerId: string, body: string, opts: { byAgent?: boolean; notify?: boolean; internal?: boolean; images?: string[]; documentIds?: string[] } = {}) {
     const images = (opts.images ?? []).filter((p) => /^\/guides\/[a-z0-9-]+\.png$/.test(p)).slice(0, 8);
     const conv = await this.conversation(orgId);
     const message = await this.db.$transaction(async (tx) => {
       const m = await tx.message.create({ data: { conversationId: conv.id, senderId: managerId, senderType: 'STAFF', body: body.slice(0, 5000), isInternalNote: Boolean(opts.internal), byAgent: Boolean(opts.byAgent), images } });
       if (!opts.internal) await tx.conversation.update({ where: { id: conv.id }, data: { lastMessageAt: m.createdAt } });
+      // Files made for the client (e.g. the stock estimate Excel); internal documents never go into the client chat.
+      if (opts.documentIds?.length) await tx.document.updateMany({ where: { id: { in: opts.documentIds }, organizationId: orgId, messageId: null, deletedAt: null, ...(opts.internal ? {} : { visibility: 'CLIENT' }) }, data: { messageId: m.id } });
       return tx.message.findUniqueOrThrow({ where: { id: m.id }, select: MESSAGE_SELECT });
     });
     this.events.next({ type: 'message', organizationId: orgId, internal: Boolean(opts.internal), message: message as ChatMessage });

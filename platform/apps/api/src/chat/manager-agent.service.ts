@@ -93,6 +93,7 @@ export class ManagerAgentService implements OnModuleInit {
   /** Set by the portal bot's report service (avoids a module cycle): fetch / point to CA files for a month. */
   caFiles?: (orgId: string, mp: 'FLIPKART' | 'AMAZON', period: string) => Promise<string>;
   stockForecast?: (orgId: string, months: number) => Promise<string>;
+  stockForecastFile?: (orgId: string, months: number, visibility: 'CLIENT' | 'INTERNAL') => Promise<{ id: string; fileName: string; mimeType: string } | null>;
 
   get enabled() { return Boolean(process.env.ANTHROPIC_API_KEY) && process.env.MANAGER_AGENT !== 'off'; }
 
@@ -440,8 +441,9 @@ export class ManagerAgentService implements OnModuleInit {
       const a = await this.db.managerAssignment.findFirst({ where: { organizationId: b.orgId, isPrimary: true, endedAt: null }, select: { managerId: true } });
       if (!a) return 'No manager assigned yet; the estimate was not sent.';
       // The full item-wise list goes to the client as it is (owner, 12 Dec 2026): the model never retypes or shortens it.
-      await this.chat.typeAndPost(b.orgId, a.managerId, text, { byAgent: true });
-      return 'The full item-wise estimate (every item, rate, amount and total) was sent to the client. Do not repeat or summarise it and do not promise more messages; add at most one short line in the client\'s language.';
+      const file = await this.stockForecastFile?.(b.orgId, d.months ?? 1, 'CLIENT').catch(() => null);
+      await this.chat.typeAndPost(b.orgId, a.managerId, text, { byAgent: true, documentIds: file ? [file.id] : [] });
+      return 'The full item-wise estimate (every item, rate, amount and total, plus an Excel file) was sent to the client. Do not repeat or summarise it and do not promise more messages; add at most one short line in the client\'s language.';
     }
     if (name === 'get_ca_files') {
       const d = z.object({ marketplace: z.enum(['AMAZON', 'FLIPKART']), period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(input);
@@ -605,8 +607,11 @@ ${chatText || '(no messages yet)'}`;
           if (/^Next month stock estimate/.test(text)) {
             const toClient = String(inp.send_to_client) === 'true';
             const mgr = toClient ? await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, select: { managerId: true } }) : null;
-            if (mgr) await this.chat.typeAndPost(orgId, mgr.managerId, text, { byAgent: true });
-            await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: mgr ? `Sent to the client:\n${text}` : text } });
+            const months = Number(inp.months ?? 1);
+            const cf = mgr ? await this.stockForecastFile?.(orgId, months, 'CLIENT').catch(() => null) : null;
+            if (mgr) await this.chat.typeAndPost(orgId, mgr.managerId, text, { byAgent: true, documentIds: cf ? [cf.id] : [] });
+            const own = await this.stockForecastFile?.(orgId, months, 'INTERNAL').catch(() => null);
+            await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: mgr ? `Sent to the client:\n${text}` : text, attachments: own ? ([own] as unknown as Prisma.InputJsonValue) : undefined } });
             out = `The full item-wise estimate was posted in this chat${mgr ? ' and sent to the client exactly as shown' : ''}. Do not repeat it; add at most one short line.`;
           } else out = text;
         } else if (u.name === 'stock_status' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {

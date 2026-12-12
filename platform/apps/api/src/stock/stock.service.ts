@@ -12,6 +12,9 @@ import { PortalBotService } from '../portal/portal-bot.service';
 import { skuKey, suggestItem, type StoredLine } from '../reports/flipkart-orders-pl';
 import type { AuthUser } from '../auth/auth.types';
 import { ManagerAgentService } from '../chat/manager-agent.service';
+import { StorageService } from '../documents/storage.service';
+import { writeXlsx } from '../reports/xlsx-writer';
+import { createHash } from 'node:crypto';
 
 /**
  * Stock (owner, 11 Dec 2026). Items come from the client's order files (P&L SKU → item mapping). The client enters the
@@ -93,7 +96,7 @@ export class StockService implements OnModuleInit {
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly access: AccessService,
     private readonly dispatch: DispatcherService, private readonly ent: EntitlementsService, private readonly bot: PortalBotService,
-    private readonly agent: ManagerAgentService,
+    private readonly agent: ManagerAgentService, private readonly storage: StorageService,
   ) {}
 
   onModuleInit() {
@@ -109,6 +112,7 @@ export class StockService implements OnModuleInit {
     });
     this.agent.ownerActions.set('stock_forecast', (orgId, input) => this.forecastText(orgId, Number((input as { months?: number })?.months ?? 1)));
     this.agent.stockForecast = (orgId, months) => this.forecastText(orgId, months);
+    this.agent.stockForecastFile = (orgId, months, visibility) => this.forecastFile(orgId, months, visibility);
     this.agent.ownerActions.set('stock_update_now', async (orgId, input) => {
       const what = (input as { what?: string })?.what === 'returns' ? 'returns' : 'orders';
       if (!(await this.included(orgId))) return 'Stock tracking is not in this client\'s plan.';
@@ -169,6 +173,28 @@ export class StockService implements OnModuleInit {
     const temporary = used.filter((r) => (r.meta as { provisional?: unknown } | null)?.provisional).map((r) => r.periodMonth.toISOString().slice(0, 7));
     return { periods: [...periods].reverse(), marketplaces: [...new Set(used.map((p) => p.marketplace))], rows: items, unmapped, temporary };
   }
+  /** The same estimate as an Excel file (owner, 12 Dec 2026: list-type data also goes as Excel). */
+  async forecastFile(orgId: string, months: number, visibility: 'CLIENT' | 'INTERNAL') {
+    const f = await this.forecast(orgId, months);
+    if (!f) return null;
+    const mon = (p: string) => new Date(`${p}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const shown = f.rows.filter((r) => r.need > 0 || (r.inStock ?? 0) > 0);
+    const total = shown.reduce((a, r) => a + (r.cost ?? 0), 0);
+    const basis = f.periods.map(mon).join(' + ');
+    const xls = writeXlsx([{ name: 'Stock estimate', widths: [30, 16, 14, 12, 12, 12, 14], moneyCols: [5, 6], boldRows: [0, 1, 3, shown.length + 4], rows: [
+      [`Next month stock estimate (${f.periods.length > 1 ? 'average of ' : ''}${basis} sales, ${f.marketplaces.join(' + ')}, delivered units only)`],
+      [f.temporary.length ? `${f.temporary.map(mon).join(', ')} is from the temporary P&L; final numbers on the 20th.` : 'Rate = Stock tab rate (purchase cost per unit).'],
+      [],
+      ['Item', 'Sold per month', 'Need next month', 'In stock', 'To buy', 'Rate (Rs)', 'Amount (Rs)'],
+      ...shown.map((r) => [r.item, r.avgSold, r.need, r.inStock ?? '', r.toBuy ?? '', r.rate ?? '', r.cost === null ? '' : Math.round(r.cost * 100) / 100]),
+      ['Total', '', '', '', '', '', Math.round(total * 100) / 100],
+    ] }]);
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const fileName = `stock-estimate-${f.periods.join('_')}-${day}.xlsx`;
+    const doc = await this.db.$transaction(async (tx) => tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title: `Stock estimate (${basis})`, fileName, visibility, fileKey: await this.storage.put(xls, tx), sha256: createHash('sha256').update(xls).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: xls.length, uploadedById: 'portal-bot' } }));
+    return { id: doc.id, fileName: doc.fileName, mimeType: doc.mimeType };
+  }
+
   async forecastText(orgId: string, months = 1) {
     if (!(await this.included(orgId))) return 'Stock planning is not in this client\'s plan (Growth and Premium).';
     const f = await this.forecast(orgId, months);
