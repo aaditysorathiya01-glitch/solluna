@@ -7,7 +7,9 @@ import { AuditService } from '../common/audit.service';
 import { StorageService } from '../documents/storage.service';
 import { PortalBotService } from './portal-bot.service';
 import { ManagerAgentService } from '../chat/manager-agent.service';
+import Anthropic from '@anthropic-ai/sdk';
 import { writeXlsx } from '../reports/xlsx-writer';
+import { AGENT_MODEL } from '../chat/manager-agent.service';
 
 /**
  * Keyword research (owner, 12 Dec 2026). The owner gives a topic ("floor cleaner"); the bot opens Seller Hub → Growth →
@@ -18,6 +20,50 @@ import { writeXlsx } from '../reports/xlsx-writer';
 const TRENDS = 'https://seller.flipkart.com/index.html#dashboard/growth/seller-insights?businessVertical=ALL&section=search_trends';
 const MIN_VOLUME = 1000;
 const OP = 'Selection_getSearchResultsTableDataV2';
+
+/**
+ * Brand rule (owner, 12 Dec 2026): never list another brand's keyword. "stayfree xxl pads" becomes the generic
+ * "xxl pads" plus "<our brand> xxl pads"; a keyword that is only a brand ("whisper") is dropped. Haiku marks the brands.
+ */
+export interface Debranded { query: string; volume: number | null; volumeChange: number | null; ctr: number | null; products: string; from: string; ours: string; inspiredBy: { query: string; volume: number }[] }
+export async function splitBrands(queries: string[], ourBrand: string | null): Promise<Map<string, { brand: string | null; generic: string }>> {
+  const out = new Map<string, { brand: string | null; generic: string }>();
+  for (let i = 0; i < queries.length; i += 150) {
+    const chunk = queries.slice(i, i + 150);
+    const system = 'You clean Indian e-commerce search keywords. For each keyword, find any BRAND or company name in it (e.g. stayfree, whisper, nua, sofy, everteen, carmesi, paree, plush, azah, lizol, harpic, colin, dettol). '
+      + 'Size words (xl, xxl, xxxl), product words, materials, colours, counts and generic adjectives are NOT brands. '
+      + `Our own brand is ${ourBrand ? `"${ourBrand}"` : 'unknown'}; our own brand is not "another brand" (return brand null for it). `
+      + 'Return only JSON: [{"q": keyword exactly as given, "brand": brand text or null, "generic": the keyword with the brand words removed, trimmed, lowercase, "" if nothing useful is left}].';
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 8000, system, messages: [{ role: 'user', content: JSON.stringify(chunk) }] });
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+    const arr = JSON.parse(text.slice(text.indexOf('['), text.lastIndexOf(']') + 1)) as { q: string; brand: string | null; generic: string }[];
+    for (const a of arr) if (chunk.includes(a.q)) out.set(a.q, { brand: a.brand?.trim() || null, generic: String(a.generic ?? '').trim().toLowerCase() });
+  }
+  const missing = queries.filter((q) => !out.has(q));
+  if (missing.length) throw new Error(`Brand check skipped ${missing.length} keywords (e.g. "${missing[0]}"); list not sent so no other-brand keyword slips in.`);
+  return out;
+}
+export function debrand(keep: Kw[], marks: Map<string, { brand: string | null; generic: string }>, ourBrand: string | null) {
+  const label = ourBrand ?? '[Your brand]';
+  const byQ = new Map<string, Debranded>();
+  const dropped: string[] = [];
+  const mk = (q: string): Debranded => ({ query: q, volume: null, volumeChange: null, ctr: null, products: '', from: '', ours: `${label.toLowerCase()} ${q}`, inspiredBy: [] });
+  for (const k of keep) {
+    const m = marks.get(k.query)!;
+    if (!m.brand) {
+      const d = byQ.get(k.query) ?? mk(k.query);
+      Object.assign(d, { volume: k.volume, volumeChange: k.volumeChange, ctr: k.ctr, products: k.products, from: [...k.from].join(', ') });
+      byQ.set(k.query, d);
+    } else if (m.generic.replace(/[^a-z0-9]/g, '').length < 2) dropped.push(k.query);
+    else {
+      const d = byQ.get(m.generic) ?? mk(m.generic);
+      d.inspiredBy.push({ query: k.query, volume: k.volume });
+      byQ.set(m.generic, d);
+    }
+  }
+  const rank = (d: Debranded) => d.volume ?? Math.max(...d.inspiredBy.map((x) => x.volume));
+  return { list: [...byQ.values()].sort((a, b) => rank(b) - rank(a)), dropped };
+}
 
 export interface Kw { query: string; volume: number; volumeChange: number | null; ctr: number | null; units: string; products: string; from: Set<string> }
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '');
@@ -56,23 +102,34 @@ export class FlipkartKeywordsService implements OnModuleInit {
     try {
       await this.bot.flipkartLogin(page, orgId);
       const { list, verticals } = await this.read(page, topic);
-      const keep = [...list.values()].filter((k) => k.volume >= MIN_VOLUME).sort((a, b) => b.volume - a.volume);
+      const raw = [...list.values()].filter((k) => k.volume >= MIN_VOLUME).sort((a, b) => b.volume - a.volume);
+      const org = await this.db.organization.findUnique({ where: { id: orgId }, select: { brandName: true } });
+      const ourBrand = org?.brandName?.trim() || null;
+      const marks = raw.length ? await splitBrands(raw.map((x) => x.query), ourBrand) : new Map();
+      const { list: keep, dropped } = debrand(raw, marks, ourBrand);
       const pct = (n: number | null) => (n === null ? '' : `${n > 0 ? '+' : ''}${n}%`);
-      const rows = keep.map((k) => [k.query, k.volume, pct(k.volumeChange), k.ctr === null ? '' : `${(k.ctr * 100).toFixed(2)}%`, k.units, k.products, [...k.from].join(', ')]);
-      const xls = writeXlsx([{ name: 'Keywords', rows: [['Searched term', 'Weekly search volume', 'Change vs last week', 'Click rate', 'Units sold', 'No. of products shown', 'Found in'], ...rows], widths: [34, 20, 18, 12, 12, 20, 40], boldRows: [0] }]);
+      const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : String(n));
+      const insp = (d: Debranded) => d.inspiredBy.map((x) => `${x.query} (${k(x.volume)})`).join(', ');
+      const rows = keep.map((d) => [d.query, d.ours, d.volume ?? '', pct(d.volumeChange), d.ctr === null ? '' : `${(d.ctr * 100).toFixed(2)}%`, d.products, insp(d), d.from]);
+      const xls = writeXlsx([{ name: 'Keywords', rows: [['Keyword (no other brand)', 'With our brand', 'Own weekly searches', 'Change vs last week', 'Click rate', 'No. of products shown', 'Inspired by (other brand, weekly searches)', 'Found in'], ...rows], widths: [30, 36, 18, 18, 12, 20, 50, 34], boldRows: [0] },
+        { name: 'Brand-only (dropped)', rows: [['Keyword'], ...dropped.map((q) => [q])], widths: [34], boldRows: [0] }]);
       const safe = topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
       const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
       const doc = await this.db.$transaction(async (tx) => tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title: `Flipkart keywords: ${topic} (${day})`, fileName: `flipkart-keywords-${safe}-${day}.xlsx`, visibility: 'INTERNAL', fileKey: await this.storage.put(xls, tx), sha256: createHash('sha256').update(xls).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: xls.length, uploadedById: 'portal-bot' } }));
-      const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : String(n));
+      const line = (x: Debranded, i: number) => `${i + 1}. ${x.query}` + (x.volume !== null
+        ? ` · ${k(x.volume)}/week${x.volumeChange !== null ? ` (${pct(x.volumeChange)})` : ''} · click ${x.ctr === null ? '-' : `${(x.ctr * 100).toFixed(1)}%`} · products ${x.products}`
+        : ' · own searches not in list')
+        + (x.inspiredBy.length ? ` · from ${insp(x)}` : '');
       const body = keep.length
-        ? [`Flipkart keywords for "${topic}" (last 7 days, weekly searches ≥ 1,000): ${keep.length} keywords.`,
+        ? [`Flipkart keywords for "${topic}" (last 7 days, weekly searches ≥ 1,000): ${keep.length} keywords, no other brand's name.`,
+          `Other-brand keywords were turned into generic ones${ourBrand ? ` (use with "${ourBrand}", e.g. "${keep[0].ours}")` : ' (add your brand name in front; set Brand name in the profile to fill it in)'}. ${dropped.length} brand-only keywords dropped.`,
           verticals.length ? `Verticals read: ${verticals.join(', ')} (Top Searched, Low Competition, Trending) + keyword search.` : 'No matching vertical found; keyword search only.',
-          '', ...keep.slice(0, 40).map((x, i) => `${i + 1}. ${x.query} · ${k(x.volume)}/week${x.volumeChange !== null ? ` (${pct(x.volumeChange)})` : ''} · click ${x.ctr === null ? '-' : `${(x.ctr * 100).toFixed(1)}%`} · products ${x.products}`),
+          '', ...keep.slice(0, 40).map(line),
           keep.length > 40 ? `…and ${keep.length - 40} more in the Excel file.` : ''].filter((l) => l !== null).join('\n')
         : `No Flipkart keyword for "${topic}" has 1,000+ weekly searches (found ${list.size} below that). Try a broader topic.`;
       const att = [{ id: doc.id, fileName: doc.fileName, mimeType: doc.mimeType }];
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body, attachments: att as unknown as Prisma.InputJsonValue } });
-      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', listingRef: doc.id, input: { topic, verticals, found: list.size, kept: keep.length } } });
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', listingRef: doc.id, input: { topic, verticals, found: list.size, kept: keep.length, dropped: dropped.length } } });
       await this.audit.log({ action: 'owner_chat.skill', entity: 'Document', entityId: doc.id, organizationId: orgId, after: { skill: 'flipkart_keywords', topic, kept: keep.length } });
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 500);
