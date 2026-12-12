@@ -361,8 +361,16 @@ export class FlipkartTicketService implements OnModuleInit {
       const body = await page().locator('body').innerText();
       const missing = files.filter((f) => !body.includes(f.name.slice(0, 14)) && !/\d+\s+Files?\s+Added/i.test(body));
       if (missing.length) throw new Error(`Flipkart did not show these files as added: ${missing.map((f) => f.name).join(', ')}`);
-      await page().getByRole('button', { name: /^submit$/i }).first().click({ timeout: 15_000 });
-      await page().waitForTimeout(6000);
+      // The reply form's own Submit (the page has other hidden Submit buttons): the last visible one, below the textarea.
+      const submit = page().locator('button:visible', { hasText: /^\s*Submit\s*$/ }).last();
+      await submit.scrollIntoViewIfNeeded().catch(() => undefined);
+      if (await submit.isDisabled().catch(() => false)) throw new Error('The reply Submit button is disabled');
+      await submit.click({ timeout: 15_000 });
+      await page().waitForTimeout(4000);
+      const ok = page().locator('[role="dialog"] button:visible, .modal button:visible').filter({ hasText: /^\s*(ok|okay|yes|confirm|submit|continue)\s*$/i }).first();
+      if (await ok.count()) { await ok.click({ timeout: 10_000 }).catch(() => undefined); await page().waitForTimeout(3000); }
+      await snap('Right after Submit');
+      for (let i = 0; i < 6 && (await page().locator('textarea.reply-textarea').inputValue().catch(() => '')).length > 0; i++) await page().waitForTimeout(2000);
       const after = await this.readTicket(page(), ticketId);
       await snap('After Submit');
       const shown = after.from.toLowerCase() === 'seller' && after.body.replace(/\s+/g, ' ').includes(message.replace(/\s+/g, ' ').slice(0, 60));
