@@ -67,7 +67,8 @@ export function parseReturns(json: unknown): StockLine[] {
   for (const r of list as Record<string, unknown>[]) {
     const tracking = (r.tracking_id as { trackingId?: string } | undefined)?.trackingId ?? '';
     // When it reached the seller (Handed Over / delivered date), whatever Flipkart names that field.
-    const at = Object.entries(r).find(([k, v]) => /deliver|handover|handed/i.test(k) && (typeof v === 'string' || typeof v === 'number') && String(v).length >= 8)?.[1];
+    const m = /"([A-Za-z_]*(?:deliver|handover|handed|completed|received)[A-Za-z_]*)"\s*:\s*"?([0-9][0-9T:.\- +Z]{7,})/i.exec(JSON.stringify(r));
+    const at = m ? `${m[1]}=${m[2]}` : undefined;
     const rid = typeof r.return_id === 'string' || typeof r.return_id === 'number' ? String(r.return_id) : ((r.return_type as { returnId?: string } | undefined)?.returnId ?? '');
     for (const p of (r.product as Record<string, unknown>[] | undefined) ?? []) {
       const oi = String(p.order_item_id ?? '');
