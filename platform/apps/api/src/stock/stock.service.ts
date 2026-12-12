@@ -119,6 +119,15 @@ export class StockService implements OnModuleInit {
     if (process.env.STOCK_BOT !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`stock tick: ${(e as Error).message}`)), 5 * 60_000).unref();
   }
 
+  /** Rate per unit (the Stock tab's Rate column): the latest of the P&L purchase cost and the last Purchase adjustment price. */
+  private async rates(orgId: string) {
+    const rates = new Map<string, { paise: number; at: number }>();
+    const put = (item: string, paise: number, at: Date) => { const k = itemKey(item); const c = rates.get(k); if (!c || at.getTime() >= c.at) rates.set(k, { paise, at: at.getTime() }); };
+    for (const c of await this.db.productCost.findMany({ where: { organizationId: orgId, effectiveFrom: { lte: new Date() } }, select: { sku: true, costPaise: true, effectiveFrom: true } })) put(c.sku, c.costPaise, c.effectiveFrom);
+    for (const m of await this.db.stockMove.findMany({ where: { organizationId: orgId, reason: 'PURCHASE', pricePaise: { not: null } }, select: { item: true, pricePaise: true, at: true } })) put(m.item, m.pricePaise!, m.at);
+    return rates;
+  }
+
   /**
    * Next month's stock requirement (owner, 12 Dec 2026): units sold (delivered, not returned or cancelled) in the latest
    * finished P&L month, Flipkart + Amazon, per item; need for next month = that, to buy = need − in stock.
@@ -138,12 +147,15 @@ export class StockService implements OnModuleInit {
       sold.set(item, (sold.get(item) ?? 0) + l.q * (m.packQty || 1));
     }
     const stock = new Map((await this.db.stockItem.findMany({ where: { organizationId: orgId } })).map((i) => [i.item, i]));
+    const rates = await this.rates(orgId);
     const names = new Set([...sold.keys(), ...stock.keys()]);
     const rows = [...names].map((item) => {
       const s = stock.get(item);
       const need = sold.get(item) ?? 0;
       const inStock = s?.openingSetAt ? s.balance : null;
-      return { item, soldLastMonth: need, need, inStock, toBuy: inStock === null ? null : Math.max(0, need - inStock) };
+      const toBuy = inStock === null ? null : Math.max(0, need - inStock);
+      const rate = rates.has(item) ? rates.get(item)!.paise / 100 : null;
+      return { item, soldLastMonth: need, need, inStock, toBuy, rate, cost: toBuy !== null && rate !== null ? toBuy * rate : null };
     }).sort((a, b) => (b.toBuy ?? b.need) - (a.toBuy ?? a.need) || b.need - a.need);
     return { month: last.periodMonth.toISOString().slice(0, 7), marketplaces: pls.map((p) => p.marketplace), rows, unmapped };
   }
@@ -152,8 +164,14 @@ export class StockService implements OnModuleInit {
     const f = await this.forecast(orgId);
     if (!f) return 'No finished P&L month yet, so there is no sales data to estimate from. Last month\'s data comes after the 20th.';
     const mon = new Date(`${f.month}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-    const body = f.rows.filter((r) => r.need > 0 || (r.inStock ?? 0) > 0).map((r) => `${r.item}: sold ${r.soldLastMonth} in ${mon} → need about ${r.need} next month; in stock ${r.inStock ?? 'not entered'}; to buy ${r.toBuy ?? 'unknown (stock not entered)'}`);
-    return [`Estimate from ${mon} sales (${f.marketplaces.join(' + ')}, delivered units only; returns and cancellations not counted). Need next month = units sold last month. To buy = need minus current stock.`, ...body,
+    const inr = (n: number) => `Rs ${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+    const shown = f.rows.filter((r) => r.need > 0 || (r.inStock ?? 0) > 0);
+    const body = shown.map((r) => `${r.item}: sold ${r.soldLastMonth} in ${mon} → need about ${r.need} next month; in stock ${r.inStock ?? 'not entered'}; to buy ${r.toBuy ?? 'unknown (stock not entered)'}`
+      + (r.toBuy ? (r.rate !== null ? ` × rate ${inr(r.rate)} = ${inr(r.cost!)}` : '; rate missing in Stock') : ''));
+    const total = shown.reduce((a, r) => a + (r.cost ?? 0), 0);
+    const noRate = shown.filter((r) => r.toBuy && r.rate === null).map((r) => r.item);
+    return [`Estimate from ${mon} sales (${f.marketplaces.join(' + ')}, delivered units only; returns and cancellations not counted). Need next month = units sold last month. To buy = need minus current stock. Rate = the Rate column in the Stock tab (purchase cost per unit).`, ...body,
+      `Rough purchase total: ${inr(total)}${noRate.length ? ` (not counted, rate missing: ${noRate.join(', ')})` : ''}.`,
       f.unmapped ? `${f.unmapped} unit(s) had SKUs not matched to an item and are not counted.` : ''].filter(Boolean).join('\n');
   }
 
@@ -193,11 +211,7 @@ export class StockService implements OnModuleInit {
       this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 100 }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 6, select: { id: true, status: true, error: true, input: true, createdAt: true, updatedAt: true } }),
     ]);
-    // Rate per unit: the latest of the P&L purchase cost and the last Purchase adjustment price.
-    const rates = new Map<string, { paise: number; at: number }>();
-    const put = (item: string, paise: number, at: Date) => { const k = itemKey(item); const c = rates.get(k); if (!c || at.getTime() >= c.at) rates.set(k, { paise, at: at.getTime() }); };
-    for (const c of await this.db.productCost.findMany({ where: { organizationId: orgId, effectiveFrom: { lte: new Date() } }, select: { sku: true, costPaise: true, effectiveFrom: true } })) put(c.sku, c.costPaise, c.effectiveFrom);
-    for (const m of await this.db.stockMove.findMany({ where: { organizationId: orgId, reason: 'PURCHASE', pricePaise: { not: null } }, select: { item: true, pricePaise: true, at: true } })) put(m.item, m.pricePaise!, m.at);
+    const rates = await this.rates(orgId);
     return {
       included,
       items: items.map((i) => ({ ...i, low: i.openingSetAt !== null && i.balance <= i.lowAt, rate: rates.has(i.item) ? rates.get(i.item)!.paise / 100 : null })),

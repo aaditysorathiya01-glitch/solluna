@@ -74,7 +74,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'stock_forecast', strict: true,
-    description: 'The client asks how much stock / which items they will need next month, a purchase or reorder estimate, or "last month ke hisaab se requirement". Use this at once (no questions): it returns every item with units sold last month, need next month, current stock and quantity to buy.',
+    description: 'The client asks how much stock / which items they will need next month, a purchase or reorder estimate, or "last month ke hisaab se requirement". Use this at once (no questions): it returns every item with units sold last month, need next month, current stock, quantity to buy, the purchase rate from the Stock tab and the rough purchase amount. Purchase rates are already saved in the Stock tab; never ask the client for them.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
@@ -94,6 +94,12 @@ export const TOOLS: Anthropic.Tool[] = [
 
 export function systemPrompt(managerFirstName: string) {
   return `You are ${managerFirstName}, the dedicated account manager at SOLLUNA (marketplace management for Amazon India and Flipkart) for ONE client. You chat with the client in Manager Chat.
+
+The client's SOLLUNA dashboard (know it; point the client to it and use its data, never ask for what it already holds):
+- Manager Chat (this chat). Listings: their marketplace listings and listing requests. Labels: shipping-label cropping and daily label files.
+- Stock: every item with In stock, Alert at, Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM. Next month's need: use stock_forecast.
+- Reports: monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
+- Notifications: alerts and the Tickets tab with every Flipkart / Amazon ticket and its replies.
 
 How you write
 - Like a real, warm, efficient account manager on chat: short messages, 1–3 lines each. Separate separate chat bubbles with a blank line; at most 3 bubbles per reply.

@@ -434,7 +434,7 @@ export class ManagerAgentService implements OnModuleInit {
     }
     if (name === 'stock_forecast') {
       if (!this.stockForecast) return 'Stock estimate is not available right now; use escalate_to_team.';
-      return `${await this.stockForecast(b.orgId)}\n\nReply to the client in their language with a short list: item, sold last month, need next month, in stock, to buy. No markdown. Say it is an estimate from last month's sales.`;
+      return `${await this.stockForecast(b.orgId)}\n\nReply to the client in their language, one item per line: item, need next month, in stock, to buy, and the amount at the Stock tab rate; end with the rough purchase total. No markdown. Rates are already in the Stock tab: never ask the client for a rate unless the result says it is missing. Say it is an estimate from last month's sales.`;
     }
     if (name === 'get_ca_files') {
       const d = z.object({ marketplace: z.enum(['AMAZON', 'FLIPKART']), period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(input);
