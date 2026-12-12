@@ -71,7 +71,6 @@ export function LabelCropper() {
   if (!modes) return <p className="text-sm text-ink-3">Loading…</p>;
   return (
     <div className="space-y-6">
-      <AutoLabels modes={modes} />
       <section className="card space-y-5 p-6" aria-label="Label cropper">
         <div><h2 className="font-semibold">Crop your marketplace labels</h2><p className="text-xs text-ink-3">Official labels are only cropped and arranged for printing — barcodes and addresses are never edited.</p></div>
         <SubTabs tabs={[['FLIPKART', 'Flipkart'], ['AMAZON', 'Amazon'], ['OTHER', 'Other courier']] as const} value={market} onChange={switchMarket} />
@@ -99,6 +98,7 @@ export function LabelCropper() {
           <>
             {cfg.invoices && <label className="flex items-center gap-2 text-sm"><input id="crop-invoices" type="checkbox" checked={invoices} onChange={(e) => setInvoices(e.target.checked)} /> Also include the tax invoices (to pack inside each parcel)</label>}
             <button className="btn-primary" disabled={busy || !file} onClick={submitAuto}>{busy ? 'Uploading…' : !file ? 'Choose a PDF to crop' : mode === 'SPECIAL' ? `Crop ${cfg.name} labels with description boxes` : `Crop ${cfg.name} labels`}</button>
+            {market === 'FLIPKART' && <AutoLabels mode={mode as 'AUTO' | 'SPECIAL'} layout={layout} invoices={invoices && cfg.invoices} onLoaded={(st) => { setMode(st.mode); setLayout(st.layout); setInvoices(st.includeInvoices); }} />}
           </>
         )}
         {mode === 'MANUAL' && !file && <p className="rounded-xl bg-ivory px-3 py-2 text-sm text-ink-2">Choose the PDF above — a preview opens with the label area already marked.</p>}
@@ -266,30 +266,30 @@ interface AutoRun { id: string; day: string; step: string; status: string; dry: 
 const STEP_NAME: Record<string, string> = { ACCEPT: 'Accepting orders', PRINT: 'Printing labels', RTD: 'Marking RTD', CHECK: 'Checking To Dispatch', CROP: 'Cropping', DONE: 'Done' };
 
 /** Daily Flipkart labels (Growth and Premium): the bot accepts, prints, optionally marks RTD, then crops. */
-export function AutoLabels({ modes }: { modes: Mode[] }) {
+export function AutoLabels({ mode, layout, invoices, onLoaded }: { mode: 'AUTO' | 'SPECIAL'; layout: Layout; invoices: boolean; onLoaded: (s: AutoSetting) => void }) {
   const [data, setData] = useState<{ included: boolean; setting: AutoSetting; runs: AutoRun[] } | null>(null);
   const [form, setForm] = useState<AutoSetting | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok?: string; err?: string }>({});
-  const load = useCallback(async () => { const r = await api<{ included: boolean; setting: AutoSetting; runs: AutoRun[] }>('/labels/auto'); setData(r); setForm(r.setting); }, []);
-  useEffect(() => { load().catch(() => setData(null)); }, [load]);
+  const load = useCallback(async () => { const r = await api<{ included: boolean; setting: AutoSetting; runs: AutoRun[] }>('/labels/auto'); setData(r); setForm(r.setting); return r; }, []);
+  useEffect(() => { load().then((r) => { if (r.setting.enabled) onLoaded(r.setting); }).catch(() => setData(null)); }, [load]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data || !form) return null;
   const set = (p: Partial<AutoSetting>) => { setForm({ ...form, ...p }); setMsg({}); };
   async function save(next: AutoSetting) {
     setBusy(true); setMsg({});
     try {
-      await api('/labels/auto', { method: 'PUT', body: { enabled: next.enabled, time: next.time, layout: next.layout, mode: next.mode, includeInvoices: next.includeInvoices, markRtd: next.markRtd } });
+      await api('/labels/auto', { method: 'PUT', body: { enabled: next.enabled, time: next.time, layout, mode, includeInvoices: invoices, markRtd: next.markRtd } });
       await load();
       setMsg({ ok: next.enabled ? `Saved. Every day at ${next.time} the bot will process your Flipkart orders.` : 'Saved. Daily labels are off.' });
     } catch (e) { setMsg({ err: (e as Error).message }); }
     setBusy(false);
   }
   return (
-    <section className="card space-y-4 p-6" aria-label="Daily Flipkart labels">
+    <div className="space-y-4 rounded-xl border border-ink/15 p-4" aria-label="Daily Flipkart labels">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-semibold">Daily Flipkart labels (auto)</h2>
-          <p className="text-xs text-ink-3">Every day at your time we accept new Flipkart orders, print every label once, {form.markRtd ? 'mark them Ready to Dispatch, ' : ''}and crop them. The PDF appears below in Your cropped files.</p>
+          <h3 className="font-semibold">Auto crop every day (no upload)</h3>
+          <p className="text-xs text-ink-3">At your time we accept new Flipkart orders, print every label once, {form.markRtd ? 'mark them Ready to Dispatch, ' : ''}and crop them with the mode, layout and invoice choice above. The PDF appears below in Your cropped files.</p>
         </div>
         {data.included ? (
           <button type="button" role="switch" aria-checked={form.enabled} disabled={busy} onClick={() => save({ ...form, enabled: !form.enabled })}
@@ -303,19 +303,11 @@ export function AutoLabels({ modes }: { modes: Mode[] }) {
         <div className="grid gap-4 md:grid-cols-3">
           <div><label className="label" htmlFor="auto-time">Every day at</label>
             <input id="auto-time" type="time" className="input" value={form.time} onChange={(e) => set({ time: e.target.value })} /></div>
-          <div><label className="label" htmlFor="auto-layout">Print layout</label>
-            <select id="auto-layout" className="input" value={form.layout} onChange={(e) => set({ layout: e.target.value as Layout })}>
-              {(['A4_4UP', 'A4_6UP', 'SINGLE', 'THERMAL_4X6'] as Layout[]).map((v) => <option key={v} value={v}>{LAYOUT_NAME[v]}</option>)}</select></div>
-          <div><label className="label" htmlFor="auto-mode">Crop</label>
-            <select id="auto-mode" className="input" value={form.mode} onChange={(e) => set({ mode: e.target.value as 'AUTO' | 'SPECIAL' })}>
-              <option value="AUTO">Auto crop</option>
-              {modes.includes('SPECIAL') && <option value="SPECIAL">Auto + specialised (SKU line, sort, picklist)</option>}</select></div>
           <label className="flex items-start gap-3 rounded-lg border border-ink/15 p-3 md:col-span-3">
             <input type="checkbox" className="mt-1" checked={form.markRtd} onChange={(e) => set({ markRtd: e.target.checked })} />
             <span className="text-sm"><b>Also mark orders Ready to Dispatch (RTD)</b><br />
               <span className="text-ink-3">On: after the labels are printed, every labelled order is marked RTD and we check it reached To Dispatch. Off: we stop after downloading the labels and only crop them; you mark RTD yourself.</span></span>
           </label>
-          <label className="flex items-center gap-2 text-sm md:col-span-3"><input type="checkbox" checked={form.includeInvoices} onChange={(e) => set({ includeInvoices: e.target.checked })} /> Keep the tax invoices at the end of the PDF</label>
           <div className="md:col-span-3"><button className="btn-primary" disabled={busy} onClick={() => save(form)}>{busy ? 'Saving…' : 'Save settings'}</button></div>
         </div>
       )}
@@ -332,6 +324,6 @@ export function AutoLabels({ modes }: { modes: Mode[] }) {
           ))}
         </div>
       )}
-    </section>
+    </div>
   );
 }
