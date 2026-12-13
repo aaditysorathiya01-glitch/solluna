@@ -169,7 +169,7 @@ export class LabelAutoService implements OnModuleInit {
           await this.selectAll(page);
           if (run.dry) { note('PRINT', `DRY: would re-print ${n} label(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
           pdf = await this.printLabels(page, async () => {
-            await page.getByRole('button', { name: /other\s*actions/i }).first().click({ timeout: 10_000 });
+            await page.getByText('Other Actions', { exact: true }).first().click({ timeout: 10_000 });
             await page.waitForTimeout(1500);
             await page.getByText(/^\s*re-?print\s*labels?\s*$/i).first().click({ timeout: 10_000 });
           });
