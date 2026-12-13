@@ -17,5 +17,5 @@ export class OpsLabelAutoController {
   constructor(private readonly s: LabelAutoService) {}
   @Get() get(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.get(u, o); }
   @Put() save(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.save(u, b, o); }
-  @Post('run') @HttpCode(200) run(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Query('dry') dry?: string) { return this.s.runNow(u, o, dry === '1' || dry === 'true'); }
+  @Post('run') @HttpCode(200) run(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Query('dry') dry?: string, @Query('reprint') reprint?: string) { return this.s.runNow(u, o, dry === '1' || dry === 'true', reprint === '1'); }
 }

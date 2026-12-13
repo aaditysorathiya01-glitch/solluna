@@ -83,14 +83,14 @@ export class LabelAutoService implements OnModuleInit {
   }
 
   /** Staff: start today's run now (dry = stop before every Flipkart button and save screenshots). */
-  async runNow(user: AuthUser, orgId: string, dry: boolean) {
+  async runNow(user: AuthUser, orgId: string, dry: boolean, reprint = false) {
     await this.access.assertOrg(user, orgId);
     const day = istDay();
     await this.db.labelAutoRun.deleteMany({ where: { organizationId: orgId, day, dry: true } });
     const row = dry
       ? await this.db.labelAutoRun.create({ data: { organizationId: orgId, day, dry: true } })
-      : await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: orgId, day, dry: false } }, create: { organizationId: orgId, day }, update: { status: 'WAITING', nextAt: new Date(), error: null } });
-    await this.audit.log({ actor: user, action: 'labels.auto_run_now', entity: 'LabelAutoRun', entityId: row.id, organizationId: orgId, after: { dry } });
+      : await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: orgId, day, dry: false } }, create: { organizationId: orgId, day }, update: { status: 'WAITING', nextAt: new Date(), error: null, checks: 0, ...(reprint ? { step: 'PRINT', pdfKeys: [] } : {}) } });
+    await this.audit.log({ actor: user, action: 'labels.auto_run_now', entity: 'LabelAutoRun', entityId: row.id, organizationId: orgId, after: { dry, reprint } });
     setImmediate(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)));
     return { id: row.id };
   }
@@ -149,37 +149,59 @@ export class LabelAutoService implements OnModuleInit {
         return;
       }
       if (run.step === 'PRINT') {
+        // To Pack has two sub-tabs: Pending Label (no label yet) and Pending RTD (label printed).
         const lines = await this.stock.readOrders(page, 'pendingToPack');
-        const todo = lines.filter((l) => !run.labeled.includes(l.ref));
-        if (!todo.length) { note('PRINT', lines.length ? `${lines.length} in To Pack, all labelled already` : 'Nothing to pack'); return this.after('PRINT', run, setting, save); }
-        if (run.checks >= MAX_CHECKS) throw new Error(`Labels for ${todo.length} order item(s) did not download after ${MAX_CHECKS} tries`);
-        if (todo.length === lines.length) await this.selectAll(page); else await this.selectRows(page, [...new Set(todo.map((l) => l.orderId).filter((x): x is string => Boolean(x)))]);
-        await shot(`To Pack: ${todo.length} selected`);
-        if (run.dry) { note('PRINT', `DRY: would print labels for ${todo.length} order item(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
-        const pdf = await this.printLabels(page);
+        const refs = lines.map((l) => l.ref);
+        const pending = await this.subTab(page, 'Pending Label');
+        let pdf: Buffer | null = null;
+        let what = '';
+        if (pending > 0) {
+          if (run.checks >= MAX_CHECKS) throw new Error(`Labels for ${pending} order(s) did not download after ${MAX_CHECKS} tries`);
+          await this.selectAll(page);
+          await shot(`Pending Label: ${pending} selected`);
+          if (run.dry) { note('PRINT', `DRY: would print labels for ${pending} order(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
+          pdf = await this.printLabels(page, async () => this.action(page, /^\s*print\s+\d+\s+labels?\s*$/i, 'Print labels'));
+          what = `Labels printed for ${pending} order(s)`;
+        } else if (run.labeled.length && !run.pdfKeys.length) {
+          // Labels were made today but we hold no file (e.g. printed by hand): re-print once from Pending RTD.
+          const n = await this.subTab(page, 'Pending RTD');
+          if (!n) { note('PRINT', 'Nothing to pack'); return this.after('PRINT', run, setting, save); }
+          await this.selectAll(page);
+          if (run.dry) { note('PRINT', `DRY: would re-print ${n} label(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
+          pdf = await this.printLabels(page, async () => {
+            await page.getByRole('button', { name: /other\s*actions/i }).first().click({ timeout: 10_000 });
+            await page.waitForTimeout(1500);
+            await page.getByText(/^\s*re-?print\s*labels?\s*$/i).first().click({ timeout: 10_000 });
+          });
+          what = `Labels re-printed for ${n} order(s)`;
+        } else {
+          note('PRINT', lines.length ? `${lines.length} in To Pack, labels already printed` : 'Nothing to pack');
+          return this.after('PRINT', run, setting, save);
+        }
         await shot('After Print labels');
         if (!pdf) { note('PRINT', 'Flipkart is preparing the labels; checking again'); await later('PRINT', run.checks + 1); return; }
         const key = await this.storage.put(pdf);
-        const labeled = [...run.labeled, ...todo.map((l) => l.ref)];
-        note('PRINT', `Labels downloaded for ${todo.length} order item(s) (${Math.round(pdf.length / 1024)} KB)`);
-        await this.audit.log({ action: 'labels.bot_print', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: todo.map((l) => l.ref) } });
+        const labeled = [...new Set([...run.labeled, ...refs])];
+        note('PRINT', `${what} (${Math.round(pdf.length / 1024)} KB)`);
+        await this.audit.log({ action: 'labels.bot_print', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: refs } });
         await save({ labeled, pdfKeys: [...run.pdfKeys, key], checks: 0 });
         return this.after('PRINT', { ...run, labeled }, setting, save);
       }
       if (run.step === 'RTD') {
         if (!setting?.markRtd || !setting.rtdConsentAt) { note('RTD', 'Mark RTD is off'); await save({ step: 'CROP', status: 'WAITING', nextAt: new Date() }); return; }
         const lines = await this.stock.readOrders(page, 'pendingToPack');
-        const todo = lines.filter((l) => run.labeled.includes(l.ref) && !run.rtd.includes(l.ref));
-        if (!todo.length) { note('RTD', 'No labelled order left in To Pack'); await save({ step: 'CHECK', status: 'WAITING', checks: 0, nextAt: new Date(Date.now() + nextWaitMs(0)) }); return; }
-        if (run.checks >= MAX_CHECKS) throw new Error(`${todo.length} labelled order item(s) are still in To Pack after ${MAX_CHECKS} RTD tries`);
-        if (todo.length === lines.length) await this.selectAll(page); else await this.selectRows(page, [...new Set(todo.map((l) => l.orderId).filter((x): x is string => Boolean(x)))]);
-        await shot(`RTD: ${todo.length} selected`);
-        await this.action(page, /mark\s*(as\s*)?rtd|ready\s*to\s*dispatch/i, 'Mark RTD');
+        const n = await this.subTab(page, 'Pending RTD');
+        if (!n) { note('RTD', 'No labelled order left in To Pack'); await save({ step: 'CHECK', status: 'WAITING', checks: 0, nextAt: new Date(Date.now() + nextWaitMs(0)) }); return; }
+        if (run.checks >= MAX_CHECKS) throw new Error(`${n} labelled order(s) are still in Pending RTD after ${MAX_CHECKS} tries`);
+        await this.selectAll(page);
+        await shot(`Pending RTD: ${n} selected`);
+        await this.action(page, /^\s*mark\s+\d+\s+rtd\s*$/i, 'Mark RTD');
         await shot('After Mark RTD');
-        note('RTD', `Marked RTD: ${todo.length} order item(s)`);
-        await this.audit.log({ action: 'labels.bot_rtd', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: todo.map((l) => l.ref), consentAt: setting.rtdConsentAt } });
-        await save({ rtd: [...run.rtd, ...todo.map((l) => l.ref)] });
-        await later('RTD', run.checks + 1); // reopen: To Pack should no longer have them
+        const done = lines.map((l) => l.ref).filter((r) => run.labeled.includes(r));
+        note('RTD', `Marked RTD: ${n} order(s)`);
+        await this.audit.log({ action: 'labels.bot_rtd', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: done, consentAt: setting.rtdConsentAt } });
+        await save({ rtd: [...new Set([...run.rtd, ...done])] });
+        await later('RTD', run.checks + 1); // reopen: Pending RTD should be empty
         return;
       }
       if (run.step === 'CHECK') {
@@ -230,6 +252,17 @@ export class LabelAutoService implements OnModuleInit {
     await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body } }).catch(() => undefined);
   }
 
+  /** Open a To Pack sub-tab and return its count ("Pending Label 40"). */
+  private async subTab(page: Page, name: string): Promise<number> {
+    await this.bot.dismissPopups(page);
+    const tab = page.getByText(name, { exact: true }).first();
+    await tab.click({ timeout: 15_000 });
+    await page.waitForTimeout(5000);
+    const text = await tab.locator('xpath=..').innerText().catch(() => '');
+    const m = text.replace(name, '').match(/\d+/);
+    return m ? Number(m[0]) : 0;
+  }
+
   /** The header "select all" checkbox of the order list (the list shows every order: the bot asks for 500 per page). */
   private async selectAll(page: Page) {
     await this.bot.dismissPopups(page);
@@ -270,7 +303,7 @@ export class LabelAutoService implements OnModuleInit {
   }
 
   /** Print labels: the PDF comes as a download, a new tab, or a PDF response. Null = Flipkart is still preparing it. */
-  private async printLabels(page: Page): Promise<Buffer | null> {
+  private async printLabels(page: Page, click: () => Promise<void>): Promise<Buffer | null> {
     const ctx = page.context();
     let pdf: Buffer | null = null;
     const isPdf = (b: Buffer | null | undefined): b is Buffer => Boolean(b && b.subarray(0, 5).toString('latin1') === '%PDF-');
@@ -291,7 +324,7 @@ export class LabelAutoService implements OnModuleInit {
     const onPage = (p: Page) => { p.on('download', onDl); void p.waitForLoadState('domcontentloaded').then(async () => { const u = p.url(); if (/^https?:/.test(u) && !pdf) { const r = await ctx.request.get(u).catch(() => null); const b = r ? await r.body().catch(() => null) : null; if (isPdf(b)) pdf = b; } }).catch(() => undefined); };
     ctx.on('response', onResp); page.on('download', onDl); ctx.on('page', onPage);
     try {
-      await this.action(page, /print\s*labels?|generate\s*labels?|download\s*labels?/i, 'Print labels');
+      await click();
       for (let i = 0; i < 90 && !pdf; i++) await page.waitForTimeout(1000);
       return pdf;
     } finally { ctx.off('response', onResp); page.off('download', onDl); ctx.off('page', onPage); }
