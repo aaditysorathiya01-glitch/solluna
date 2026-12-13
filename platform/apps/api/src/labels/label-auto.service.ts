@@ -256,6 +256,8 @@ export class LabelAutoService implements OnModuleInit {
   private async subTab(page: Page, name: string): Promise<number> {
     await this.bot.dismissPopups(page);
     const tab = page.getByText(name, { exact: true }).first();
+    // To Pack empty: Flipkart hides the sub-tabs.
+    if (!(await tab.isVisible({ timeout: 8000 }).catch(() => false))) return 0;
     await tab.click({ timeout: 15_000 });
     await page.waitForTimeout(5000);
     const text = await tab.locator('xpath=..').innerText().catch(() => '');
