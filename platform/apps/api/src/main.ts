@@ -5,6 +5,9 @@ import { AppModule } from './app.module';
 import { config } from './common/config';
 import { BillingService } from './billing/billing.service';
 
+// One failed background promise must not stop the whole server.
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+
 async function bootstrap() {
   // rawBody is required to verify Razorpay webhook signatures byte-for-byte.
   const app = await NestFactory.create(AppModule, { rawBody: true });

@@ -106,6 +106,8 @@ export class LabelAutoService implements OnModuleInit {
         if (!(await this.included(s.organizationId))) continue;
         await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: s.organizationId, day, dry: false } }, create: { organizationId: s.organizationId, day }, update: {} });
       }
+      // A run left RUNNING by a restart picks up again after 10 minutes.
+      await this.db.labelAutoRun.updateMany({ where: { status: 'RUNNING', updatedAt: { lt: new Date(Date.now() - 10 * 60_000) } }, data: { status: 'WAITING', nextAt: new Date() } });
       const due = await this.db.labelAutoRun.findMany({ where: { status: 'WAITING', nextAt: { lte: new Date() } }, orderBy: { nextAt: 'asc' }, take: 3 });
       for (const r of due) {
         const claimed = await this.db.labelAutoRun.updateMany({ where: { id: r.id, status: 'WAITING' }, data: { status: 'RUNNING' } });
@@ -272,9 +274,21 @@ export class LabelAutoService implements OnModuleInit {
     const ctx = page.context();
     let pdf: Buffer | null = null;
     const isPdf = (b: Buffer | null | undefined): b is Buffer => Boolean(b && b.subarray(0, 5).toString('latin1') === '%PDF-');
-    const onResp = (r: import('playwright-core').Response) => { if ((r.headers()['content-type'] ?? '').includes('pdf')) void r.body().then((b) => { if (!pdf && isPdf(b)) pdf = b; }, () => undefined); };
-    const onDl = (d: import('playwright-core').Download) => { void d.path().then(async (p) => { if (p && !pdf) { const b = await readFile(p); if (isPdf(b)) pdf = b; } }, () => undefined); };
-    const onPage = (p: Page) => { p.on('download', onDl); void p.waitForLoadState('domcontentloaded').then(async () => { const u = p.url(); if (/^https?:/.test(u) && !pdf) { const r = await ctx.request.get(u).catch(() => null); const b = r ? await r.body().catch(() => null) : null; if (isPdf(b)) pdf = b; } }, () => undefined); };
+    const onResp = (r: import('playwright-core').Response) => {
+      const h = r.headers();
+      const ct = h['content-type'] ?? '';
+      if (ct.includes('pdf') || ct.includes('octet-stream') || /attachment/i.test(h['content-disposition'] ?? '')) void r.body().then((b) => { if (!pdf && isPdf(b)) pdf = b; }).catch(() => undefined);
+    };
+    // A download from the cloud browser: read its stream (the local temp file can be gone), else fetch its URL.
+    const onDl = (d: import('playwright-core').Download) => {
+      void (async () => {
+        const st = await d.createReadStream().catch(() => null);
+        if (st) { const parts: Buffer[] = []; for await (const c of st) parts.push(c as Buffer); const b = Buffer.concat(parts); if (!pdf && isPdf(b)) pdf = b; }
+        if (!pdf && /^https?:/.test(d.url())) { const r = await ctx.request.get(d.url()).catch(() => null); const b = r ? await r.body().catch(() => null) : null; if (isPdf(b)) pdf = b; }
+        if (!pdf) { const p = await d.path().catch(() => null); const b = p ? await readFile(p).catch(() => null) : null; if (isPdf(b)) pdf = b; }
+      })().catch(() => undefined);
+    };
+    const onPage = (p: Page) => { p.on('download', onDl); void p.waitForLoadState('domcontentloaded').then(async () => { const u = p.url(); if (/^https?:/.test(u) && !pdf) { const r = await ctx.request.get(u).catch(() => null); const b = r ? await r.body().catch(() => null) : null; if (isPdf(b)) pdf = b; } }).catch(() => undefined); };
     ctx.on('response', onResp); page.on('download', onDl); ctx.on('page', onPage);
     try {
       await this.action(page, /print\s*labels?|generate\s*labels?|download\s*labels?/i, 'Print labels');
