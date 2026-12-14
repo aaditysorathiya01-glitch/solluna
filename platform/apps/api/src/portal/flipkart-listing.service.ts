@@ -14,7 +14,7 @@ import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
-import { fromClient, fromDescription, question, rowKey, type Planned, type Question } from './fk-listing-plan';
+import { fromClient, fromDescription, question, rowKey, uniqueModelName, type Planned, type Question } from './fk-listing-plan';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -39,7 +39,7 @@ export interface BrandCheck { status: BrandStatus; message: string; similarTo?: 
 /** What a new listing run remembers between steps (PortalRun.input). */
 export interface RunState {
   mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
-  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
+  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; modelName?: string; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
   plan?: Record<string, Planned>; described?: string[]; seen?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
@@ -137,6 +137,12 @@ export class FlipkartListingService implements OnModuleInit {
     const run = await this.start(null, form.requestId, ids).catch((e: Error) => ({ error: e.message }));
     if ('error' in run) return `Images saved (${ids.length}), but the bot did not start: ${run.error}`;
     return `${ids.length} image(s) saved in the order uploaded. The bot is creating the Flipkart listing now and sends it to QC when every field is filled; questions for the client come in the client chat.`;
+  }
+
+  /** Model names this client's earlier Flipkart new listings used (owner rule: never repeat one). */
+  private async usedModelNames(orgId: string, exceptRunId: string) {
+    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', id: { not: exceptRunId } }, select: { input: true }, orderBy: { createdAt: 'desc' }, take: 300 });
+    return [...new Set(runs.map((x) => (x.input as { modelName?: string } | null)?.modelName).filter((x): x is string => Boolean(x)))];
   }
 
   /** Twice a day: read Flipkart's QC result for every listing the bot sent to QC. */
@@ -333,11 +339,21 @@ export class FlipkartListingService implements OnModuleInit {
         for (const k of ['keyFeatures', 'searchKeywords', 'manufacturingProcess', 'itemsIncluded', 'otherFeatures', 'otherDimensions']) general[k] = f.data[k];
         const kw = await this.pipelineKeywords(f.orgId);
         if (kw && !general.searchKeywords) general.searchKeywords = kw;
-        const res = await fromDescription(open, { vertical: f.vertical, brand: f.brand, title: f.title, description: f.description, general });
+        const res = await fromDescription(open, { vertical: f.vertical, brand: f.brand, title: f.title, description: f.description, general, usedModelNames: await this.usedModelNames(f.orgId, id) });
         await this.logCost(f.orgId, id, res.usage, 'listing details');
         for (const [k, p] of res.fill) plan.set(k, p);
         ask.push(...res.ask);
         input.described = [...new Set([...(input.described ?? []), ...open.map(rowKey)])];
+      }
+      // Owner, 14 Dec 2026: a model name never repeats for this seller (same name, slightly different); kept across retries.
+      const modelRow = rows.find((r) => /^model name/i.test(r.label));
+      if (modelRow) {
+        const k = rowKey(modelRow);
+        const want = input.modelName ?? plan.get(k)?.value ?? modelRow.value ?? '';
+        if (want) {
+          input.modelName = input.modelName ?? uniqueModelName(want, await this.usedModelNames(f.orgId, id), f.sku);
+          if (modelRow.value !== input.modelName) plan.set(k, { ...(plan.get(k) ?? { source: 'description' as const }), value: input.modelName, source: 'description', why: 'model name, unique for this seller' });
+        }
       }
       input.plan = Object.fromEntries([...plan].filter(([, p]) => p.source === 'description'));
 

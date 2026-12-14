@@ -110,7 +110,7 @@ export function fromClient(rows: FkRow[], data: Record<string, unknown>, answers
 const NEVER_GUESS = /colou?r|shade|licen[cs]e|registration|certif|fssai|bis\b|isi\b|ean|upc|barcode|gtin|batch|expiry|manufactur(ing|ed) date|best before|model number|manufacturer|packer|importer|warranty|weight|net quantity|quantity|volume|capacity|dimension|length|width|height|depth|breadth|size/i;
 
 /** Step 3: Haiku fills from the product name + description; returns values + questions (+ token use for the cost log). */
-export async function fromDescription(rows: FkRow[], product: { vertical: string; brand: string; title: string; description: string; general: Record<string, unknown> }) {
+export async function fromDescription(rows: FkRow[], product: { vertical: string; brand: string; title: string; description: string; general: Record<string, unknown>; usedModelNames?: string[] }) {
   if (!rows.length) return { fill: new Map<string, Planned>(), ask: [] as { key: string; why: string }[], usage: { input_tokens: 0, output_tokens: 0 } };
   const list = rows.map((r, i) => {
     const opts = r.options?.length ? ` options=[${r.options.slice(0, 80).join(' | ')}]` : '';
@@ -123,7 +123,7 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
     '- Fill a field only when the text states it, or when it is plainly true for every product of this kind (e.g. a floor cleaner is "Suitable For: Floor"). Never invent facts, numbers, codes or claims.',
     '- For type single, the value must be exactly one of the options. For type multi, a comma-separated list of options. For tags, values separated by " ; ".',
     '- Do NOT guess: colour/shade, licence, registration or certification numbers, barcodes (EAN/UPC), batch, dates, net quantity, volume, weight, sizes or dimensions, model numbers, manufacturer/packer/importer details, warranty — unless the text states them exactly.',
-    '- Model Name: the product name without the brand, short (e.g. "Cera Clean Floor Cleaner").',
+    '- Model Name: the product name without the brand, short (e.g. "Cera Clean Floor Cleaner"). Owner rule (14 Dec 2026): every listing gets its own model name, the same name made slightly different, e.g. by adding the size, variant, pack or a use ("Cera Clean Floor Cleaner Lavender 1L"). It must not equal any model name already used by this seller (listed below).',
     '- Description fields: rewrite the seller\'s description in clean, factual English (no claims they did not make, no prices, no other brands).',
     '- Key features / highlights: short points taken from the description.',
     '- A MANDATORY field you cannot fill safely goes to "ask" with a short reason the seller will understand (e.g. "Colour is not mentioned in your description").',
@@ -132,7 +132,7 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
     'Reply with JSON only: {"fill":[{"n":<field number>,"value":"...","unit":"<one of units, if any>","why":"<short source, e.g. description says 1 L>"}],"ask":[{"n":<field number>,"why":"..."}]}',
   ].join('\n');
   const general = Object.entries(product.general).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '').map(([k, v]) => `${k}: ${String(v).slice(0, 300)}`).join('\n');
-  const user = `Category: ${product.vertical}\nBrand: ${product.brand}\nProduct name: ${product.title}\nDescription:\n${product.description.slice(0, 5000)}\n${general ? `\nOther details from the seller:\n${general}\n` : ''}\nForm fields:\n${list}`;
+  const user = `Category: ${product.vertical}\nBrand: ${product.brand}\nProduct name: ${product.title}\nDescription:\n${product.description.slice(0, 5000)}\n${general ? `\nOther details from the seller:\n${general}\n` : ''}${product.usedModelNames?.length ? `\nModel names this seller already used (never repeat one):\n${product.usedModelNames.slice(0, 60).join('\n')}\n` : ''}\nForm fields:\n${list}`;
   const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 3000, system, messages: [{ role: 'user', content: user }] });
   const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
   const json = /\{[\s\S]*\}/.exec(text)?.[0] ?? '{}';
@@ -166,4 +166,14 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
 
 export function question(r: FkRow, why: string): Question {
   return { key: rowKey(r), tab: r.tab, label: r.label, kind: r.kind, options: r.options?.slice(0, 200), unitOptions: r.unitOptions, unit: r.unit, help: r.help || undefined, why, required: r.required };
+}
+
+/** Owner, 14 Dec 2026: every new listing gets its own model name, the same name made slightly different. */
+export function uniqueModelName(name: string, used: string[], sku: string) {
+  const clean = name.replace(/\s+/g, ' ').trim().slice(0, 60);
+  const taken = new Set(used.map((u) => u.toLowerCase().trim()));
+  if (!taken.has(clean.toLowerCase())) return clean;
+  const tag = sku.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase();
+  for (const c of [tag && `${clean} ${tag}`, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${clean} V${n}`)].filter(Boolean) as string[]) if (!taken.has(c.toLowerCase())) return c;
+  return `${clean} ${Date.now().toString(36).slice(-4).toUpperCase()}`;
 }
