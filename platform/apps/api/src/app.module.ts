@@ -35,6 +35,7 @@ import { HealthController } from './health.controller';
 import { AccessService } from './common/access.service';
 import { StorageService } from './documents/storage.service';
 import { FlipkartListingFileService } from './portal/flipkart-listing-file.service';
+import { FlipkartPageViewService } from './portal/flipkart-page-view.service';
 import { FlipkartAdsService } from './portal/flipkart-ads.service';
 import { DocumentsService } from './documents/documents.service';
 import { DocumentsController } from './documents/documents.controller';
@@ -75,7 +76,7 @@ import { LabelCropsService } from './labels/label-crops.service';
   ],
   controllers: [StockController, OpsStockController, LabelAutoController, OpsLabelAutoController, HealthController, AuthController, AccountController, AdminUsersController, PublicController, AdminController, AdminPaymentsController, TicketsController, OpsTicketsController, CatalogController, OpsCatalogController, FulfilmentController, OpsFulfilmentController, BillingController, FeaturesController, NotificationsController, RequestsController, ApprovalsController, OpsController, DocumentsController, ChatController, OpsChatController, AdminClientsController, ClientReportsController, OpsReportsController, OpsDocumentsCaController, LabelCropsController, CatalogFormsController, OpsMailInboundController, OpsMailController],
   providers: [
-    PrismaService, AuditService, AuthService, RazorpayClient, BillingService, SkillsService, EntitlementsService, DispatcherService, OrchestratorService, AccessService, StorageService, DocumentsService, ChatService, ManagerAgentService, AgentEvalsService, PipelineService, ReportsService, ReportCycleService, PlImportService, SpApiService, MarketplaceApiService, OpsMailService, TestClientPurgeService, PortalBotService, FlipkartMappingService, OrdersPlService, FlipkartReportsService, AmazonReportsService, CaFilesService, FlipkartListingService, FlipkartBrandApprovalService, FlipkartTicketService, FlipkartListingFileService, FlipkartAdsService, StockService, FlipkartKeywordsService, AmazonTicketService, TicketsService, CatalogService, FulfilmentService, AdminService, LabelCropsService, LabelAutoService, CatalogFormsService, ProductLookupService,
+    PrismaService, AuditService, AuthService, RazorpayClient, BillingService, SkillsService, EntitlementsService, DispatcherService, OrchestratorService, AccessService, StorageService, DocumentsService, ChatService, ManagerAgentService, AgentEvalsService, PipelineService, ReportsService, ReportCycleService, PlImportService, SpApiService, MarketplaceApiService, OpsMailService, TestClientPurgeService, PortalBotService, FlipkartMappingService, OrdersPlService, FlipkartReportsService, AmazonReportsService, CaFilesService, FlipkartListingService, FlipkartBrandApprovalService, FlipkartTicketService, FlipkartListingFileService, FlipkartPageViewService, FlipkartAdsService, StockService, FlipkartKeywordsService, AmazonTicketService, TicketsService, CatalogService, FulfilmentService, AdminService, LabelCropsService, LabelAutoService, CatalogFormsService, ProductLookupService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
   ],

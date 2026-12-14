@@ -8,6 +8,7 @@ import { FEATURES, FEATURE_KEYS, type FeatureKey } from '../../../../packages/pe
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../documents/storage.service';
 import { readXlsx } from '../reports/xlsx';
+import { FLIPKART_PAGES, flipkartMapText } from '../portal/flipkart-map';
 import { AuditService } from '../common/audit.service';
 import { config } from '../common/config';
 import { DispatcherService } from '../connectors/dispatcher.service';
@@ -537,10 +538,14 @@ export class ManagerAgentService implements OnModuleInit {
   • download_flipkart_reports: Flipkart Reports Centre (Orders, Settled Transactions, GSTR return, Sales, TDS) for a range of months, one file per month; months already downloaded are reused. "Last N months" means the N complete months before the current month.
   • download_flipkart_listing_file: Flipkart Seller Hub → Listings → Active → Downloads → Download Listing File, wait until Flipkart builds it, then download it here. Use it when the owner asks for the listing file / listing sheet / all listings of this client on Flipkart.
   • flipkart_keyword_research: Seller Hub → Growth → NXT Insights → Search Trends. Give a topic (e.g. "floor cleaner", "sanitary pad"); the bot searches it and reads the matching vertical's Top Searched, Low Competition and Trending lists, keeps every keyword with 1,000+ weekly searches, and sends the list with an Excel file here. Use it whenever the owner asks for keyword research or keywords for a product.
+  • view_flipkart_page: open one Flipkart Seller Hub page of this client and read it (read only, the bot clicks nothing). Use it whenever the owner asks what is on a page, or to check numbers (listings, inventory, orders, returns, approvals, ads campaigns, offers, quality, insights, tickets). Pick the page key from FLIPKART SELLER HUB MAP. Pages marked 'bot never opens' (payments, wallet, loans) cannot be opened: say where they are and that the owner checks them by hand.
   • reply_flipkart_ticket: reply on a ticket that is already raised (see MARKETPLACE TICKETS), with a detailed message and the owner's files attached. When the owner asks to reply on a ticket with proof, write the strongest factual reply and run it at once; do not ask the owner to do it by hand.
   • stock: this client's stock balance (items, opening stock, low items). Flipkart To Dispatch orders are taken out every day at 1 PM IST and returns handed over are added at 4 PM IST; the client enters the opening stock once in Stock. Use stock_status to see it and stock_update_now (what: orders | returns) when the owner asks to update it now.
 - When the owner asks for marketplace work, run the matching skill yourself straight away; do not offer to ask the client for files the bot can download. If no skill above covers it, say plainly that this skill is not built yet (the owner can teach it), never that you are not allowed.
 - Today (IST) is ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.
+
+FLIPKART SELLER HUB MAP (left menu → page [key] (what is there)); when anyone asks where something is on Flipkart, answer from this map: menu → page
+${flipkartMapText()}
 
 CLIENT FACTS
 ${facts}
@@ -585,6 +590,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_update_now', description: "Update this client's stock from Flipkart now: what=orders takes out To Dispatch orders, what=returns adds back returns handed over. Each order/return counts once.", input_schema: { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string', enum: ['orders', 'returns'] } } } },
+      { name: 'view_flipkart_page', description: 'Open one Flipkart Seller Hub page of this client (read only) and get its visible text. Takes about a minute.', input_schema: { type: 'object' as const, properties: { page: { type: 'string', enum: FLIPKART_PAGES.filter((p) => p.open).map((p) => p.key) } }, required: ['page'] } },
       { name: 'download_flipkart_listing_file', description: "Download this client's Flipkart Active listing file and post it in this owner chat (takes 2–10 minutes; the file arrives as a separate message).", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'download_flipkart_ads_spend', description: "Download this client's Flipkart ads spend report (PLA, Consolidated FSN), one CSV per month, and post them in this owner chat. Months as YYYY-MM, at most 12.", input_schema: { type: 'object', additionalProperties: false, required: ['from_month', 'to_month'], properties: { from_month: { type: 'string' }, to_month: { type: 'string' } } } },
       { name: 'match_flipkart_ads_spend', description: "Check whether this client's Flipkart ads spend matches the ads money cut in the settlements for a range of months (downloads both if needed); the result and an Excel file arrive in this owner chat. Months as YYYY-MM, at most 12.", input_schema: { type: 'object', additionalProperties: false, required: ['from_month', 'to_month'], properties: { from_month: { type: 'string' }, to_month: { type: 'string' } } } },
@@ -648,6 +654,10 @@ ${chatText || '(no messages yet)'}`;
           const job = this.ownerActions.get('reply_flipkart_ticket');
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, result: out.slice(0, 200) } });
+        } else if (u.name === 'view_flipkart_page') {
+          const job = this.ownerActions.get('view_flipkart_page');
+          out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
+          await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, page: (inp as { page?: string }).page } });
         } else if (u.name === 'download_flipkart_listing_file') {
           const job = this.ownerActions.get('flipkart_listing_file');
           out = job ? await job(orgId) : 'This skill is not available on this server.';

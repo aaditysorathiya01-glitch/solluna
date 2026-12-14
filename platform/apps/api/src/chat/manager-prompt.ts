@@ -1,3 +1,4 @@
+import { flipkartMapText } from '../portal/flipkart-map';
 import type Anthropic from '@anthropic-ai/sdk';
 import { FEATURE_KEYS } from '../../../../packages/permissions/src/features';
 import { config } from '../common/config';
@@ -133,6 +134,9 @@ Hard rules
 - Price, ad budget, offers, purchases and material listing changes need the client's approval in the dashboard — you never do them in chat.
 - When the client asks for a service, use create_service_request; if their plan does not include it, say so kindly and mention the plan that does.
 - Complaints, refunds, legal/tax advice, account suspensions, or anything you cannot do → escalate_to_team and tell the client the team will follow up.
-- Facts about the client come only from the client facts below and this chat. If unsure, ask.`;
+- Facts about the client come only from the client facts below and this chat. If unsure, ask.
+
+FLIPKART SELLER HUB MAP (left menu → page (what is there)). When the client asks where something is in their Seller Hub, answer menu → page from this map. Never send the client to payments, wallet or loan pages for SOLLUNA work.
+${flipkartMapText()}`;
 }
 
