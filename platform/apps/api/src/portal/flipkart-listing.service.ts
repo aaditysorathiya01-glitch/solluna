@@ -6,7 +6,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.service';
 import type { AuthUser } from '../auth/auth.types';
-import { FlipkartKeywordsService } from './flipkart-keywords.service';
+import { FlipkartKeywordsService, splitBrands } from './flipkart-keywords.service';
 import { PortalBotService } from './portal-bot.service';
 import { StorageService } from '../documents/storage.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
@@ -87,8 +87,27 @@ export class FlipkartListingService implements OnModuleInit {
   private async prepare(orgId: string, requestId: string) {
     const f = await this.form(requestId);
     const topic = (f.vertical || f.title).replace(/[^\w\s&-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
-    const kw = topic.length >= 2 ? await this.keywords.run(orgId, topic, false) : [];
+    const researched = topic.length >= 2 ? await this.keywords.run(orgId, topic, false) : [];
+    // Owner, 14 Dec 2026: keywords the owner/client gave are checked too (another brand → generic or dropped), then the
+    // researched 1K+ keywords are added; given keywords keep their order first.
+    const given = [...new Set(String(f.data.searchKeywords ?? '').split(/\n|\|\||,/).map((x) => x.replace(/\s+/g, ' ').trim().toLowerCase()).filter((x) => x.length > 1))];
+    const checked: string[] = [];
+    if (given.length) {
+      const marks = await splitBrands(given, f.brand || null).catch(() => null);
+      for (const g of given) {
+        const m = marks?.get(g);
+        if (!m) continue; // not checked: never listed
+        const k = m.brand ? m.generic : g;
+        if (k && k.replace(/[^a-z0-9]/g, '').length >= 2) checked.push(k);
+      }
+    }
+    const kw = [...new Set([...checked, ...researched.map((x) => x.toLowerCase())])].slice(0, 100);
+    if (given.length) await this.audit.log({ action: 'listing.keywords_checked', entity: 'ServiceRequest', entityId: requestId, organizationId: orgId, after: { given: given.length, kept: checked.length, dropped: given.filter((g) => !checked.includes(g)).slice(0, 30), researched: researched.length, final: kw.length } });
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
+    if (pr && pr.stepIndex > 1 && kw.length) {
+      // Re-run after the keywords step (e.g. the first research failed): replace the saved keywords.
+      await this.db.pipelineRun.update({ where: { id: pr.id }, data: { data: { ...(pr.data as object), keywords: kw.slice(0, 100).join(', ') } as Prisma.InputJsonValue } });
+    }
     if (pr && pr.stepIndex === 1) {
       await this.pipelines.teamAdvance(null, orgId, pr.id, { fields: { keywords: kw.length ? kw.slice(0, 100).join(', ') : `no keyword with 1,000+ weekly searches for "${topic}"` } }).catch((e) => this.log.warn(`keywords advance: ${(e as Error).message}`));
     }
@@ -103,7 +122,25 @@ export class FlipkartListingService implements OnModuleInit {
       } });
       await this.audit.log({ action: 'task.listing_images_created', entity: 'Task', entityId: task.id, organizationId: orgId, after: { requestId, sku: f.sku } });
     }
+    // Owner, 14 Dec 2026: when SOLLUNA filled the form from the private chat, the photos the owner gave there ARE the listing images.
+    const formRow = await this.db.catalogForm.findFirst({ where: { requestId, marketplace: 'FLIPKART', kind: 'NEW_LISTING' }, orderBy: { createdAt: 'desc' } });
+    const author = formRow ? await this.db.user.findUnique({ where: { id: formRow.createdById }, select: { type: true } }) : null;
+    const formImages = String((f.data as Record<string, unknown>).images ?? '').split(',').filter(Boolean);
+    const task = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: { notIn: ['COMPLETED', 'CANCELLED'] } } });
+    if (author && author.type !== 'CUSTOMER' && formImages.length && task) {
+      const res = await this.useImages(task.id, formImages, null).then((x) => `${x.images} image(s) from the private chat used as the listing images; the bot is creating the listing now.`).catch((e: Error) => `the images from the chat could not be used (${e.message}); upload them on the task in Admin → Task queue.`);
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `New Flipkart listing "${f.title || f.vertical}" (SKU ${f.sku || '-'}): keywords ready (${kw.length}); ${res}` } });
+      return;
+    }
     await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `New Flipkart listing "${f.title || f.vertical}" (SKU ${f.sku || '-'}): keywords are ready (${kw.length}). The images task is in Admin → Task queue; upload the images there and the bot creates the listing.` } });
+  }
+
+  /** Admin → Task queue: run the keyword research (and the chat-images rule) again for this listing. */
+  async redoPrep(taskId: string) {
+    const task = await this.db.task.findUnique({ where: { id: taskId } });
+    if (!task || task.stepKey !== 'listing_images' || !task.requestId) throw new NotFoundException('Listing images task not found');
+    await this.prepare(task.organizationId, task.requestId);
+    return { ok: true, keywords: (await this.pipelineKeywords(task.organizationId)).split(', ').filter(Boolean).length };
   }
 
   /** Admin → Task queue: the owner uploaded the listing images on the listing_images task. */
@@ -113,13 +150,19 @@ export class FlipkartListingService implements OnModuleInit {
     const task = await this.db.task.findUnique({ where: { id: taskId } });
     if (!task || task.stepKey !== 'listing_images' || !task.requestId) throw new NotFoundException('Listing images task not found');
     if (task.status === 'COMPLETED') throw new ConflictException('Images already uploaded for this listing');
+    return this.useImages(taskId, ids as string[], user);
+  }
+
+  private async useImages(taskId: string, ids: string[], user: AuthUser | null) {
+    const task = await this.db.task.findUniqueOrThrow({ where: { id: taskId } });
+    if (!task.requestId) throw new NotFoundException('Listing images task has no request');
     const docs = await this.db.document.findMany({ where: { id: { in: ids as string[] }, organizationId: task.organizationId } });
     if (docs.length !== ids.length) throw new BadRequestException('Some files do not belong to this client');
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: task.organizationId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
     if (pr && stepsOf('NEW_LISTING', 'FLIPKART_LISTING')[pr.stepIndex]?.key === 'images') await this.pipelines.teamAdvance(null, task.organizationId, pr.id, { fields: { images: (ids as string[]).join(',') } });
     const run = await this.start(null, task.requestId, ids as string[]);
-    await this.db.task.update({ where: { id: taskId }, data: { status: 'COMPLETED', assigneeId: user.id, evidence: { summary: `${ids.length} listing image(s) uploaded; bot started`, images: ids, portalRunId: run.id } as Prisma.InputJsonValue } });
-    await this.audit.log({ action: 'task.listing_images_uploaded', entity: 'Task', entityId: taskId, organizationId: task.organizationId, actor: user, after: { images: ids.length, portalRunId: run.id } });
+    await this.db.task.update({ where: { id: taskId }, data: { status: 'COMPLETED', ...(user ? { assigneeId: user.id } : {}), evidence: { summary: `${ids.length} listing image(s) uploaded; bot started`, images: ids, portalRunId: run.id } as Prisma.InputJsonValue } });
+    await this.audit.log({ action: 'task.listing_images_uploaded', entity: 'Task', entityId: taskId, organizationId: task.organizationId, actor: user ?? undefined, after: { images: ids.length, portalRunId: run.id } });
     return { ok: true, runId: run.id, images: ids.length };
   }
 
@@ -327,7 +370,8 @@ export class FlipkartListingService implements OnModuleInit {
       input.seen = rows.map((r) => `${TAB_NAME[r.tab]} · ${r.label}${r.required ? '*' : ''} [${r.kind}${r.unit ? ` ${r.unit}` : ''}${r.disabled ? ' locked' : ''}]`);
 
       // Plan: client form + answers, then the product name + description for what is left (once per field).
-      const { plan, problems } = fromClient(rows, f.data, input.answers ?? {});
+      const checkedKw = await this.pipelineKeywords(f.orgId);
+      const { plan, problems } = fromClient(rows, checkedKw ? { ...f.data, searchKeywords: checkedKw.split(', ').join('\n') } : f.data, input.answers ?? {});
       const earlier = input.plan ?? {};
       for (const [k, p] of Object.entries(earlier)) if (!plan.has(k) && p.source === 'description') plan.set(k, p);
       const asked = new Set((input.questions ?? []).map((q) => q.key));
@@ -338,7 +382,7 @@ export class FlipkartListingService implements OnModuleInit {
         const general: Record<string, unknown> = {};
         for (const k of ['keyFeatures', 'searchKeywords', 'manufacturingProcess', 'itemsIncluded', 'otherFeatures', 'otherDimensions']) general[k] = f.data[k];
         const kw = await this.pipelineKeywords(f.orgId);
-        if (kw && !general.searchKeywords) general.searchKeywords = kw;
+        if (kw) general.searchKeywords = kw; // checked + researched keywords win over the raw form list
         const res = await fromDescription(open, { vertical: f.vertical, brand: f.brand, title: f.title, description: f.description, general, usedModelNames: await this.usedModelNames(f.orgId, id) });
         await this.logCost(f.orgId, id, res.usage, 'listing details');
         for (const [k, p] of res.fill) plan.set(k, p);
@@ -487,7 +531,7 @@ export class FlipkartListingService implements OnModuleInit {
   private async pipelineKeywords(orgId: string) {
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING' }, orderBy: { createdAt: 'desc' } });
     const kw = (pr?.data as Record<string, string> | null)?.keywords;
-    return kw ? kw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30).join(', ') : '';
+    return kw && !/^no keyword/i.test(kw) ? kw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30).join(', ') : '';
   }
 
   private async saveState(id: string, input: RunState) { await this.db.portalRun.update({ where: { id }, data: { input: input as unknown as Prisma.InputJsonValue } }); }

@@ -162,6 +162,35 @@ export class CatalogFormsService {
     }
   }
 
+  /**
+   * SKU rule (owner, 14 Dec 2026): BRAND SIZE QTYxPACKS - N, e.g. "KOTONS XXL 40X1 - 4". N never repeats for the same
+   * base; it starts after this client's existing SKUs with that base, or at `start` (listings made before SOLLUNA).
+   */
+  async nextSku(orgId: string, base: string, start = 1) {
+    const b = base.replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 50);
+    const rows = await this.db.product.findMany({ where: { organizationId: orgId, sku: { startsWith: `${b} - ` } }, select: { sku: true } });
+    const used = rows.map((r) => Number(/ - (\d+)$/.exec(r.sku ?? '')?.[1])).filter((n) => Number.isFinite(n));
+    return `${b} - ${Math.max(start, used.length ? Math.max(...used) + 1 : 1)}`;
+  }
+
+  /** Change the SKU of a submitted new listing before the bot has sent it to the marketplace. */
+  async changeSku(orgId: string, requestId: string, sku: string) {
+    const sent = await this.db.portalRun.count({ where: { organizationId: orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['SUBMITTING', 'SUBMITTED', 'LIVE'] } } });
+    if (sent) throw new ConflictException('The listing was already sent to Flipkart; its SKU cannot change here');
+    const form = await this.db.catalogForm.findFirst({ where: { organizationId: orgId, requestId, kind: 'NEW_LISTING' }, orderBy: { createdAt: 'desc' } });
+    if (!form) throw new NotFoundException('No new listing form for this request');
+    const old = String((form.data as Record<string, unknown>).sellerSku ?? '');
+    if (await this.db.product.findFirst({ where: { organizationId: orgId, sku } })) throw new ConflictException(`SKU ${sku} is already used by another product`);
+    await this.db.catalogForm.update({ where: { id: form.id }, data: { data: { ...(form.data as object), sellerSku: sku } as Prisma.InputJsonValue, title: form.title.replace(old, sku) } });
+    await this.db.product.updateMany({ where: { organizationId: orgId, sku: old }, data: { sku } });
+    const req = await this.db.serviceRequest.findUnique({ where: { id: requestId } });
+    if (req) { const det = req.details as Record<string, unknown>; await this.db.serviceRequest.update({ where: { id: requestId }, data: { title: req.title.replace(old, sku), details: { ...det, sku, fields: { ...((det.fields as object) ?? {}), sellerSku: sku } } as Prisma.InputJsonValue } }); }
+    const tasks = await this.db.task.findMany({ where: { requestId, stepKey: 'listing_images' } });
+    for (const t of tasks) await this.db.task.update({ where: { id: t.id }, data: { requiredInputs: { ...((t.requiredInputs as object) ?? {}), sku } as Prisma.InputJsonValue } });
+    await this.audit.log({ action: 'catalog.sku_changed', entity: 'CatalogForm', entityId: form.id, organizationId: orgId, before: { sku: old }, after: { sku } });
+    return { old, sku };
+  }
+
   /** Image fields hold document ids: each must be this client's own uploaded image. */
   private async checkImages(user: AuthUser, def: ReturnType<typeof formFor>, data: Record<string, string | number>, errors: Record<string, string>) {
     for (const f of def.sections.flatMap((s) => s.fields).filter((x) => x.type === 'images')) {

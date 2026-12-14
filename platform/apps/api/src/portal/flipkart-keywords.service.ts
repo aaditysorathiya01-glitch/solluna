@@ -28,8 +28,8 @@ const OP = 'Selection_getSearchResultsTableDataV2';
 export interface Debranded { query: string; volume: number | null; volumeChange: number | null; ctr: number | null; products: string; from: string; ours: string; inspiredBy: { query: string; volume: number }[] }
 export async function splitBrands(queries: string[], ourBrand: string | null): Promise<Map<string, { brand: string | null; generic: string }>> {
   const out = new Map<string, { brand: string | null; generic: string }>();
-  for (let i = 0; i < queries.length; i += 150) {
-    const chunk = queries.slice(i, i + 150);
+  const ask = async (list: string[]) => { for (let i = 0; i < list.length; i += 150) {
+    const chunk = list.slice(i, i + 150);
     const system = 'You clean Indian e-commerce search keywords. For each keyword, find any BRAND or company name in it (e.g. stayfree, whisper, nua, sofy, everteen, carmesi, paree, plush, azah, lizol, harpic, colin, dettol). '
       + 'Size words (xl, xxl, xxxl), product words, materials, colours, counts and generic adjectives are NOT brands. '
       + `Our own brand is ${ourBrand ? `"${ourBrand}"` : 'unknown'}; our own brand is not "another brand" (return brand null for it). `
@@ -38,9 +38,12 @@ export async function splitBrands(queries: string[], ourBrand: string | null): P
     const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
     const arr = JSON.parse(text.slice(text.indexOf('['), text.lastIndexOf(']') + 1)) as { q: string; brand: string | null; generic: string }[];
     for (const a of arr) if (chunk.includes(a.q)) out.set(a.q, { brand: a.brand?.trim() || null, generic: String(a.generic ?? '').trim().toLowerCase() });
-  }
+  } };
+  await ask(queries);
   const missing = queries.filter((q) => !out.has(q));
-  if (missing.length) throw new Error(`Brand check skipped ${missing.length} keywords (e.g. "${missing[0]}"); list not sent so no other-brand keyword slips in.`);
+  if (missing.length) await ask(missing).catch(() => undefined);
+  // Still unchecked after a second try: treat as a brand keyword with nothing generic left, i.e. dropped (never listed unchecked).
+  for (const q of queries) if (!out.has(q)) out.set(q, { brand: 'unchecked', generic: '' });
   return out;
 }
 export function debrand(keep: Kw[], marks: Map<string, { brand: string | null; generic: string }>, ourBrand: string | null) {

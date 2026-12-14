@@ -150,7 +150,7 @@ export class PipelineService {
     await this.audit.log({ actor, action: 'pipeline.step', entity: 'PipelineRun', entityId: run.id, organizationId: run.organizationId, after: { step: step.key } });
     if (step.by === 'team') {
       for (const l of this.teamStepListeners) void l({ id: run.id, organizationId: run.organizationId, pipeline: run.pipeline, branch: run.branch }, step.key).catch(() => undefined);
-      await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `${PIPELINES[run.pipeline].title}: ${step.title}`, body: `${mpOf(run.branch)} — open the client's chat → Pipelines to do this step.` });
+      if (!step.auto) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `${PIPELINES[run.pipeline].title}: ${step.title}`, body: `${mpOf(run.branch)} — open the client's chat → Pipelines to do this step.` });
     }
     return `Next step: ${step.title} (${step.by === 'team' ? 'done by the SOLLUNA team' : 'with the client'}).`;
   }
