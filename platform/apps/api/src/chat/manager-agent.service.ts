@@ -538,6 +538,13 @@ export class ManagerAgentService implements OnModuleInit {
   • download_flipkart_reports: Flipkart Reports Centre (Orders, Settled Transactions, GSTR return, Sales, TDS) for a range of months, one file per month; months already downloaded are reused. "Last N months" means the N complete months before the current month.
   • download_flipkart_listing_file: Flipkart Seller Hub → Listings → Active → Downloads → Download Listing File, wait until Flipkart builds it, then download it here. Use it when the owner asks for the listing file / listing sheet / all listings of this client on Flipkart.
   • flipkart_keyword_research: Seller Hub → Growth → NXT Insights → Search Trends. Give a topic (e.g. "floor cleaner", "sanitary pad"); the bot searches it and reads the matching vertical's Top Searched, Low Competition and Trending lists, keeps every keyword with 1,000+ weekly searches, and sends the list with an Excel file here. Use it whenever the owner asks for keyword research or keywords for a product.
+  • sales_history: month-by-month orders, units, kept, returns %, cancellations, gross sale and top items from the saved P&L months.
+  • THINK LIKE AN ACCOUNT MANAGER when the owner asks why sales dropped / grew, what is wrong, or what to improve. Do the investigation yourself, several tools in a row, before answering:
+    1. sales_history: find the best month and the weak month(s); say which items fell.
+    2. Look for the cause, page by page (view_flipkart_page, one call per page): ads_campaigns (were ads running then and now?), offers (opted-in offers), listings and inventory (listings inactive or out of stock?), quality (rating / bad reviews), returns_insights and cancellation_insights, pricing (is our price above Flipkart's suggestion?), nxt_insights (is search demand for the category down?). If ad spend by month matters, run download_flipkart_ads_spend for the good and the weak month.
+    3. Compare good month vs weak month and name the most likely causes with the evidence (numbers, page, date). Separate what you saw from what you infer; never invent a number.
+    4. End with 3-5 concrete actions, highest impact first, and which ones need the client's approval (price, offers, ad budget, listing changes).
+    Tell the owner first in one line that you are checking (it takes a few minutes), then post the findings.
   • view_flipkart_page: open one Flipkart Seller Hub page of this client and read it (read only, the bot clicks nothing). Use it whenever the owner asks what is on a page, or to check numbers (listings, inventory, orders, returns, approvals, ads campaigns, offers, quality, insights, tickets). Pick the page key from FLIPKART SELLER HUB MAP. Pages marked 'bot never opens' (payments, wallet, loans) cannot be opened: say where they are and that the owner checks them by hand.
   • reply_flipkart_ticket: reply on a ticket that is already raised (see MARKETPLACE TICKETS), with a detailed message and the owner's files attached. When the owner asks to reply on a ticket with proof, write the strongest factual reply and run it at once; do not ask the owner to do it by hand.
   • stock: this client's stock balance (items, opening stock, low items). Flipkart To Dispatch orders are taken out every day at 1 PM IST and returns handed over are added at 4 PM IST; the client enters the opening stock once in Stock. Use stock_status to see it and stock_update_now (what: orders | returns) when the owner asks to update it now.
@@ -590,6 +597,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_update_now', description: "Update this client's stock from Flipkart now: what=orders takes out To Dispatch orders, what=returns adds back returns handed over. Each order/return counts once.", input_schema: { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string', enum: ['orders', 'returns'] } } } },
+      { name: 'sales_history', description: 'Month-by-month sales of this client from the saved P&L reports (orders, units, kept, returns %, cancellations, gross sale, top items).', input_schema: { type: 'object' as const, properties: {} } },
       { name: 'view_flipkart_page', description: 'Open one Flipkart Seller Hub page of this client (read only) and get its visible text. Takes about a minute.', input_schema: { type: 'object' as const, properties: { page: { type: 'string', enum: FLIPKART_PAGES.filter((p) => p.open).map((p) => p.key) } }, required: ['page'] } },
       { name: 'download_flipkart_listing_file', description: "Download this client's Flipkart Active listing file and post it in this owner chat (takes 2–10 minutes; the file arrives as a separate message).", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'download_flipkart_ads_spend', description: "Download this client's Flipkart ads spend report (PLA, Consolidated FSN), one CSV per month, and post them in this owner chat. Months as YYYY-MM, at most 12.", input_schema: { type: 'object', additionalProperties: false, required: ['from_month', 'to_month'], properties: { from_month: { type: 'string' }, to_month: { type: 'string' } } } },
@@ -599,8 +607,8 @@ ${chatText || '(no messages yet)'}`;
       { name: 'tell_client', description: 'Send one message to the client in Manager Chat Support. Only when the owner asked for it.', input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
     ];
     const client = new Anthropic();
-    for (let turn = 0; turn < 8; turn++) {
-      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 1500, system, tools, messages: turns });
+    for (let turn = 0; turn < 16; turn++) {
+      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 4000, system, tools, messages: turns });
       const text = res.content.filter((c): c is Anthropic.TextBlock => c.type === 'text').map((c) => c.text).join('\n').trim();
       const uses = res.content.filter((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
       if (!uses.length) return text || 'Theek hai.';
@@ -654,6 +662,9 @@ ${chatText || '(no messages yet)'}`;
           const job = this.ownerActions.get('reply_flipkart_ticket');
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, result: out.slice(0, 200) } });
+        } else if (u.name === 'sales_history') {
+          const job = this.ownerActions.get('sales_history');
+          out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
         } else if (u.name === 'view_flipkart_page') {
           const job = this.ownerActions.get('view_flipkart_page');
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';

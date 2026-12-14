@@ -113,6 +113,7 @@ export class StockService implements OnModuleInit {
       const r = runs.map((x) => `${(x.input as { what?: string }).what} ${x.status} ${x.updatedAt.toISOString().slice(0, 16)}${x.error ? `: ${x.error}` : ` (${(x.input as { applied?: number }).applied ?? 0} new)`}`);
       return `${lines.join('\n')}\nLast runs: ${r.join('; ') || 'none'}`;
     });
+    this.agent.ownerActions.set('sales_history', (orgId) => this.salesHistory(orgId));
     this.agent.ownerActions.set('stock_forecast', (orgId, input) => this.forecastText(orgId, Number((input as { months?: number })?.months ?? 1)));
     this.agent.stockForecast = (orgId, months) => this.forecastText(orgId, months);
     this.agent.stockForecastFile = (orgId, months, visibility) => this.forecastFile(orgId, months, visibility);
@@ -144,6 +145,33 @@ export class StockService implements OnModuleInit {
    * Flipkart + Amazon, averaged over the last `months` P&L months (latest report per marketplace and month, temporary
    * ones included); need next month = that average (rounded up), to buy = need − in stock, amount = to buy × Stock rate.
    */
+  /** Month by month sales from the saved P&L months (latest report per marketplace and month), for "why did sales drop". */
+  async salesHistory(orgId: string): Promise<string> {
+    const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE' }, orderBy: { createdAt: 'desc' }, select: { marketplace: true, periodMonth: true, lines: true, meta: true } });
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) { const k = `${r.marketplace}:${r.periodMonth.toISOString().slice(0, 7)}`; if (!latest.has(k)) latest.set(k, r); }
+    if (!latest.size) return 'No P&L months are saved for this client yet. Build them first with build_pl_report.';
+    const map = await this.mapping(orgId);
+    const out: string[] = ['Sales by month (from the saved P&L reports; units are single pieces; "kept" = delivered and not returned):'];
+    for (const r of [...latest.values()].sort((a, b) => a.periodMonth.getTime() - b.periodMonth.getTime())) {
+      const lines = (r.lines as StoredLine[] | null) ?? [];
+      const orders = new Set(lines.map((l) => l.oid)).size;
+      let units = 0, kept = 0, returned = 0, cancelled = 0, sale = 0, fees = 0;
+      const byItem = new Map<string, number>();
+      for (const l of lines) {
+        const pcs = l.q * (map(l.sku).packQty || 1);
+        units += pcs; sale += l.sale ?? 0; fees += l.fee ?? 0;
+        if (l.st === 'CANCELLED') cancelled += pcs;
+        else if (['RETURNED', 'RETURN_REQUESTED'].includes(l.st)) returned += pcs;
+        else if (l.del) { kept += pcs; const it = itemKey(map(l.sku).item) || l.sku; byItem.set(it, (byItem.get(it) ?? 0) + pcs); }
+      }
+      const top = [...byItem.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([i, q]) => `${i} ${q}`).join(', ');
+      const temp = (r.meta as { provisional?: unknown } | null)?.provisional ? ' (temporary)' : '';
+      out.push(`${r.periodMonth.toISOString().slice(0, 7)} ${r.marketplace}${temp}: ${orders} orders, ${units} units, kept ${kept}, returned ${returned} (${units ? Math.round((returned / units) * 100) : 0}%), cancelled ${cancelled}, gross sale Rs ${Math.round(sale).toLocaleString('en-IN')}, Flipkart fees Rs ${Math.round(Math.abs(fees)).toLocaleString('en-IN')}. Top kept items: ${top || '-'}`);
+    }
+    return out.join('\n');
+  }
+
   async forecast(orgId: string, months = 1) {
     const n = Math.min(Math.max(Math.round(months) || 1, 1), 6);
     const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE' }, orderBy: { createdAt: 'desc' }, select: { marketplace: true, periodMonth: true, lines: true, meta: true } });
