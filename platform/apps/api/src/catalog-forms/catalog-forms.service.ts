@@ -177,11 +177,16 @@ export class CatalogFormsService {
    * Owner, 14 Dec 2026: "create this template" in the private chat saves the client's latest Flipkart new listing
    * (form + the answers the bot used) as a named template; the SKU is left out (every listing gets its own).
    */
-  async templateFromLatest(staffId: string, orgId: string, name: string) {
+  async templateFromLatest(staffId: string, orgId: string, name: string, overrides: Record<string, string> = {}) {
     const form = await this.db.catalogForm.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING' }, orderBy: { createdAt: 'desc' } });
     if (!form) throw new NotFoundException('This client has no Flipkart new listing to copy yet');
     const run = await this.db.portalRun.findFirst({ where: { organizationId: orgId, requestId: form.requestId, kind: 'FLIPKART_NEW_LISTING' }, orderBy: { updatedAt: 'desc' } });
-    const answers = (run?.input as { answers?: Record<string, unknown> } | null)?.answers ?? {};
+    const answers: Record<string, unknown> = { ...((run?.input as { answers?: Record<string, unknown> } | null)?.answers ?? {}) };
+    // Owner corrections ("thickness 100 mm"): label → value, matched to the saved answer's field name.
+    for (const [label, value] of Object.entries(overrides)) {
+      const key = Object.keys(answers).find((k) => k.split(':').pop()!.trim().toLowerCase() === label.trim().toLowerCase());
+      if (key) answers[key] = { value: String(value).replace(/\s*mm$/i, '').trim() };
+    }
     const { sellerSku: _sku, ...data } = form.data as Record<string, unknown>;
     // The checked + researched keywords of that listing travel with the template: no new research per copy (owner).
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', createdAt: { lte: new Date(form.createdAt.getTime() + 60_000) } }, orderBy: { createdAt: 'desc' } });
