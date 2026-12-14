@@ -239,6 +239,11 @@ export class FlipkartListingService implements OnModuleInit {
     const f = await this.form(requestId);
     const busy = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING', 'READY', 'NEEDS_INFO'] } } });
     if (busy) throw new BadRequestException(`This listing already has a bot run (${busy.status}); continue that one`);
+    if (!images?.length) { // a retry keeps the listing images saved on the images task
+      const t = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: 'COMPLETED' }, orderBy: { updatedAt: 'desc' } });
+      const saved = (t?.evidence as { images?: string[] } | null)?.images;
+      if (saved?.length) images = saved;
+    }
     const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand }, ...(images?.length ? { images } : {}) } as Prisma.InputJsonValue } });
     await this.audit.log({ actor: user ?? undefined, action: 'portal_bot.new_listing_start', entity: 'PortalRun', entityId: run.id, organizationId: f.orgId, after: { requestId } });
     void this.execute(run.id, 'new').catch((e) => this.log.error(e));
@@ -557,7 +562,13 @@ export class FlipkartListingService implements OnModuleInit {
   private async suggest(page: Page, term: string) {
     const box = page.locator('input[placeholder^="Enter Product Name"]').first();
     // Tutorial popups ("Learn To Do Single Listing") open a moment late on a fresh profile: close and retry once.
-    await box.click({ timeout: 8_000 }).catch(async () => { await this.bot.dismissPopups(page); await page.waitForTimeout(1000); await box.click({ timeout: 15_000 }); });
+    for (let i = 0; ; i++) {
+      await this.bot.dismissPopups(page);
+      const ok = await box.click({ timeout: 8_000 }).then(() => true).catch(() => false);
+      if (ok) break;
+      if (i === 3) await box.click({ timeout: 15_000 }); // throws with the real reason
+      await page.waitForTimeout(2000);
+    }
     const t = term.slice(0, 40).trim();
     try {
       await box.fill(t.slice(0, -1), { timeout: 10_000 });

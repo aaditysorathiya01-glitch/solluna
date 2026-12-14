@@ -518,7 +518,13 @@ export class PortalBotService {
     await page.locator('#moe-dontallow_button').click(quick).catch(() => undefined);
     // "New Listings Page! What are its benefits?" ignores Escape; its only button closes the tour (no setting changes).
     if (await page.getByText('What are its benefits?').isVisible().catch(() => false)) await page.getByRole('button', { name: 'View the new page' }).click(quick).catch(() => undefined);
-    if (await page.getByText('Learn To Do Single Listing').isVisible().catch(() => false)) await page.getByRole('button', { name: 'Close' }).last().click(quick).catch(() => undefined);
+    // "Learn To Do Single Listing" (a YouTube video card): its blue Close button, else the ×, else Escape.
+    for (let i = 0; i < 3 && await page.getByText('Learn To Do Single Listing').first().isVisible().catch(() => false); i++) {
+      const ok = await page.locator('button:has-text("Close")').last().click({ timeout: 2000, force: true }).then(() => true).catch(() => false)
+        || await page.getByText('Learn To Do Single Listing').first().locator('xpath=ancestor::*[.//button][1]//button').first().click({ timeout: 2000, force: true }).then(() => true).catch(() => false);
+      if (!ok) await page.keyboard.press('Escape').catch(() => undefined);
+      await page.waitForTimeout(800);
+    }
     // "A new way to add your variants!" (product details page): an info card with one Continue button.
     if (await page.getByText('A new way to add your variants').isVisible().catch(() => false)) await page.getByRole('button', { name: 'Continue' }).last().click(quick).catch(() => undefined);
   }
