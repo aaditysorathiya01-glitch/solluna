@@ -286,7 +286,9 @@ export class FlipkartListingService implements OnModuleInit {
   async approve(user: AuthUser, runId: string) {
     const run = await this.db.portalRun.findUnique({ where: { id: runId } });
     if (!run || run.kind !== 'FLIPKART_NEW_LISTING') throw new NotFoundException('Run not found');
-    if (run.status !== 'READY') throw new BadRequestException(`Only a READY listing can be approved (this one is ${run.status})`);
+    const st = run.input as { draftUrl?: string; questions?: unknown[] };
+    const qcRetry = run.status === 'FAILED' && !!st.draftUrl && !(st.questions ?? []).length; // failed at Send to QC: try again
+    if (run.status !== 'READY' && !qcRetry) throw new BadRequestException(`Only a READY listing can be approved (this one is ${run.status})`);
     await this.db.portalRun.update({ where: { id: runId }, data: { status: 'SUBMITTING', approvedById: user.id, error: null } });
     await this.audit.log({ actor: user, action: 'portal_bot.new_listing_approved', entity: 'PortalRun', entityId: runId, organizationId: run.organizationId, after: { requestId: run.requestId } });
     void this.sendToQc(runId, user).catch((e) => this.log.error(e));
