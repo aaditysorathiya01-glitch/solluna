@@ -180,10 +180,10 @@ export function uniqueModelName(name: string, used: string[], sku: string) {
 }
 
 /** Owner, 14 Dec 2026: Haiku makes each copy's model name: the same name, slightly different, never one already used. */
-export async function variantModelName(base: string, used: string[], product: string) {
+export async function variantModelName(base: string, used: string[], product: string, details = '') {
   const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 60,
-    system: 'You write one Flipkart "Model Name" for a seller. Keep the given name almost the same and make it slightly different (reorder words, add or swap one small true detail from the product name such as size, count, pack, use or a word like "Pads"/"Napkins"). Never use the brand name. Never equal any name in the used list (case-insensitive). At most 60 characters. Reply with the name only.',
-    messages: [{ role: 'user', content: `Base model name: ${base}\nProduct: ${product}\nAlready used (never repeat):\n${used.slice(0, 80).join('\n') || '-'}` }] });
+    system: 'You write one Flipkart "Model Name" for a seller. Keep the given name almost the same and make it slightly different (reorder words, add or swap one small true detail taken from the product name, description or key features, such as size, count, pack, use, technology, material or a feature like "Leak Lock Gel", "Maxi Cottony", "Day & Night"). Never use the brand name. Never equal any name in the used list (case-insensitive). At most 60 characters. Reply with the name only.',
+    messages: [{ role: 'user', content: `Base model name: ${base}\nProduct: ${product}\n${details ? `Description and key features (details you may use):\n${details.slice(0, 2500)}\n` : ''}Already used (never repeat):\n${used.slice(0, 80).join('\n') || '-'}` }] });
   const name = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').split('\n')[0].replace(/^["']|["']$/g, '').trim();
   return { name: name || base, usage: res.usage };
 }
