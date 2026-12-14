@@ -83,7 +83,7 @@ export class ManagerAgentService implements OnModuleInit {
     private readonly chat: ChatService,
     private readonly pipelines: PipelineService,
     private readonly storage: StorageService,
-    forms: CatalogFormsService,
+    private readonly forms: CatalogFormsService,
   ) {
     // Listings & Mapping form submitted: assign the task to the client's manager, move the pipeline to the team step,
     // and let the manager acknowledge it in chat (owner, 19 Nov 2026).
@@ -97,7 +97,9 @@ export class ManagerAgentService implements OnModuleInit {
         await this.pipelines.save(e.orgId, pipeline, e.marketplace, field, 'yes').catch(() => undefined); // a run that was already waiting for the form
         await this.pipelines.next(e.orgId, pipeline, e.marketplace);
       } catch { /* already at the team step */ }
-      await this.enqueue(e.orgId, `The client submitted the ${e.marketplace === 'FLIPKART' ? 'Flipkart' : 'Amazon'} ${e.kind === 'MAPPING' ? 'mapping' : 'new listing'} form (${e.title}). Acknowledge it in one or two lines: the team is working on it and you will update them.`);
+      await this.enqueue(e.orgId, e.byStaff
+        ? `SOLLUNA filled the ${e.marketplace === 'FLIPKART' ? 'Flipkart' : 'Amazon'} ${e.kind === 'MAPPING' ? 'mapping' : 'new listing'} form for the client (${e.title}). Tell the client in one or two lines that we have started their listing and will update them.`
+        : `The client submitted the ${e.marketplace === 'FLIPKART' ? 'Flipkart' : 'Amazon'} ${e.kind === 'MAPPING' ? 'mapping' : 'new listing'} form (${e.title}). Acknowledge it in one or two lines: the team is working on it and you will update them.`);
     });
     // OTP / password capture runs first and always (even when automatic replies are off), then the reply is queued.
     chat.clientMessageListeners.push((orgId, body) => this.pipelines.capture(orgId, body));
@@ -544,6 +546,7 @@ export class ManagerAgentService implements OnModuleInit {
   • download_flipkart_reports: Flipkart Reports Centre (Orders, Settled Transactions, GSTR return, Sales, TDS) for a range of months, one file per month; months already downloaded are reused. "Last N months" means the N complete months before the current month.
   • download_flipkart_listing_file: Flipkart Seller Hub → Listings → Active → Downloads → Download Listing File, wait until Flipkart builds it, then download it here. Use it when the owner asks for the listing file / listing sheet / all listings of this client on Flipkart.
   • flipkart_keyword_research: Seller Hub → Growth → NXT Insights → Search Trends. Give a topic (e.g. "floor cleaner", "sanitary pad"); the bot searches it and reads the matching vertical's Top Searched, Low Competition and Trending lists, keeps every keyword with 1,000+ weekly searches, and sends the list with an Excel file here. Use it whenever the owner asks for keyword research or keywords for a product.
+  • fill_listing_form: when the owner gives a product's details here and asks for a new Flipkart listing ("ye product ki details hain, listing bana do"), YOU fill the client's new listing form with fill_listing_form. Map the owner's details to the field keys; never invent a value. Optional fields the owner did not give stay blank (SOLLUNA fills them later). If required fields or the 3 product photos are missing, ask the owner for exactly those in one short list, then call it again with everything. Photos the owner attaches for this are the client's product photos (use_chat_images=true). After it is submitted, tell the owner: keywords next, then the images task in Admin → Task queue.
   • save_listing_images: Flipkart new listing pipeline (owner, 14 Dec 2026): the bot researches keywords, the OWNER makes the listing images, the bot creates the listing, sends it to QC and reads the QC result. When the owner uploads images here and says they are for the listing (listing images / new listing photos), run save_listing_images at once; it saves every image the owner uploaded in the last 6 hours, in upload order, and starts the bot.
   • sales_history: month-by-month orders, units, kept, returns %, cancellations, gross sale and top items from the saved P&L months.
   • THINK LIKE AN ACCOUNT MANAGER when the owner asks why sales dropped / grew, what is wrong, or what to improve. Do the investigation yourself, several tools in a row, before answering:
@@ -604,6 +607,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_update_now', description: "Update this client's stock from Flipkart now: what=orders takes out To Dispatch orders, what=returns adds back returns handed over. Each order/return counts once.", input_schema: { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string', enum: ['orders', 'returns'] } } } },
+      { name: 'fill_listing_form', description: `Fill and submit this client's NEW LISTING form from the details the owner gave in this chat (owner, 14 Dec 2026), exactly as if the client submitted it: same checks, plan quota and pipeline (keywords, images task in the Task queue, bot creates the listing and sends it to QC). Use the owner's own words and files only; never invent a value (MRP, price, HSN, GST, stock, dimensions, weight, manufacturer, brand). Product photos: the images the owner attached in this chat in the last 6 hours, in upload order (use_chat_images=true). If the tool returns fieldErrors, ask the owner only for those fields, then call it again with everything. Flipkart form fields:\n${CatalogFormsService.formText('FLIPKART', 'NEW_LISTING')}`, input_schema: { type: 'object', additionalProperties: false, required: ['marketplace', 'fields'], properties: { marketplace: { type: 'string', enum: ['FLIPKART'] }, fields: { type: 'object', description: 'field key → value, keys exactly as listed; list fields as one value per line' }, use_chat_images: { type: 'boolean' } } } },
       { name: 'save_listing_images', description: 'Save the images the owner uploaded in this chat (last 6 hours, upload order) as the Flipkart new listing images and start the listing bot.', input_schema: { type: 'object' as const, properties: {} } },
       { name: 'sales_history', description: 'Month-by-month sales of this client from the saved P&L reports (orders, units, kept, returns %, cancellations, gross sale, top items).', input_schema: { type: 'object' as const, properties: {} } },
       { name: 'view_flipkart_page', description: 'Open one Flipkart Seller Hub page of this client (read only) and get its visible text. Takes about a minute.', input_schema: { type: 'object' as const, properties: { page: { type: 'string', enum: FLIPKART_PAGES.filter((p) => p.open).map((p) => p.key) } }, required: ['page'] } },
@@ -676,6 +680,22 @@ ${chatText || '(no messages yet)'}`;
           const job = this.ownerActions.get('reply_flipkart_ticket');
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, result: out.slice(0, 200) } });
+        } else if (u.name === 'fill_listing_form') {
+          const f = u.input as { marketplace: 'FLIPKART'; fields?: Record<string, unknown>; use_chat_images?: boolean };
+          const owner = await this.db.ownerMessage.findFirst({ where: { organizationId: orgId, sender: 'OWNER', authorId: { not: null } }, orderBy: { createdAt: 'desc' }, select: { authorId: true } });
+          const imgs: string[] = [];
+          if (f.use_chat_images) {
+            const msgs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, sender: 'OWNER', createdAt: { gt: new Date(Date.now() - 6 * 3_600_000) } }, orderBy: { createdAt: 'asc' } });
+            for (const m of msgs) for (const a of ((m.attachments as { id: string; mimeType?: string }[] | null) ?? [])) if (/^image\//.test(a.mimeType ?? '') && !imgs.includes(a.id)) imgs.push(a.id);
+          }
+          if (!owner?.authorId) out = 'Cannot tell which SOLLUNA staff member is asking; the form was not submitted.';
+          else {
+            const r = await this.forms.submitForClient(owner.authorId, orgId, 'FLIPKART', 'NEW_LISTING', { ...(f.fields ?? {}) }, imgs);
+            out = r.ok
+              ? `Submitted the Flipkart new listing form for the client (request ${r.requestId}, ${r.entitlement === 'ALLOWED' ? 'within the plan' : r.entitlement}). Next: the bot researches keywords, then the "Make listing images" task appears in Admin → Task queue; after the images are uploaded the bot creates the listing and sends it to QC.`
+              : 'fieldErrors' in r && r.fieldErrors ? `Not submitted. Ask the owner only for these: ${Object.entries(r.fieldErrors).map(([k, v]) => `${k}: ${v}`).join('; ')}` : `Not submitted: ${'error' in r ? r.error : 'unknown error'}`;
+            await this.audit.log({ action: 'owner_chat.listing_form', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { ok: r.ok, images: imgs.length, result: out.slice(0, 300) } });
+          }
         } else if (u.name === 'save_listing_images') {
           const job = this.ownerActions.get('listing_images');
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';

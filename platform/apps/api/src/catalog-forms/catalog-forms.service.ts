@@ -28,7 +28,7 @@ const productName = (d: Record<string, string | number>) => {
 @Injectable()
 export class CatalogFormsService {
   /** Run after a form is submitted (wired by the manager agent). */
-  readonly submittedListeners: ((e: { orgId: string; marketplace: 'FLIPKART' | 'AMAZON'; kind: 'MAPPING' | 'NEW_LISTING'; title: string; requestId: string }) => Promise<unknown>)[] = [];
+  readonly submittedListeners: ((e: { orgId: string; marketplace: 'FLIPKART' | 'AMAZON'; kind: 'MAPPING' | 'NEW_LISTING'; title: string; requestId: string; byStaff?: boolean }) => Promise<unknown>)[] = [];
   /** Run after the client answers "Information needed" on a new listing (the listing bot continues). */
   readonly infoListeners: ((runId: string) => Promise<unknown>)[] = [];
   constructor(private readonly db: PrismaService, private readonly catalog: CatalogService, private readonly audit: AuditService) {}
@@ -128,8 +128,38 @@ export class CatalogFormsService {
     await this.audit.log({ actor: user, action: 'catalog.form_submitted', entity: 'CatalogForm', entityId: form.id, after: { marketplace: d.marketplace, kind: d.kind, requestId: request.id } });
     const template = d.saveTemplateAs ? await this.saveTemplate(user, { marketplace: d.marketplace, kind: d.kind, name: d.saveTemplateAs, data: d.data }) : null;
     // The client's manager takes it from here: task assigned, pipeline moved to the team step, chat acknowledgement.
-    for (const l of this.submittedListeners) await l({ orgId: user.organizationId!, marketplace: d.marketplace, kind: d.kind, title, requestId }).catch(() => undefined);
+    for (const l of this.submittedListeners) await l({ orgId: user.organizationId!, marketplace: d.marketplace, kind: d.kind, title, requestId, byStaff: user.type !== 'CUSTOMER' }).catch(() => undefined);
     return { id: form.id, request, template };
+  }
+
+  /** The fields of a form as plain text, for the manager (owner chat) to know what to collect. */
+  static formText(mp: Marketplace, kind: FormKind) {
+    return formFor(mp, kind).sections.map((sec) => `${sec.title}:\n` + sec.fields.map((f) => `- ${f.key} (${f.label}; ${f.type}${f.required ? ', REQUIRED' : ''}${f.options ? `; one of: ${f.options.join(' | ')}` : ''}${f.unit ? `; unit ${f.unit}` : ''}${f.blankAs !== undefined ? `; blank = ${f.blankAs}` : ''}${f.autoSku ? '; blank = SOLLUNA makes a SKU' : ''}${f.type === 'images' ? `; ${f.minItems ?? 1}-${f.maxItems ?? 5} photos` : ''})`).join('\n')).join('\n');
+  }
+
+  /**
+   * Owner, 14 Dec 2026: the owner gives the product details in the private manager chat and the manager fills the
+   * client's form. Same validation, quota and pipeline as the client's own submit; the actor is the staff member.
+   */
+  async submitForClient(staffId: string, orgId: string, marketplace: Marketplace, kind: FormKind, data: Record<string, unknown>, imageIds: string[]) {
+    const staff = await this.db.user.findUnique({ where: { id: staffId } });
+    if (!staff || staff.type === 'CUSTOMER') throw new BadRequestException('Only SOLLUNA staff can fill a form for a client');
+    const actor: AuthUser = { id: staff.id, type: staff.type, staffRole: staff.staffRole, organizationId: orgId, email: staff.email, name: staff.name };
+    const def = formFor(marketplace, kind);
+    const imgField = def.sections.flatMap((x) => x.fields).find((f) => f.type === 'images');
+    if (imgField && imageIds.length) {
+      const ok = await this.db.document.findMany({ where: { id: { in: imageIds }, organizationId: orgId, deletedAt: null, mimeType: { startsWith: 'image/' } }, select: { id: true } });
+      await this.db.document.updateMany({ where: { id: { in: ok.map((x) => x.id) } }, data: { kind: 'LISTING_ASSETS' } });
+      data[imgField.key] = imageIds.filter((id) => ok.some((x) => x.id === id)).slice(0, imgField.maxItems ?? 5).join(',');
+    }
+    try {
+      const r = await this.submit(actor, { marketplace, kind, data });
+      return { ok: true as const, requestId: r.request.id, status: r.request.status, entitlement: r.request.entitlement };
+    } catch (e) {
+      const body = (e as { getResponse?: () => unknown }).getResponse?.() as { fieldErrors?: Record<string, string>; message?: unknown } | undefined;
+      if (body?.fieldErrors) return { ok: false as const, fieldErrors: body.fieldErrors };
+      return { ok: false as const, error: (e as Error).message };
+    }
   }
 
   /** Image fields hold document ids: each must be this client's own uploaded image. */
