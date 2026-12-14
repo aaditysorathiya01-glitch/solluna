@@ -514,11 +514,17 @@ export class ManagerAgentService implements OnModuleInit {
       this.db.ownerMessage.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 40 }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] }, status: { in: ['SUBMITTED', 'LIVE'] } }, orderBy: { createdAt: 'desc' }, take: 10, select: { kind: true, createdAt: true, input: true } }),
     ]);
+    // Replies the bot posted and confirmed on Flipkart (later than any failed attempt's alert).
+    const replies = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY' }, orderBy: { createdAt: 'desc' }, take: 20, select: { status: true, createdAt: true, input: true } });
+    const replyNote = (id?: string) => {
+      const ok = replies.find((r) => r.status === 'DONE' && (r.input as { ticketId?: string } | null)?.ticketId === id);
+      return ok ? ` | OUR REPLY WAS SENT AND CONFIRMED ON FLIPKART on ${ok.createdAt.toISOString().slice(0, 16)} UTC (older failed-attempt alerts are out of date)` : '';
+    };
     // Marketplace tickets already raised (source of truth; older alerts in this chat may be out of date).
     const ticketText = ticketRuns.map((t) => {
       const i = t.input as { values?: { subject?: string }; track?: { ticketId?: string; status?: string; thread?: { from: string; text: string }[] } };
       const last = i.track?.thread?.[i.track.thread.length - 1];
-      return `- ${t.kind === 'AMAZON_TICKET' ? 'Amazon case' : 'Flipkart ticket'} ${i.track?.ticketId ?? '(no ID)'} raised ${t.createdAt.toISOString().slice(0, 10)}, status ${i.track?.status ?? 'Open'}: ${i.values?.subject ?? ''}${last ? ` | last message from ${last.from}: ${last.text.slice(0, 200)}` : ''}`;
+      return `- ${t.kind === 'AMAZON_TICKET' ? 'Amazon case' : 'Flipkart ticket'} ${i.track?.ticketId ?? '(no ID)'}${replyNote(i.track?.ticketId)} raised ${t.createdAt.toISOString().slice(0, 10)}, status ${i.track?.status ?? 'Open'}: ${i.values?.subject ?? ''}${last ? ` | last message from ${last.from}: ${last.text.slice(0, 200)}` : ''}`;
     }).join('\n');
     const chatText = clientChat.reverse().map((m) => `[${m.createdAt.toISOString().slice(0, 16)}] ${m.isInternalNote ? 'INTERNAL NOTE' : m.senderType === 'CUSTOMER' ? 'CLIENT' : 'SOLLUNA'}: ${m.body.slice(0, 600)}`).join('\n');
     const first = a.manager.name.split(' ')[0];
