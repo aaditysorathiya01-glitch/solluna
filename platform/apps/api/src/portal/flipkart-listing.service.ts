@@ -6,11 +6,13 @@ import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.service';
 import type { AuthUser } from '../auth/auth.types';
+import { FlipkartKeywordsService } from './flipkart-keywords.service';
 import { PortalBotService } from './portal-bot.service';
 import { StorageService } from '../documents/storage.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
+import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
 import { fromClient, fromDescription, question, rowKey, type Planned, type Question } from './fk-listing-plan';
 
@@ -37,7 +39,7 @@ export interface BrandCheck { status: BrandStatus; message: string; similarTo?: 
 /** What a new listing run remembers between steps (PortalRun.input). */
 export interface RunState {
   mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
-  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
+  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
   plan?: Record<string, Planned>; described?: string[]; seen?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
@@ -51,6 +53,7 @@ export class FlipkartListingService implements OnModuleInit {
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService,
     private readonly storage: StorageService, private readonly dispatch: DispatcherService, private readonly forms: CatalogFormsService, private readonly pipelines: PipelineService,
+    private readonly keywords: FlipkartKeywordsService,
   ) {}
 
   private async form(requestId: string) {
@@ -65,8 +68,12 @@ export class FlipkartListingService implements OnModuleInit {
   onModuleInit() {
     this.forms.submittedListeners.push(async (e) => {
       if (e.kind !== 'NEW_LISTING' || e.marketplace !== 'FLIPKART' || !this.bot.configured || process.env.PORTAL_BOT_NEW_LISTING === 'off') return;
-      await this.start(null, e.requestId).catch((err) => this.log.warn(`auto new listing ${e.requestId}: ${(err as Error).message}`));
+      // Owner, 14 Dec 2026: the bot researches keywords, the owner makes the images, then the bot does the rest.
+      void this.prepare(e.orgId, e.requestId).catch((err) => this.log.warn(`new listing keywords ${e.requestId}: ${(err as Error).message}`));
     });
+    this.agent.ownerActions.set('listing_images', (orgId) => this.imagesFromOwner(orgId));
+    // QC result: twice a day (10 AM and 6 PM IST, like tickets) for listings sent to QC.
+    setInterval(() => { void this.qcTick().catch((e) => this.log.warn(`qc tick: ${(e as Error).message}`)); }, 10 * 60_000).unref();
     // The client answered "Information needed": the bot continues on the same Flipkart draft.
     this.forms.infoListeners.push(async (runId) => { if (!this.bot.configured) return; void this.execute(runId, 'resume').catch((e) => this.log.error(e)); });
   }
@@ -76,11 +83,86 @@ export class FlipkartListingService implements OnModuleInit {
    * then the product name + description) → Save. Ends READY (admin approves before Send to QC) or NEEDS_INFO (the client
    * is asked on the Listings page). Nothing reaches Flipkart QC without the admin's approval.
    */
-  async start(user: AuthUser | null, requestId: string) {
+  /** Step 2 of the pipeline: Flipkart keywords for the product, then the owner is asked for the images. */
+  private async prepare(orgId: string, requestId: string) {
+    const f = await this.form(requestId);
+    const topic = (f.vertical || f.title).replace(/[^\w\s&-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const kw = topic.length >= 2 ? await this.keywords.run(orgId, topic, false) : [];
+    const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
+    if (pr && pr.stepIndex === 1) {
+      await this.pipelines.teamAdvance(null, orgId, pr.id, { fields: { keywords: kw.length ? kw.slice(0, 100).join(', ') : `no keyword with 1,000+ weekly searches for "${topic}"` } }).catch((e) => this.log.warn(`keywords advance: ${(e as Error).message}`));
+    }
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `New Flipkart listing "${f.title || f.vertical}" (SKU ${f.sku || '-'}): keywords are ready (${kw.length} from Search Trends, no other brand). Please make the listing images, upload them in this chat and tell me they are the listing images. The bot then creates the listing and sends it to QC.` } });
+  }
+
+  /** Owner uploaded the listing images in the private chat: save them on the pipeline and start the bot. */
+  async imagesFromOwner(orgId: string): Promise<string> {
+    const msgs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, sender: 'OWNER', createdAt: { gt: new Date(Date.now() - 6 * 3_600_000) } }, orderBy: { createdAt: 'asc' } });
+    const ids: string[] = [];
+    for (const m of msgs) for (const a of ((m.attachments as { id: string; mimeType?: string }[] | null) ?? [])) if (/^image\//.test(a.mimeType ?? '') && !ids.includes(a.id)) ids.push(a.id);
+    if (!ids.length) return 'No images found in this chat in the last 6 hours. Ask the owner to upload the listing images here.';
+    const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
+    if (!pr) return 'There is no open Flipkart new listing for this client.';
+    const form = await this.db.catalogForm.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', createdAt: { gte: pr.createdAt } }, orderBy: { createdAt: 'desc' } });
+    if (!form?.requestId) return 'The client has not submitted the Flipkart new listing form yet.';
+    if (pr.stepIndex === 2) await this.pipelines.teamAdvance(null, orgId, pr.id, { fields: { images: ids.join(',') } });
+    const run = await this.start(null, form.requestId, ids).catch((e: Error) => ({ error: e.message }));
+    if ('error' in run) return `Images saved (${ids.length}), but the bot did not start: ${run.error}`;
+    return `${ids.length} image(s) saved in the order uploaded. The bot is creating the Flipkart listing now and sends it to QC when every field is filled; questions for the client come in the client chat.`;
+  }
+
+  /** Twice a day: read Flipkart's QC result for every listing the bot sent to QC. */
+  private async qcTick() {
+    const ist = new Date(Date.now() + 330 * 60_000);
+    const hm = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    if (!((hm >= 600 && hm < 610) || (hm >= 1080 && hm < 1090)) || !this.bot.configured) return;
+    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'SUBMITTED' }, take: 20 });
+    for (const run of runs) await this.checkQc(run.id).catch((e) => this.log.warn(`qc ${run.id}: ${(e as Error).message}`));
+  }
+
+  /** Open Listings → Add New Listings (listings in progress), find the SKU and read its QC state. Read only. */
+  async checkQc(id: string) {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
+    const input = run.input as unknown as RunState;
+    const sku = input.sku;
+    const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
+    const page = opened.holder.page;
+    try {
+      await this.bot.flipkartLogin(page, run.organizationId);
+      const read = async (url: string) => { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 }); await page.waitForTimeout(9000); await this.bot.dismissPopups(page); return (await page.locator('body').innerText().catch(() => '')).replace(/[ \t]+/g, ' '); };
+      const progress = await read('https://seller.flipkart.com/index.html#dashboard/listingsInProgress');
+      const active = await read(`https://seller.flipkart.com/index.html#dashboard/listings-management?listingState=ACTIVE&search=${encodeURIComponent(sku)}`);
+      const ask = `Seller SKU: ${sku}\nFlipkart request: ${input.fkRequestId ?? '-'}\n\nPAGE 1 (Add New Listings / in progress):\n${progress.slice(0, 7000)}\n\nPAGE 2 (My Listings, Active, searched for the SKU):\n${active.slice(0, 5000)}`;
+      const client = new Anthropic();
+      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 400, system: 'You read Flipkart Seller Hub pages. Find the listing with this seller SKU (or request id). Answer only JSON: {"state":"LIVE"|"REJECTED"|"IN_QC"|"NOT_FOUND","reason":"Flipkart\'s own words for a rejection or error, else empty"}. LIVE only if the SKU is shown as active / QC passed. REJECTED for QC failed, rejected or a listing error. Never guess.', messages: [{ role: 'user', content: ask }] });
+      const txt = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+      const j = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1)) as { state: string; reason?: string };
+      input.qcChecks = (input.qcChecks ?? 0) + 1;
+      const png = await page.screenshot({ type: 'png' }).catch(() => null);
+      const shots = [...((run.shots as { step: string; png: string }[] | null) ?? []), ...(png ? [{ step: `QC check ${input.qcChecks}: ${j.state}`, png: png.toString('base64') }] : [])].slice(-12);
+      if (j.state === 'LIVE' || j.state === 'REJECTED') {
+        const live = j.state === 'LIVE';
+        await this.db.portalRun.update({ where: { id }, data: { status: live ? 'LIVE' : 'FAILED', error: live ? null : `Flipkart QC: ${j.reason || 'rejected'}`, input: input as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } });
+        const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: run.organizationId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
+        if (pr && stepsOf('NEW_LISTING', 'FLIPKART_LISTING')[pr.stepIndex]?.key === 'live') await this.pipelines.teamAdvance(null, run.organizationId, pr.id, { fields: { outcome: live ? 'LIVE' : 'ISSUE', issue: live ? '' : (j.reason || 'rejected by Flipkart QC') } }).catch((e) => this.log.warn(`qc advance: ${(e as Error).message}`));
+        for (const l of this.pipelines.clientTurnListeners) await l(run.organizationId, live
+          ? `Flipkart QC passed: the new listing (SKU ${sku}) is live on Flipkart. Tell the client.`
+          : `Flipkart QC rejected the new listing (SKU ${sku}): ${j.reason || 'no reason shown'}. Tell the client simply what Flipkart said; SOLLUNA fixes it and sends it again.`);
+        if (!live) await this.db.ownerMessage.create({ data: { organizationId: run.organizationId, sender: 'MANAGER', kind: 'alert', body: `Flipkart QC rejected the new listing SKU ${sku}: ${j.reason || 'no reason shown'}. Screenshot in Admin → Portal bot.` } });
+        await this.audit.log({ action: 'portal_bot.new_listing_qc', entity: 'PortalRun', entityId: id, organizationId: run.organizationId, after: { state: j.state, reason: j.reason } });
+      } else {
+        await this.db.portalRun.update({ where: { id }, data: { input: input as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } });
+        if (input.qcChecks === 14) await this.db.ownerMessage.create({ data: { organizationId: run.organizationId, sender: 'MANAGER', kind: 'alert', body: `New listing SKU ${sku}: no Flipkart QC result after 7 days (bot sees: ${j.state}). Please check Listings → Add New Listings.` } });
+      }
+      return j;
+    } finally { await opened.close(); }
+  }
+
+  async start(user: AuthUser | null, requestId: string, images?: string[]) {
     const f = await this.form(requestId);
     const busy = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING', 'READY', 'NEEDS_INFO'] } } });
     if (busy) throw new BadRequestException(`This listing already has a bot run (${busy.status}); continue that one`);
-    const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand } } as Prisma.InputJsonValue } });
+    const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand }, ...(images?.length ? { images } : {}) } as Prisma.InputJsonValue } });
     await this.audit.log({ actor: user ?? undefined, action: 'portal_bot.new_listing_start', entity: 'PortalRun', entityId: run.id, organizationId: f.orgId, after: { requestId } });
     void this.execute(run.id, 'new').catch((e) => this.log.error(e));
     return { id: run.id, status: run.status };
@@ -186,7 +268,7 @@ export class FlipkartListingService implements OnModuleInit {
 
       // Photos (once per draft): the client's images in their order, WebP converted to JPG in the browser.
       if (!input.imagesDone) {
-        const ids = String(f.data.images ?? '').split(',').filter(Boolean);
+        const ids = input.images?.length ? input.images : String(f.data.images ?? '').split(',').filter(Boolean);
         const docs = ids.length ? await this.db.document.findMany({ where: { id: { in: ids }, organizationId: f.orgId, deletedAt: null } }) : [];
         const files: { name: string; mimeType: string; buffer: Buffer }[] = [];
         for (const docId of ids) {
@@ -286,6 +368,11 @@ export class FlipkartListingService implements OnModuleInit {
         error: questions.length ? `Waiting for the client: ${questions.length} detail${questions.length > 1 ? 's' : ''} needed` : 'Filled and saved as a draft. Approve to Send to QC.',
       } });
       if (questions.length) { if (f.requestId) await this.askClient(f.orgId, f.title, questions); }
+      // Owner, 14 Dec 2026: everything filled → the bot sends it to QC itself (PORTAL_BOT_LISTING_REVIEW=on restores the approval).
+      else if (f.requestId && !input.tryOnly && process.env.PORTAL_BOT_LISTING_REVIEW !== 'on') {
+        await this.db.portalRun.update({ where: { id }, data: { status: 'SUBMITTING' } });
+        void this.sendToQc(id, null).catch((e) => this.log.error(e));
+      }
       else await this.dispatch.notifyStaff({ roles: ['SUPER_ADMIN', 'OPERATIONS_MANAGER'], organizationId: f.orgId, type: 'portal_bot.ready', title: 'New listing ready for approval', body: `${f.title}: every Flipkart field is filled and saved as a draft. Check it in Admin → Portal bot and approve to Send to QC.` });
     } catch (e) {
       const png = current ? await current.screenshot({ type: 'png' }).catch(() => null) : null;
@@ -296,7 +383,7 @@ export class FlipkartListingService implements OnModuleInit {
   }
 
   /** Approved: open the draft, make sure nothing mandatory is blank, Send to QC, read Flipkart's answer. */
-  private async sendToQc(id: string, approver: AuthUser) {
+  private async sendToQc(id: string, approver: AuthUser | null) {
     const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
     const input = run.input as unknown as RunState;
     const shots = ((run.shots as { step: string; png: string }[] | null) ?? []);
@@ -336,13 +423,13 @@ export class FlipkartListingService implements OnModuleInit {
     } finally { await close?.(); }
   }
 
-  private async afterSubmit(run: { id: string; organizationId: string; requestId: string | null }, listingRef: string, approver: AuthUser) {
+  private async afterSubmit(run: { id: string; organizationId: string; requestId: string | null }, listingRef: string, approver: AuthUser | null) {
     const orgId = run.organizationId;
     await this.db.task.updateMany({ where: { organizationId: orgId, requestId: run.requestId, status: { in: ['NEW', 'QUEUED', 'IN_PROGRESS', 'AWAITING_INFORMATION'] } }, data: { status: 'UNDER_MARKETPLACE_REVIEW', evidence: { summary: `New listing sent to Flipkart QC by the portal bot (run ${run.id})`, marketplaceRef: listingRef } } });
     if (run.requestId) await this.db.serviceRequest.updateMany({ where: { id: run.requestId, organizationId: orgId }, data: { status: 'UNDER_MARKETPLACE_REVIEW' } });
-    await this.audit.log({ actor: approver, action: 'portal_bot.new_listing_sent_to_qc', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { listingRef } });
+    await this.audit.log({ actor: approver ?? undefined, action: 'portal_bot.new_listing_sent_to_qc', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { listingRef } });
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
-    if (pr && pr.stepIndex === 2) await this.pipelines.teamAdvance(approver, orgId, pr.id, { fields: { listing_ref: listingRef } }).catch((e) => this.log.warn(`pipeline advance: ${(e as Error).message}`));
+    if (pr && stepsOf('NEW_LISTING', 'FLIPKART_LISTING')[pr.stepIndex]?.key === 'create') await this.pipelines.teamAdvance(approver, orgId, pr.id, { fields: { listing_ref: listingRef } }).catch((e) => this.log.warn(`pipeline advance: ${(e as Error).message}`));
     for (const l of this.pipelines.clientTurnListeners) await l(orgId, `The Flipkart new listing (${listingRef}) has been created and sent to Flipkart for quality check (QC). Tell the client it is with Flipkart's QC now and you will confirm when Flipkart makes it live. Do not say it is live yet.`).catch(() => undefined);
   }
 

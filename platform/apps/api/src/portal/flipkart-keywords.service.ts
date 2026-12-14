@@ -95,7 +95,7 @@ export class FlipkartKeywordsService implements OnModuleInit {
     });
   }
 
-  async run(orgId: string, topic: string) {
+  async run(orgId: string, topic: string, post = true): Promise<string[]> {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_KEYWORDS', status: 'RUNNING', input: { topic } } });
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     const page = opened.holder.page;
@@ -128,14 +128,16 @@ export class FlipkartKeywordsService implements OnModuleInit {
           keep.length > 40 ? `…and ${keep.length - 40} more in the Excel file.` : ''].filter((l) => l !== null).join('\n')
         : `No Flipkart keyword for "${topic}" has 1,000+ weekly searches (found ${list.size} below that). Try a broader topic.`;
       const att = [{ id: doc.id, fileName: doc.fileName, mimeType: doc.mimeType }];
-      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body, attachments: att as unknown as Prisma.InputJsonValue } });
+      if (post) await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body, attachments: att as unknown as Prisma.InputJsonValue } });
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', listingRef: doc.id, input: { topic, verticals, found: list.size, kept: keep.length, dropped: dropped.length } } });
       await this.audit.log({ action: 'owner_chat.skill', entity: 'Document', entityId: doc.id, organizationId: orgId, after: { skill: 'flipkart_keywords', topic, kept: keep.length } });
+      return keep.map((d) => d.query);
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 500);
       const png = await page.screenshot({ type: 'png' }).catch(() => null);
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, shots: png ? ([{ step: 'Stopped here', png: png.toString('base64') }] as unknown as Prisma.InputJsonValue) : undefined } }).catch(() => undefined);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Keyword research for "${topic}" failed: ${msg}` } });
+      return [];
     } finally { await opened.close(); }
   }
 
