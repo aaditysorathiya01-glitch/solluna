@@ -123,6 +123,7 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
     '- Fill a field only when the text states it, or when it is plainly true for every product of this kind (e.g. a floor cleaner is "Suitable For: Floor"). Never invent facts, numbers, codes or claims.',
     '- For type single, the value must be exactly one of the options. For type multi, a comma-separated list of options. For tags, values separated by " ; ".',
     '- Do NOT guess: colour/shade, licence, registration or certification numbers, barcodes (EAN/UPC), batch, dates, net quantity, volume, weight, sizes or dimensions, model numbers, manufacturer/packer/importer details, warranty — unless the text states them exactly.',
+    '- A value from the seller that looks physically wrong for this product (e.g. a sanitary pad 100 mm thick, a 1 L bottle weighing 50 kg): do not fill it; put it in "ask" quoting the value and why it looks wrong, so the seller confirms it.',
     '- Model Name: the product name without the brand, short (e.g. "Cera Clean Floor Cleaner"). Owner rule (14 Dec 2026): every listing gets its own model name, the same name made slightly different, e.g. by adding the size, variant, pack or a use ("Cera Clean Floor Cleaner Lavender 1L"). It must not equal any model name already used by this seller (listed below).',
     '- Description fields: rewrite the seller\'s description in clean, factual English (no claims they did not make, no prices, no other brands).',
     '- Key features / highlights: short points taken from the description.',

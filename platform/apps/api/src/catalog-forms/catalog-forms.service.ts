@@ -94,7 +94,7 @@ export class CatalogFormsService {
     };
   }
 
-  async submit(user: AuthUser, input: unknown) {
+  async submit(user: AuthUser, input: unknown, extraDetails?: Record<string, unknown>) {
     const d = parse(SubmitSchema, input);
     const def = formFor(d.marketplace as Marketplace, d.kind as FormKind);
     const { data, errors } = validateForm(def, d.data);
@@ -122,7 +122,7 @@ export class CatalogFormsService {
       requestId = r.requestId;
     }
     const req = await this.db.serviceRequest.findUniqueOrThrow({ where: { id: requestId } });
-    await this.db.serviceRequest.update({ where: { id: requestId }, data: { title, details: { ...(req.details as object), form: `${d.marketplace}_${d.kind}`, fields: data } as Prisma.InputJsonValue } });
+    await this.db.serviceRequest.update({ where: { id: requestId }, data: { title, details: { ...(req.details as object), ...(extraDetails ?? {}), form: `${d.marketplace}_${d.kind}`, fields: data } as Prisma.InputJsonValue } });
     const request = { id: req.id, status: req.status, entitlement: req.entitlement };
     const form = await this.db.catalogForm.create({ data: { organizationId: user.organizationId!, marketplace: d.marketplace, kind: d.kind, title, data: data as Prisma.InputJsonValue, requestId, createdById: user.id } });
     await this.audit.log({ actor: user, action: 'catalog.form_submitted', entity: 'CatalogForm', entityId: form.id, after: { marketplace: d.marketplace, kind: d.kind, requestId: request.id } });
@@ -141,7 +141,7 @@ export class CatalogFormsService {
    * Owner, 14 Dec 2026: the owner gives the product details in the private manager chat and the manager fills the
    * client's form. Same validation, quota and pipeline as the client's own submit; the actor is the staff member.
    */
-  async submitForClient(staffId: string, orgId: string, marketplace: Marketplace, kind: FormKind, data: Record<string, unknown>, imageIds: string[]) {
+  async submitForClient(staffId: string, orgId: string, marketplace: Marketplace, kind: FormKind, data: Record<string, unknown>, imageIds: string[], extraDetails?: Record<string, unknown>) {
     const staff = await this.db.user.findUnique({ where: { id: staffId } });
     if (!staff || staff.type === 'CUSTOMER') throw new BadRequestException('Only SOLLUNA staff can fill a form for a client');
     const actor: AuthUser = { id: staff.id, type: staff.type, staffRole: staff.staffRole, organizationId: orgId, email: staff.email, name: staff.name };
@@ -153,7 +153,7 @@ export class CatalogFormsService {
       data[imgField.key] = imageIds.filter((id) => ok.some((x) => x.id === id)).slice(0, imgField.maxItems ?? 5).join(',');
     }
     try {
-      const r = await this.submit(actor, { marketplace, kind, data });
+      const r = await this.submit(actor, { marketplace, kind, data }, extraDetails);
       return { ok: true as const, requestId: r.request.id, status: r.request.status, entitlement: r.request.entitlement };
     } catch (e) {
       const body = (e as { getResponse?: () => unknown }).getResponse?.() as { fieldErrors?: Record<string, string>; message?: unknown } | undefined;
@@ -171,6 +171,50 @@ export class CatalogFormsService {
     const rows = await this.db.product.findMany({ where: { organizationId: orgId, sku: { startsWith: `${b} - ` } }, select: { sku: true } });
     const used = rows.map((r) => Number(/ - (\d+)$/.exec(r.sku ?? '')?.[1])).filter((n) => Number.isFinite(n));
     return `${b} - ${Math.max(start, used.length ? Math.max(...used) + 1 : 1)}`;
+  }
+
+  /**
+   * Owner, 14 Dec 2026: "create this template" in the private chat saves the client's latest Flipkart new listing
+   * (form + the answers the bot used) as a named template; the SKU is left out (every listing gets its own).
+   */
+  async templateFromLatest(staffId: string, orgId: string, name: string) {
+    const form = await this.db.catalogForm.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING' }, orderBy: { createdAt: 'desc' } });
+    if (!form) throw new NotFoundException('This client has no Flipkart new listing to copy yet');
+    const run = await this.db.portalRun.findFirst({ where: { organizationId: orgId, requestId: form.requestId, kind: 'FLIPKART_NEW_LISTING' }, orderBy: { updatedAt: 'desc' } });
+    const answers = (run?.input as { answers?: Record<string, unknown> } | null)?.answers ?? {};
+    const { sellerSku: _sku, ...data } = form.data as Record<string, unknown>;
+    // The checked + researched keywords of that listing travel with the template: no new research per copy (owner).
+    const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', createdAt: { lte: new Date(form.createdAt.getTime() + 60_000) } }, orderBy: { createdAt: 'desc' } });
+    const kw = String((pr?.data as Record<string, string> | null)?.keywords ?? '');
+    if (kw && !/^no keyword/i.test(kw)) data.searchKeywords = kw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30).join('\n').slice(0, 2900);
+    const nm = name.trim().slice(0, 60);
+    const t = await this.db.catalogTemplate.upsert({
+      where: { organizationId_marketplace_kind_name: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: nm } },
+      create: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: nm, data: { ...data, __answers: answers } as Prisma.InputJsonValue, createdById: staffId },
+      update: { data: { ...data, __answers: answers } as Prisma.InputJsonValue },
+    });
+    await this.audit.log({ action: 'catalog.template_saved', entity: 'CatalogTemplate', entityId: t.id, organizationId: orgId, after: { name: nm, fromForm: form.id, answers: Object.keys(answers).length } });
+    return { name: nm, product: String(data.productTitle ?? ''), answers: Object.keys(answers).length };
+  }
+
+  /** Owner: "make 20 listings of this" → N new listings from a template, each with the next SKU number. */
+  async listingsFromTemplate(staffId: string, orgId: string, name: string, count: number, skuBase: string, skuStart = 1) {
+    const t = await this.db.catalogTemplate.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: { equals: name.trim(), mode: 'insensitive' } } })
+      ?? await this.db.catalogTemplate.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: { contains: name.trim(), mode: 'insensitive' } }, orderBy: { updatedAt: 'desc' } });
+    if (!t) throw new NotFoundException(`No Flipkart listing template named "${name}" for this client`);
+    const { __answers, ...data } = t.data as Record<string, unknown>;
+    const n = Math.max(1, Math.min(50, Math.floor(count)));
+    const done: string[] = []; const failed: string[] = [];
+    let start = skuStart;
+    for (let i = 0; i < n; i++) {
+      const sku = await this.nextSku(orgId, skuBase, start);
+      start = Number(/ - (\d+)$/.exec(sku)?.[1] ?? start) + 1;
+      const r = await this.submitForClient(staffId, orgId, 'FLIPKART', 'NEW_LISTING', { ...data, sellerSku: sku }, [], { fromTemplate: t.name, ...(__answers ? { seedAnswers: __answers } : {}) });
+      if (r.ok) done.push(sku);
+      else { failed.push(`${sku}: ${'fieldErrors' in r && r.fieldErrors ? Object.values(r.fieldErrors).join('; ') : 'error' in r ? r.error : 'failed'}`); if (failed.length >= 2 && !done.length) break; }
+    }
+    await this.audit.log({ action: 'catalog.listings_from_template', entity: 'CatalogTemplate', entityId: t.id, organizationId: orgId, after: { asked: n, created: done.length, failed: failed.length } });
+    return { template: t.name, created: done, failed };
   }
 
   /** Change the SKU of a submitted new listing before the bot has sent it to the marketplace. */
