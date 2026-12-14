@@ -74,6 +74,8 @@ export class FlipkartListingService implements OnModuleInit {
       const next = prev.then(() => this.prepare(e.orgId, e.requestId)).catch((err) => this.log.warn(`new listing keywords ${e.requestId}: ${(err as Error).message}`));
       this.prepQueue.set(e.orgId, next);
     });
+    // A restart drops the in-memory bot queue: pick up listing runs left RUNNING (oldest first, same per-client queue).
+    setTimeout(() => { void this.resumeAfterRestart().catch((e) => this.log.warn(`listing resume: ${(e as Error).message}`)); }, 20_000).unref();
     this.agent.ownerActions.set('listing_images', (orgId) => this.imagesFromOwner(orgId));
     this.agent.ownerActions.set('listing_answers', (orgId, inp) => this.answersFromOwner(orgId, inp as { answers?: Record<string, string> }));
     // QC result: twice a day (10 AM and 6 PM IST, like tickets) for listings sent to QC.
@@ -335,6 +337,16 @@ export class FlipkartListingService implements OnModuleInit {
     await this.db.portalRun.update({ where: { id: runId }, data: { status: 'REJECTED', error: note?.slice(0, 500) || 'Rejected by the admin' } });
     await this.audit.log({ actor: user, action: 'portal_bot.new_listing_rejected', entity: 'PortalRun', entityId: runId, organizationId: run.organizationId, after: { note } });
     return { id: runId, status: 'REJECTED' };
+  }
+
+  private async resumeAfterRestart() {
+    if (!this.bot.configured) return;
+    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING' }, orderBy: { createdAt: 'asc' } });
+    for (const r of runs) {
+      const inp = (r.input ?? {}) as { draftUrl?: string };
+      this.log.log(`resuming listing run ${r.id} after restart`);
+      void this.execute(r.id, inp.draftUrl ? 'resume' : 'new').catch((e) => this.log.error(e));
+    }
   }
 
   private async execute(id: string, mode: 'new' | 'resume', tryForm?: Awaited<ReturnType<FlipkartListingService['form']>>) {
