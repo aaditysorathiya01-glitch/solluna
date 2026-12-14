@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { Logo } from './Logo';
 import { Status } from './Dashboard';
-import { ChatPanel, DocumentsPanel } from './Chat';
+import { ChatPanel, DocumentsPanel, uploadFile } from './Chat';
 import { OwnerChat } from './OwnerChat';
 import { OpsReporting } from './Reporting';
 import { OpsTickets } from './Tickets';
@@ -15,8 +15,8 @@ import { Flash, NotificationBell, type FlashMsg } from './ui';
 
 interface QueueTask { id: string; title: string; status: string; priority: string; skill: string; featureKey: string; marketplace: string | null; organization: { legalName: string; brandName: string | null }; request: { title: string } | null; createdAt: string }
 interface Context {
-  task: QueueTask & { blocker: string | null; evidence: Record<string, unknown> | null; requiredInputs: Record<string, unknown> | null };
-  client: { legalName: string; brandName: string | null; plan: { code: string; name: string } | null };
+  task: QueueTask & { stepKey: string | null; blocker: string | null; evidence: Record<string, unknown> | null; requiredInputs: Record<string, unknown> | null };
+  client: { id: string; legalName: string; brandName: string | null; plan: { code: string; name: string } | null };
   skill: { name: string; description: string; instructions: string };
   connectors: string[];
   completionRequirements: { approvedOutputHosts: string[]; outcomes: string[] | null; approvalParametersRequired: boolean };
@@ -311,6 +311,8 @@ function TaskPanel({ ctx, onChanged }: { ctx: Context; onChanged: () => Promise<
         {ctx.task.blocker && <p className="mt-4 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{ctx.task.blocker}</p>}
       </div>
 
+      {ctx.task.stepKey === 'listing_images' && ctx.task.status !== 'COMPLETED' && ctx.task.status !== 'CANCELLED' && <ListingImages ctx={ctx} onChanged={onChanged} />}
+
       <div className="card p-6">
         <div className="flex items-center justify-between gap-2">
           <div><p className="label">Skill</p><p className="font-mono text-sm">{ctx.skill.name}</p></div>
@@ -355,6 +357,59 @@ function TaskPanel({ ctx, onChanged }: { ctx: Context; onChanged: () => Promise<
           </form>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Flipkart new listing: SOLLUNA uploads the listing images here; the bot then creates the listing and sends it to QC. */
+function ListingImages({ ctx, onChanged }: { ctx: Context; onChanged: () => Promise<void> }) {
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const add = (list: FileList | null) => setFiles((f) => [...f, ...Array.from(list ?? []).filter((x) => x.type.startsWith('image/'))].slice(0, 10));
+  const move = (i: number, d: number) => setFiles((f) => { const n = [...f]; const j = i + d; if (j < 0 || j >= n.length) return f; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  async function send() {
+    if (!files.length) return;
+    setBusy(true); setMsg(null);
+    try {
+      const ids: string[] = [];
+      for (const [i, f] of files.entries()) {
+        setMsg(`Uploading ${i + 1} of ${files.length}…`);
+        ids.push((await uploadFile(f, { organizationId: ctx.client.id, kind: 'CHAT_ATTACHMENT', visibility: 'INTERNAL', title: `Listing image ${i + 1}` })).id);
+      }
+      await api(`/ops/tasks/${ctx.task.id}/listing-images`, { method: 'POST', body: { documentIds: ids } });
+      setMsg('Images saved. The bot is creating the listing on Flipkart now.');
+      setFiles([]);
+      await onChanged();
+    } catch (e) { setMsg((e as Error).message); }
+    setBusy(false);
+  }
+  return (
+    <div className="card p-6">
+      <p className="label">Listing images</p>
+      <p className="mt-1 text-sm text-ink-3">Upload in the order they should appear on Flipkart. The first is the main image (white background, 1000 px or more). Up to 10.</p>
+      <label className="btn-ghost mt-3 inline-flex cursor-pointer py-1.5 text-xs">
+        Add images
+        <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
+      </label>
+      {files.length > 0 && (
+        <ol className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {files.map((f, i) => (
+            <li key={`${f.name}-${i}`} className="rounded-xl border border-ink/10 p-2 text-xs">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={URL.createObjectURL(f)} alt={f.name} className="aspect-square w-full rounded-lg object-contain bg-white" />
+              <p className="mt-1 truncate">{i === 0 ? 'Main · ' : `${i + 1} · `}{f.name}</p>
+              <div className="mt-1 flex gap-1">
+                <button type="button" className="btn-ghost px-2 py-0.5" disabled={i === 0} onClick={() => move(i, -1)}>←</button>
+                <button type="button" className="btn-ghost px-2 py-0.5" disabled={i === files.length - 1} onClick={() => move(i, 1)}>→</button>
+                <button type="button" className="btn-ghost px-2 py-0.5" onClick={() => setFiles((x) => x.filter((_, k) => k !== i))}>Remove</button>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      <button className="btn-primary mt-4" disabled={busy || !files.length} onClick={send}>{busy ? 'Uploading…' : `Upload ${files.length || ''} image${files.length === 1 ? '' : 's'} & start the bot`}</button>
+      {msg && <p className="mt-2 text-sm text-ink-3">{msg}</p>}
     </div>
   );
 }

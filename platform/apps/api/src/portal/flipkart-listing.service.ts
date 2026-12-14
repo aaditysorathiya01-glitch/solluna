@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import Anthropic from '@anthropic-ai/sdk';
 import type { Page } from 'playwright-core';
@@ -92,7 +92,35 @@ export class FlipkartListingService implements OnModuleInit {
     if (pr && pr.stepIndex === 1) {
       await this.pipelines.teamAdvance(null, orgId, pr.id, { fields: { keywords: kw.length ? kw.slice(0, 100).join(', ') : `no keyword with 1,000+ weekly searches for "${topic}"` } }).catch((e) => this.log.warn(`keywords advance: ${(e as Error).message}`));
     }
-    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `New Flipkart listing "${f.title || f.vertical}" (SKU ${f.sku || '-'}): keywords are ready (${kw.length} from Search Trends, no other brand). Please make the listing images, upload them in this chat and tell me they are the listing images. The bot then creates the listing and sends it to QC.` } });
+    // Owner, 14 Dec 2026: the images step is a task in Admin → Task queue; the owner uploads the images there.
+    const open = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: { notIn: ['COMPLETED', 'CANCELLED'] } } });
+    if (!open) {
+      const d = f.data as Record<string, unknown>;
+      const task = await this.db.task.create({ data: {
+        organizationId: orgId, requestId, stepKey: 'listing_images', stepIndex: 90, title: `Make listing images: ${(f.title || f.vertical || 'product').slice(0, 80)} (Flipkart)`,
+        featureKey: 'NEW_LISTING_FLIPKART', skill: 'flipkart-new-listings', marketplace: 'FLIPKART', priority: 'P2', status: 'QUEUED', entitlement: 'ALLOWED',
+        requiredInputs: { product: f.title, vertical: f.vertical, brand: f.brand, sku: f.sku, description: f.description.slice(0, 1500), keywords: kw.slice(0, 30), clientPhotos: d.images ?? d.photos ?? null, howTo: 'Upload the listing images below in the order they should appear (main image first). The bot then creates the listing and sends it to QC.' } as Prisma.InputJsonValue,
+      } });
+      await this.audit.log({ action: 'task.listing_images_created', entity: 'Task', entityId: task.id, organizationId: orgId, after: { requestId, sku: f.sku } });
+    }
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `New Flipkart listing "${f.title || f.vertical}" (SKU ${f.sku || '-'}): keywords are ready (${kw.length}). The images task is in Admin → Task queue; upload the images there and the bot creates the listing.` } });
+  }
+
+  /** Admin → Task queue: the owner uploaded the listing images on the listing_images task. */
+  async imagesFromTask(user: AuthUser, taskId: string, body: unknown) {
+    const ids = ((body as { documentIds?: unknown })?.documentIds ?? []) as unknown[];
+    if (!Array.isArray(ids) || !ids.length || ids.some((x) => typeof x !== 'string')) throw new BadRequestException('documentIds required');
+    const task = await this.db.task.findUnique({ where: { id: taskId } });
+    if (!task || task.stepKey !== 'listing_images' || !task.requestId) throw new NotFoundException('Listing images task not found');
+    if (task.status === 'COMPLETED') throw new ConflictException('Images already uploaded for this listing');
+    const docs = await this.db.document.findMany({ where: { id: { in: ids as string[] }, organizationId: task.organizationId } });
+    if (docs.length !== ids.length) throw new BadRequestException('Some files do not belong to this client');
+    const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: task.organizationId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
+    if (pr && stepsOf('NEW_LISTING', 'FLIPKART_LISTING')[pr.stepIndex]?.key === 'images') await this.pipelines.teamAdvance(null, task.organizationId, pr.id, { fields: { images: (ids as string[]).join(',') } });
+    const run = await this.start(null, task.requestId, ids as string[]);
+    await this.db.task.update({ where: { id: taskId }, data: { status: 'COMPLETED', assigneeId: user.id, evidence: { summary: `${ids.length} listing image(s) uploaded; bot started`, images: ids, portalRunId: run.id } as Prisma.InputJsonValue } });
+    await this.audit.log({ action: 'task.listing_images_uploaded', entity: 'Task', entityId: taskId, organizationId: task.organizationId, actor: user, after: { images: ids.length, portalRunId: run.id } });
+    return { ok: true, runId: run.id, images: ids.length };
   }
 
   /** Owner uploaded the listing images in the private chat: save them on the pipeline and start the bot. */
