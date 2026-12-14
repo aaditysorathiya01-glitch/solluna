@@ -272,7 +272,7 @@ export class FlipkartListingService implements OnModuleInit {
     const busy = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING', 'READY', 'NEEDS_INFO'] } } });
     if (busy) throw new BadRequestException(`This listing already has a bot run (${busy.status}); continue that one`);
     // A retry reuses the Flipkart draft an earlier failed run already created (no second draft).
-    const prev = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: 'FAILED' }, orderBy: { createdAt: 'desc' } });
+    const prev = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['FAILED', 'REJECTED'] } }, orderBy: { createdAt: 'desc' } });
     const prevDraft = (prev?.input as { draftUrl?: string } | null)?.draftUrl;
     if (!images?.length) { // a retry keeps the listing images saved on the images task
       const t = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: 'COMPLETED' }, orderBy: { updatedAt: 'desc' } });
@@ -424,7 +424,11 @@ export class FlipkartListingService implements OnModuleInit {
       // The template's paste values are read live: the first copy of a template saved without them fills them in.
       const tpl = reqDet?.fromTemplate ? await this.db.catalogTemplate.findFirst({ where: { organizationId: f.orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: reqDet.fromTemplate } }) : null;
       const tplPaste = (tpl?.data as { __paste?: Record<string, { value: string; unit?: string }> } | null)?.__paste;
-      const paste = reqDet?.pasteValues ?? (tplPaste && Object.keys(tplPaste).length ? tplPaste : undefined);
+      // Paste only a full listing's values (a template saved before paste values existed holds just the owner's corrections).
+      const full = (v?: Record<string, unknown>) => (v && Object.keys(v).length >= 15 ? v : undefined);
+      const paste = (full(reqDet?.pasteValues) ?? full(tplPaste)) as Record<string, { value: string; unit?: string }> | undefined;
+      const corrections = !paste ? { ...(tplPaste ?? {}), ...(reqDet?.pasteValues ?? {}) } : {};
+      for (const [k, v] of Object.entries(corrections)) if (v?.value && !plan.has(k)) plan.set(k, { value: v.value, unit: v.unit, source: 'answer', why: 'owner correction in the template' });
       if (paste) for (const [k, v] of Object.entries(paste)) if (!plan.has(k) && !/:\s*(seller sku|model name)/i.test(k) && v.value) plan.set(k, { value: v.value, unit: v.unit, source: 'answer', why: 'from the template' });
       const asked = new Set((input.questions ?? []).map((q) => q.key));
       const open = rows.filter((r) => !plan.has(rowKey(r)) && !asked.has(rowKey(r)) && !r.value && !(input.described ?? []).includes(rowKey(r)));
@@ -509,7 +513,7 @@ export class FlipkartListingService implements OnModuleInit {
       input.questions = questions;
       // What Flipkart actually kept: the paste values a template copies.
       input.finalValues = Object.fromEntries(after.filter((r) => r.value && !/^(seller sku|model name)/i.test(r.label)).map((r) => [rowKey(r), { value: r.value!, ...(r.unit && r.kind === 'number' ? { unit: r.unit } : {}) }]));
-      if (tpl && !paste && !questions.length) await this.db.catalogTemplate.update({ where: { id: tpl.id }, data: { data: { ...(tpl.data as object), __paste: input.finalValues } as Prisma.InputJsonValue } });
+      if (tpl && !paste && !questions.length) await this.db.catalogTemplate.update({ where: { id: tpl.id }, data: { data: { ...(tpl.data as object), __paste: { ...input.finalValues, ...(tplPaste ?? {}) } } as Prisma.InputJsonValue } });
       const status = questions.length ? 'NEEDS_INFO' : 'READY';
       await this.db.portalRun.update({ where: { id }, data: {
         status, filled: dedupe(filled), missing: questions.map((q) => ({ field: q.label, reason: q.why })), shots: shots as unknown as Prisma.InputJsonValue,
