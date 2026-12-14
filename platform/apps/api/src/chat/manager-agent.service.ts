@@ -607,11 +607,17 @@ ${chatText || '(no messages yet)'}`;
       { name: 'tell_client', description: 'Send one message to the client in Manager Chat Support. Only when the owner asked for it.', input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
     ];
     const client = new Anthropic();
+    let nudged = false;
+    const WRITE_NOW = 'Now write your answer to the owner from everything the tools returned: what you found (with numbers and which page), the likely causes, and the actions. Do not call more tools.';
     for (let turn = 0; turn < 16; turn++) {
       const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 4000, system, tools, messages: turns });
       const text = res.content.filter((c): c is Anthropic.TextBlock => c.type === 'text').map((c) => c.text).join('\n').trim();
       const uses = res.content.filter((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
-      if (!uses.length) return text || 'Theek hai.';
+      if (!uses.length) {
+        // After a long investigation the model sometimes stops without writing the findings: ask once.
+        if (!text && !nudged && turn > 0) { nudged = true; turns.push({ role: 'user', content: WRITE_NOW }); continue; }
+        return text || 'Theek hai.';
+      }
       turns.push({ role: 'assistant', content: res.content });
       const results: Anthropic.ToolResultBlockParam[] = [];
       for (const u of uses) {
@@ -682,7 +688,9 @@ ${chatText || '(no messages yet)'}`;
       }
       turns.push({ role: 'user', content: results });
     }
-    return 'Kaam ho gaya.';
+    turns.push({ role: 'user', content: WRITE_NOW });
+    const last = await client.messages.create({ model: AGENT_MODEL, max_tokens: 4000, system, tools, tool_choice: { type: 'none' }, messages: turns }).catch(() => null);
+    return last?.content.filter((c): c is Anthropic.TextBlock => c.type === 'text').map((c) => c.text).join('\n').trim() || 'Kaam ho gaya.';
   }
 
   // ───────── Staff controls and spend ─────────
