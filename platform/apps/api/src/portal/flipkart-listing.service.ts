@@ -450,6 +450,8 @@ export class FlipkartListingService implements OnModuleInit {
       }
       // An answer Flipkart then accepted is no longer a question.
       for (const r of after) if (r.value && qs.has(rowKey(r)) && !failed.some((x) => rowKey(x.row) === rowKey(r))) qs.delete(rowKey(r));
+      // An optional field already answered (even left blank on purpose) is never asked again.
+      for (const [k, q] of [...qs]) if (!q.required && k in answers) qs.delete(k);
 
       // Keep the draft on Flipkart (Save & Go Back), then wait for the client (questions) or the admin (approval).
       await page.getByRole('button', { name: /save & go back/i }).first().click({ timeout: 15_000 }).catch(() => undefined);
