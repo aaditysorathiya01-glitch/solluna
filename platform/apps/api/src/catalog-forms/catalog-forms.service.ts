@@ -64,7 +64,7 @@ export class CatalogFormsService {
     for (const q of state.questions ?? []) {
       const a = given[q.key];
       // An optional field left blank is remembered as blank, so it is not asked again.
-      if (!a?.value) { if (q.required && !partial) errors[q.key] = `${q.label} is needed`; else if (!q.required && !partial) answers[q.key] = { value: '' }; continue; }
+      if (!a?.value) { if (q.required && !partial) errors[q.key] = `${q.label} is needed`; else if (!q.required && (!partial || a !== undefined)) answers[q.key] = { value: '' }; continue; }
       if (q.kind === 'number' && !Number.isFinite(Number(a.value))) { errors[q.key] = `${q.label}: enter a number`; continue; }
       if (q.kind === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(a.value)) { errors[q.key] = `${q.label}: choose a date`; continue; }
       if ((q.kind === 'single' || q.kind === 'multi') && q.options?.length) {
