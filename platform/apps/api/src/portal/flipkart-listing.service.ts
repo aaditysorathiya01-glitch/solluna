@@ -500,7 +500,23 @@ export class FlipkartListingService implements OnModuleInit {
       const blank: string[] = [];
       for (const tab of FK_TABS) { await openTab(page, tab); for (const r of await readRows(page, tab)) if (r.required && !r.value) blank.push(r.label); }
       if (blank.length) throw new Error(`Mandatory fields are blank in the Flipkart draft: ${blank.join(', ')}`);
-      await page.getByRole('button', { name: /send to qc/i }).first().click({ timeout: 15_000 });
+      // Send to QC stays disabled until the title is generated on some verticals (seen 14 Dec 2026): generate it, then
+      // re-check; if still disabled, read Flipkart's own hint (the ⓘ next to the button) instead of a bare timeout.
+      const qcBtn = page.getByRole('button', { name: /send to qc/i }).first();
+      if (await qcBtn.isDisabled().catch(() => false)) {
+        const gen = page.getByRole('button', { name: /generate title/i }).first();
+        if (await gen.isEnabled().catch(() => false)) { await gen.click({ timeout: 10_000 }).catch(() => undefined); await page.waitForTimeout(6000); }
+        for (const tab of FK_TABS) { await openTab(page, tab).catch(() => undefined); await page.waitForTimeout(800); }
+        await page.waitForTimeout(3000);
+      }
+      if (await qcBtn.isDisabled().catch(() => false)) {
+        await page.locator('button:has-text("Send to QC")').first().locator('xpath=preceding-sibling::*[1]').hover().catch(() => undefined);
+        await page.waitForTimeout(1500);
+        const hint = (await page.locator('[role=tooltip], .tooltip, [class*="ooltip"]').allInnerTexts().catch(() => [])).join(' ').replace(/\s+/g, ' ').trim();
+        const title = (await page.getByText('Product Title will be shown here').count().catch(() => 0)) ? 'product title not generated' : '';
+        throw new Error(`Flipkart keeps Send to QC disabled. ${hint ? `Flipkart says: ${hint.slice(0, 300)}` : 'No reason shown'}${title ? `; ${title}` : ''}.`);
+      }
+      await qcBtn.click({ timeout: 15_000 });
       await page.waitForTimeout(6000);
       // A confirmation dialog, if Flipkart shows one.
       const confirm = page.getByRole('button', { name: /^(confirm|yes|submit|send)$/i }).first();
