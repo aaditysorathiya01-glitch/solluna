@@ -182,10 +182,14 @@ export class CatalogFormsService {
     if (!form) throw new NotFoundException('This client has no Flipkart new listing to copy yet');
     const run = await this.db.portalRun.findFirst({ where: { organizationId: orgId, requestId: form.requestId, kind: 'FLIPKART_NEW_LISTING' }, orderBy: { updatedAt: 'desc' } });
     const answers: Record<string, unknown> = { ...((run?.input as { answers?: Record<string, unknown> } | null)?.answers ?? {}) };
+    const paste: Record<string, { value: string; unit?: string }> = { ...((run?.input as { finalValues?: Record<string, { value: string; unit?: string }> } | null)?.finalValues ?? {}) };
     // Owner corrections ("thickness 100 mm"): label → value, matched to the saved answer's field name.
     for (const [label, value] of Object.entries(overrides)) {
       const key = Object.keys(answers).find((k) => k.split(':').pop()!.trim().toLowerCase() === label.trim().toLowerCase());
       if (key) answers[key] = { value: String(value).replace(/\s*mm$/i, '').trim() };
+      const pk = Object.keys(paste).find((k) => k.split(':').pop()!.trim().toLowerCase() === label.trim().toLowerCase());
+      const fk = pk ?? Object.keys(answers).find((k) => k.split(':').pop()!.trim().toLowerCase() === label.trim().toLowerCase());
+      if (fk) paste[fk] = { ...(paste[fk] ?? {}), value: String(value).replace(/\s*mm$/i, '').trim() };
     }
     const { sellerSku: _sku, ...data } = form.data as Record<string, unknown>;
     // The checked + researched keywords of that listing travel with the template: no new research per copy (owner).
@@ -195,11 +199,11 @@ export class CatalogFormsService {
     const nm = name.trim().slice(0, 60);
     const t = await this.db.catalogTemplate.upsert({
       where: { organizationId_marketplace_kind_name: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: nm } },
-      create: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: nm, data: { ...data, __answers: answers } as Prisma.InputJsonValue, createdById: staffId },
-      update: { data: { ...data, __answers: answers } as Prisma.InputJsonValue },
+      create: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: nm, data: { ...data, __answers: answers, __paste: paste } as Prisma.InputJsonValue, createdById: staffId },
+      update: { data: { ...data, __answers: answers, __paste: paste } as Prisma.InputJsonValue },
     });
     await this.audit.log({ action: 'catalog.template_saved', entity: 'CatalogTemplate', entityId: t.id, organizationId: orgId, after: { name: nm, fromForm: form.id, answers: Object.keys(answers).length } });
-    return { name: nm, product: String(data.productTitle ?? ''), answers: Object.keys(answers).length };
+    return { name: nm, product: String(data.productTitle ?? ''), answers: Object.keys(answers).length, paste: Object.keys(paste).length };
   }
 
   /** Owner: "make 20 listings of this" → N new listings from a template, each with the next SKU number. */
@@ -207,14 +211,14 @@ export class CatalogFormsService {
     const t = await this.db.catalogTemplate.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: { equals: name.trim(), mode: 'insensitive' } } })
       ?? await this.db.catalogTemplate.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: { contains: name.trim(), mode: 'insensitive' } }, orderBy: { updatedAt: 'desc' } });
     if (!t) throw new NotFoundException(`No Flipkart listing template named "${name}" for this client`);
-    const { __answers, ...data } = t.data as Record<string, unknown>;
+    const { __answers, __paste, ...data } = t.data as Record<string, unknown>;
     const n = Math.max(1, Math.min(50, Math.floor(count)));
     const done: string[] = []; const failed: string[] = [];
     let start = skuStart;
     for (let i = 0; i < n; i++) {
       const sku = await this.nextSku(orgId, skuBase, start);
       start = Number(/ - (\d+)$/.exec(sku)?.[1] ?? start) + 1;
-      const r = await this.submitForClient(staffId, orgId, 'FLIPKART', 'NEW_LISTING', { ...data, sellerSku: sku }, [], { fromTemplate: t.name, ...(__answers ? { seedAnswers: __answers } : {}) });
+      const r = await this.submitForClient(staffId, orgId, 'FLIPKART', 'NEW_LISTING', { ...data, sellerSku: sku }, [], { fromTemplate: t.name, ...(__answers ? { seedAnswers: __answers } : {}), ...(__paste && Object.keys(__paste as object).length ? { pasteValues: __paste } : {}) });
       if (r.ok) done.push(sku);
       else { failed.push(`${sku}: ${'fieldErrors' in r && r.fieldErrors ? Object.values(r.fieldErrors).join('; ') : 'error' in r ? r.error : 'failed'}`); if (failed.length >= 2 && !done.length) break; }
     }

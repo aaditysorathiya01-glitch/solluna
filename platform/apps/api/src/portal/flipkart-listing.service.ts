@@ -14,7 +14,7 @@ import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
-import { fromClient, fromDescription, question, rowKey, uniqueModelName, type Planned, type Question } from './fk-listing-plan';
+import { fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -39,7 +39,7 @@ export interface BrandCheck { status: BrandStatus; message: string; similarTo?: 
 /** What a new listing run remembers between steps (PortalRun.input). */
 export interface RunState {
   mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
-  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; modelName?: string; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
+  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; modelName?: string; finalValues?: Record<string, { value: string; unit?: string }>; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
   plan?: Record<string, Planned>; described?: string[]; seen?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
@@ -418,10 +418,18 @@ export class FlipkartListingService implements OnModuleInit {
       const { plan, problems } = fromClient(rows, checkedKw ? { ...f.data, searchKeywords: checkedKw.split(', ').join('\n') } : f.data, input.answers ?? {});
       const earlier = input.plan ?? {};
       for (const [k, p] of Object.entries(earlier)) if (!plan.has(k) && p.source === 'description') plan.set(k, p);
+      // Paste template (owner, 14 Dec 2026): a copy takes every value Flipkart accepted on the template's listing, except
+      // the SKU (from its own form) and the model name (Haiku, below). No description planning, no optional questions.
+      const reqDet = (await this.db.serviceRequest.findUnique({ where: { id: f.requestId }, select: { details: true } }))?.details as { pasteValues?: Record<string, { value: string; unit?: string }>; fromTemplate?: string } | null;
+      // The template's paste values are read live: the first copy of a template saved without them fills them in.
+      const tpl = reqDet?.fromTemplate ? await this.db.catalogTemplate.findFirst({ where: { organizationId: f.orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', name: reqDet.fromTemplate } }) : null;
+      const tplPaste = (tpl?.data as { __paste?: Record<string, { value: string; unit?: string }> } | null)?.__paste;
+      const paste = reqDet?.pasteValues ?? (tplPaste && Object.keys(tplPaste).length ? tplPaste : undefined);
+      if (paste) for (const [k, v] of Object.entries(paste)) if (!plan.has(k) && !/:\s*(seller sku|model name)/i.test(k) && v.value) plan.set(k, { value: v.value, unit: v.unit, source: 'answer', why: 'from the template' });
       const asked = new Set((input.questions ?? []).map((q) => q.key));
       const open = rows.filter((r) => !plan.has(rowKey(r)) && !asked.has(rowKey(r)) && !r.value && !(input.described ?? []).includes(rowKey(r)));
       const ask: { key: string; why: string }[] = [];
-      if (open.length) {
+      if (open.length && !paste) {
         if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set; product details cannot be filled');
         const general: Record<string, unknown> = {};
         for (const k of ['keyFeatures', 'searchKeywords', 'manufacturingProcess', 'itemsIncluded', 'otherFeatures', 'otherDimensions']) general[k] = f.data[k];
@@ -438,9 +446,12 @@ export class FlipkartListingService implements OnModuleInit {
       const modelRow = rows.find((r) => /^model name/i.test(r.label));
       if (modelRow) {
         const k = rowKey(modelRow);
-        const want = input.modelName ?? plan.get(k)?.value ?? modelRow.value ?? '';
+        const pasteName = paste ? Object.entries(paste).find(([pk]) => /:\s*model name/i.test(pk))?.[1]?.value : undefined;
+        const want = input.modelName ?? pasteName ?? plan.get(k)?.value ?? modelRow.value ?? '';
         if (want) {
-          input.modelName = input.modelName ?? uniqueModelName(want, await this.usedModelNames(f.orgId, id), f.sku);
+          const used = await this.usedModelNames(f.orgId, id);
+          if (!input.modelName && paste) { const v = await variantModelName(want, used, f.title).catch(() => null); if (v) { await this.logCost(f.orgId, id, v.usage, 'model name'); input.modelName = uniqueModelName(v.name, used, f.sku); } }
+          input.modelName = input.modelName ?? uniqueModelName(want, used, f.sku);
           if (modelRow.value !== input.modelName) plan.set(k, { ...(plan.get(k) ?? { source: 'description' as const }), value: input.modelName, source: 'description', why: 'model name, unique for this seller' });
         }
       }
@@ -481,7 +492,7 @@ export class FlipkartListingService implements OnModuleInit {
       const answers = input.answers ?? {};
       for (const r of after) {
         const k = rowKey(r);
-        if (r.required || r.value || qs.has(k) || k in answers) continue;
+        if (paste || r.required || r.value || qs.has(k) || k in answers) continue;
         if (r.disabled && !/^shelf life/i.test(r.label)) continue;
         qs.set(k, question(r, /^shelf life/i.test(r.label) && r.disabled ? 'Optional: needs the Manufacturing date too' : 'Optional: fill it if you know it, or leave it blank'));
       }
@@ -496,6 +507,9 @@ export class FlipkartListingService implements OnModuleInit {
       await snap('Saved as draft');
       const questions = [...qs.values()];
       input.questions = questions;
+      // What Flipkart actually kept: the paste values a template copies.
+      input.finalValues = Object.fromEntries(after.filter((r) => r.value && !/^(seller sku|model name)/i.test(r.label)).map((r) => [rowKey(r), { value: r.value!, ...(r.unit && r.kind === 'number' ? { unit: r.unit } : {}) }]));
+      if (tpl && !paste && !questions.length) await this.db.catalogTemplate.update({ where: { id: tpl.id }, data: { data: { ...(tpl.data as object), __paste: input.finalValues } as Prisma.InputJsonValue } });
       const status = questions.length ? 'NEEDS_INFO' : 'READY';
       await this.db.portalRun.update({ where: { id }, data: {
         status, filled: dedupe(filled), missing: questions.map((q) => ({ field: q.label, reason: q.why })), shots: shots as unknown as Prisma.InputJsonValue,
