@@ -339,9 +339,13 @@ export class FlipkartListingService implements OnModuleInit {
     return { id: runId, status: 'REJECTED' };
   }
 
+  private readonly bootAt = new Date();
+  /** Runs queued or executing in this process: a run never executes twice at once. */
+  private readonly live = new Set<string>();
+
   private async resumeAfterRestart() {
     if (!this.bot.configured) return;
-    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING' }, orderBy: { createdAt: 'asc' } });
+    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', updatedAt: { lt: this.bootAt } }, orderBy: { createdAt: 'asc' } });
     for (const r of runs) {
       const inp = (r.input ?? {}) as { draftUrl?: string };
       this.log.log(`resuming listing run ${r.id} after restart`);
@@ -350,6 +354,12 @@ export class FlipkartListingService implements OnModuleInit {
   }
 
   private async execute(id: string, mode: 'new' | 'resume', tryForm?: Awaited<ReturnType<FlipkartListingService['form']>>) {
+    if (this.live.has(id)) { this.log.warn(`listing run ${id} is already queued or running; skipped`); return; }
+    this.live.add(id);
+    try { await this.executeOnce(id, mode, tryForm); } finally { this.live.delete(id); }
+  }
+
+  private async executeOnce(id: string, mode: 'new' | 'resume', tryForm?: Awaited<ReturnType<FlipkartListingService['form']>>) {
     const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
     const input = run.input as unknown as RunState;
     const f = tryForm ?? input.testForm ?? await this.form(run.requestId!);
