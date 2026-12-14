@@ -239,12 +239,15 @@ export class FlipkartListingService implements OnModuleInit {
     const f = await this.form(requestId);
     const busy = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING', 'READY', 'NEEDS_INFO'] } } });
     if (busy) throw new BadRequestException(`This listing already has a bot run (${busy.status}); continue that one`);
+    // A retry reuses the Flipkart draft an earlier failed run already created (no second draft).
+    const prev = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: 'FAILED' }, orderBy: { createdAt: 'desc' } });
+    const prevDraft = (prev?.input as { draftUrl?: string } | null)?.draftUrl;
     if (!images?.length) { // a retry keeps the listing images saved on the images task
       const t = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: 'COMPLETED' }, orderBy: { updatedAt: 'desc' } });
       const saved = (t?.evidence as { images?: string[] } | null)?.images;
       if (saved?.length) images = saved;
     }
-    const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand }, ...(images?.length ? { images } : {}) } as Prisma.InputJsonValue } });
+    const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand }, ...(images?.length ? { images } : {}), ...(prevDraft ? { draftUrl: prevDraft } : {}) } as Prisma.InputJsonValue } });
     await this.audit.log({ actor: user ?? undefined, action: 'portal_bot.new_listing_start', entity: 'PortalRun', entityId: run.id, organizationId: f.orgId, after: { requestId } });
     void this.execute(run.id, 'new').catch((e) => this.log.error(e));
     return { id: run.id, status: run.status };

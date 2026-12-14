@@ -526,7 +526,11 @@ export class PortalBotService {
       await page.waitForTimeout(800);
     }
     // "A new way to add your variants!" (product details page): an info card with one Continue button.
-    if (await page.getByText('A new way to add your variants').isVisible().catch(() => false)) await page.getByRole('button', { name: 'Continue' }).last().click(quick).catch(() => undefined);
+    for (let i = 0; i < 3 && await page.getByText('A new way to add your variants').first().isVisible().catch(() => false); i++) {
+      const ok = await page.locator('button:has-text("Continue")').last().click({ timeout: 2000, force: true }).then(() => true).catch(() => false);
+      if (!ok) await page.keyboard.press('Escape').catch(() => undefined);
+      await page.waitForTimeout(800);
+    }
   }
 
   /** "text=Login", "role=button[name=Next]" or any Playwright selector; plain words match visible text. */
