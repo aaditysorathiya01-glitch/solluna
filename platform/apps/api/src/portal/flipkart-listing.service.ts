@@ -331,6 +331,13 @@ export class FlipkartListingService implements OnModuleInit {
     return { id: runId, status: 'SUBMITTING' };
   }
 
+  /** Owner: stop every new-listing run of a client that has not reached Send to QC. */
+  async stopAll(user: AuthUser, orgId: string) {
+    const r = await this.db.portalRun.updateMany({ where: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'NEEDS_INFO', 'READY'] } }, data: { status: 'REJECTED', error: 'Stopped by the owner' } });
+    await this.audit.log({ actor: user, action: 'portal_bot.new_listings_stopped', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { stopped: r.count } });
+    return { stopped: r.count };
+  }
+
   async reject(user: AuthUser, runId: string, note?: string) {
     const run = await this.db.portalRun.findUnique({ where: { id: runId } });
     if (!run || !['READY', 'NEEDS_INFO'].includes(run.status)) throw new BadRequestException('Only a READY or NEEDS_INFO listing run can be rejected');
@@ -345,8 +352,9 @@ export class FlipkartListingService implements OnModuleInit {
 
   private async resumeAfterRestart() {
     if (!this.bot.configured) return;
-    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', updatedAt: { lt: this.bootAt } }, orderBy: { createdAt: 'asc' } });
+    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING'] }, updatedAt: { lt: this.bootAt } }, orderBy: { createdAt: 'asc' } });
     for (const r of runs) {
+      if (r.status === 'SUBMITTING') { void this.sendToQc(r.id, null).catch((e) => this.log.error(e)); continue; }
       const inp = (r.input ?? {}) as { draftUrl?: string };
       this.log.log(`resuming listing run ${r.id} after restart`);
       void this.execute(r.id, inp.draftUrl ? 'resume' : 'new').catch((e) => this.log.error(e));
@@ -370,6 +378,8 @@ export class FlipkartListingService implements OnModuleInit {
     try {
       const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
       close = opened.close;
+      // Stopped by the owner while it waited for the browser: do nothing.
+      if ((await this.db.portalRun.findUnique({ where: { id }, select: { status: true } }))?.status === 'REJECTED') return;
       const page = opened.holder.page;
       current = page;
       const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
