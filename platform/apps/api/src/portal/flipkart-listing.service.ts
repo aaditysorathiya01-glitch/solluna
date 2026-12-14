@@ -516,6 +516,26 @@ export class FlipkartListingService implements OnModuleInit {
         await snap(`Filled: ${TAB_NAME[tab]}`);
       }
 
+      // Flipkart shows some fields only after others are filled (Manufacturing date, then Shelf Life): read again and
+      // fill what appeared from the answers / template values. Two passes (Shelf Life opens after the date).
+      for (let pass = 0; pass < 2; pass++) {
+        let more = 0;
+        for (const tab of FK_TABS) {
+          await openTab(page, tab);
+          const late = (await readRows(page, tab)).filter((r) => !r.value && !plan.has(rowKey(r)));
+          if (!late.length) continue;
+          const lp = fromClient(late, f.data, { ...(paste ?? {}), ...(input.answers ?? {}) }).plan;
+          for (const r of late) {
+            const v = lp.get(rowKey(r)); if (!v?.value) continue;
+            const locked = r.disabled && await page.locator(ROW_SEL).nth(r.index).locator('input:disabled, button[role="combobox"][disabled]').count().then((c) => c > 0).catch(() => true);
+            if (locked) continue;
+            try { await fillRow(page, r, v.value, v.unit); plan.set(rowKey(r), v); more++; filled.push({ field: r.label, value: `${v.value}${v.unit ? ` ${v.unit}` : ''} (${SOURCE[v.source]}; shown by Flipkart later)` }); }
+            catch { await this.bot.dismissPopups(page); await page.keyboard.press('Escape').catch(() => undefined); }
+          }
+        }
+        if (!more) break;
+      }
+
       // What is still blank and mandatory, after filling (Flipkart can add fields when a choice is made).
       const after: FkRow[] = [];
       for (const tab of FK_TABS) { await openTab(page, tab); after.push(...await readRows(page, tab)); }
