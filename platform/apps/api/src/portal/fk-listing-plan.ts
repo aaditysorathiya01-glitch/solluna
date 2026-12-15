@@ -180,6 +180,19 @@ export function uniqueModelName(name: string, used: string[], sku: string) {
 }
 
 /** Owner, 14 Dec 2026: Haiku makes each copy's model name: the same name, slightly different, never one already used. */
+/** Owner, 15 Dec 2026: keep only keywords a buyer of THIS product would search (Search Trends lists the whole category). */
+export async function relevantKeywords(product: { title: string; description: string; vertical: string }, keywords: string[]): Promise<string[]> {
+  if (!keywords.length) return keywords;
+  const system = 'You check marketplace search keywords for one product. Keep a keyword only if a shopper typing it would want THIS product (same kind of product and use). Drop keywords for other products (bike/car polish for a floor cleaner, food, colours alone, other sizes only like "5 litre" when the product is 1 L, machines). Reply with JSON only: {"keep":["..."]} using the keywords exactly as given.';
+  const user = `Product: ${product.title}\nCategory: ${product.vertical}\nDescription: ${product.description.slice(0, 800)}\n\nKeywords:\n${keywords.join('\n')}`;
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 2000, system, messages: [{ role: 'user', content: user }] });
+  const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+  const m = /\{[\s\S]*\}/.exec(text);
+  const keep = new Set(((m ? JSON.parse(m[0]) : {}) as { keep?: string[] }).keep?.map((k) => k.toLowerCase().trim()) ?? []);
+  if (!keep.size) throw new Error('keyword check returned nothing');
+  return keywords.filter((k) => keep.has(k.toLowerCase().trim()));
+}
+
 export async function variantModelName(base: string, used: string[], product: string, details = '') {
   const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 60,
     system: 'You write one Flipkart "Model Name" for a seller. Keep the given name almost the same and make it slightly different (reorder words, add or swap one small true detail taken from the product name, description or key features, such as size, count, pack, use, technology, material or a feature like "Leak Lock Gel", "Maxi Cottony", "Day & Night"). Never use the brand name. Never equal any name in the used list (case-insensitive). At most 60 characters. Reply with the name only.',

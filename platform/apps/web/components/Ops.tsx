@@ -368,6 +368,16 @@ function ListingImages({ ctx, onChanged }: { ctx: Context; onChanged: () => Prom
   const [msg, setMsg] = useState<string | null>(null);
   const add = (list: FileList | null) => setFiles((f) => [...f, ...Array.from(list ?? []).filter((x) => x.type.startsWith('image/'))].slice(0, 10));
   const move = (i: number, d: number) => setFiles((f) => { const n = [...f]; const j = i + d; if (j < 0 || j >= n.length) return f; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  const clientPhotos = String((ctx.task.requiredInputs as Record<string, unknown> | null)?.clientPhotos ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10);
+  async function useClient() {
+    setBusy(true); setMsg(null);
+    try {
+      await api(`/ops/tasks/${ctx.task.id}/listing-images`, { method: 'POST', body: { documentIds: clientPhotos } });
+      setMsg('Client photos used. The bot is creating the listing on Flipkart now.');
+      await onChanged();
+    } catch (e) { setMsg((e as Error).message); }
+    setBusy(false);
+  }
   async function send() {
     if (!files.length) return;
     setBusy(true); setMsg(null);
@@ -388,6 +398,21 @@ function ListingImages({ ctx, onChanged }: { ctx: Context; onChanged: () => Prom
     <div className="card p-6">
       <p className="label">Listing images</p>
       <p className="mt-1 text-sm text-ink-3">Upload in the order they should appear on Flipkart. The first is the main image (white background, 1000 px or more). Up to 10.</p>
+      {clientPhotos.length > 0 && (
+        <div className="mt-3 rounded-xl border border-ink/10 p-3">
+          <p className="text-sm font-medium">Photos the client sent ({clientPhotos.length})</p>
+          <ol className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {clientPhotos.map((id, i) => (
+              <li key={id} className="text-xs">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <a href={`/api/documents/${id}/download`} target="_blank" rel="noreferrer"><img src={`/api/documents/${id}/download`} alt={`Client photo ${i + 1}`} className="aspect-square w-full rounded-lg bg-white object-contain" /></a>
+                <p className="mt-1">{i === 0 ? 'Main' : i + 1}</p>
+              </li>
+            ))}
+          </ol>
+          <button className="btn-primary mt-3" disabled={busy} onClick={() => useClient()}>{busy ? 'Starting…' : 'Use these photos & start the bot'}</button>
+        </div>
+      )}
       <label className="btn-ghost mt-3 inline-flex cursor-pointer py-1.5 text-xs">
         Add images
         <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { add(e.target.files); e.target.value = ''; }} />

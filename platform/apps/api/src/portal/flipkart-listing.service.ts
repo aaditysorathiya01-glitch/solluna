@@ -14,7 +14,7 @@ import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
-import { fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
+import { relevantKeywords, fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -116,7 +116,13 @@ export class FlipkartListingService implements OnModuleInit {
         if (k && k.replace(/[^a-z0-9]/g, '').length >= 2) checked.push(k);
       }
     }
-    const kw = [...new Set([...checked, ...researched.map((x) => x.toLowerCase())])].slice(0, 100);
+    // Owner, 15 Dec 2026: Search Trends returns the whole category (bike polish for a tile cleaner): keep only this product's.
+    const research = researched.map((x) => x.toLowerCase());
+    const fitting = fromTemplate || !research.length ? research : await relevantKeywords({ title: f.title, description: f.description, vertical: f.vertical }, research).catch((e) => { this.log.warn(`keyword relevance: ${(e as Error).message}`); return [] as string[]; });
+    // Owner, 12/15 Dec 2026: our brand's own keywords too ("<brand> tile cleaner"), first, from the best generic ones.
+    const brand = String(f.brand ?? '').toLowerCase().trim();
+    const branded = brand ? [...checked, ...fitting].filter((k) => !k.includes(brand)).slice(0, 15).map((k) => `${brand} ${k}`) : [];
+    const kw = [...new Set([...(brand ? [brand] : []), ...branded, ...checked, ...fitting])].slice(0, 100);
     if (given.length) await this.audit.log({ action: 'listing.keywords_checked', entity: 'ServiceRequest', entityId: requestId, organizationId: orgId, after: { given: given.length, kept: checked.length, dropped: given.filter((g) => !checked.includes(g)).slice(0, 30), researched: researched.length, final: kw.length } });
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
     if (pr && pr.stepIndex > 1 && kw.length) {
@@ -128,6 +134,7 @@ export class FlipkartListingService implements OnModuleInit {
     }
     // Owner, 14 Dec 2026: the images step is a task in Admin → Task queue; the owner uploads the images there.
     const open = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: { notIn: ['COMPLETED', 'CANCELLED'] } } });
+    if (open) await this.db.task.update({ where: { id: open.id }, data: { requiredInputs: { ...((open.requiredInputs as object) ?? {}), keywords: kw.slice(0, 30) } as Prisma.InputJsonValue } });
     if (!open) {
       const d = f.data as Record<string, unknown>;
       const task = await this.db.task.create({ data: {
