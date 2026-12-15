@@ -204,10 +204,14 @@ export async function brandTerms(product: { title: string; brand: string; descri
   return [...new Set([product.brand, ...list].map((x) => String(x ?? '').toLowerCase().replace(/\s+/g, ' ').trim()).filter((x) => x.length >= 2))].slice(0, 4);
 }
 
-export async function variantModelName(base: string, used: string[], product: string, details = '') {
+export async function variantModelName(base: string, used: string[], product: string, details = '', brands: string[] = []) {
+  // Owner, 15 Dec 2026: names read like the owner's examples for KOTONS XXL pads ("Maxi Cottony Leak Lock Gel Sanitary
+  // Pads for Women XXL 320mm", "Extra Long 320mm Sanitary Pads with Leak Lock Gel Technology", "Leak Lock Gel Sanitary
+  // Pads for Women, Maxi Cottony XXL"): the product type plus its real features, size and count, worded differently each time.
   const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 60,
-    system: 'You write one Flipkart "Model Name" for a seller. Keep the given name almost the same and make it slightly different (reorder words, add or swap one small true detail taken from the product name, description or key features, such as size, count, pack, use, technology, material or a feature like "Leak Lock Gel", "Maxi Cottony", "Day & Night"). Never use the brand name. Never equal any name in the used list (case-insensitive). At most 60 characters. Reply with the name only.',
-    messages: [{ role: 'user', content: `Base model name: ${base}\nProduct: ${product}\n${details ? `Description and key features (details you may use):\n${details.slice(0, 2500)}\n` : ''}Already used (never repeat):\n${used.slice(0, 80).join('\n') || '-'}` }] });
-  const name = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').split('\n')[0].replace(/^["']|["']$/g, '').trim();
+    system: 'You write one Flipkart "Model Name" for a seller. Write it like these examples (for XXL sanitary pads): "Maxi Cottony Leak Lock Gel Sanitary Pads for Women XXL 320mm"; "Leak Lock Gel Maxi Cottony Extra Long Pads for Women 320mm"; "XXL 320mm Maxi Cottony Sanitary Pads with Leak Lock Gel"; "Extra Long 320mm Sanitary Pads with Leak Lock Gel Technology"; "Maxi Cottony Soft Sanitary Pads for Women XXL 40 Count". That is: the product type plus 2 to 4 true details taken only from the product name, description or key features (size, length, count, technology, material, softness, use), worded and ordered differently from every used name. Never invent a detail. Never use a brand, sub-brand or company name. Never equal or nearly copy a name in the used list. 35 to 65 characters. Reply with the name only.',
+    messages: [{ role: 'user', content: `Earlier model name: ${base}\nProduct: ${product}\n${brands.length ? `Brand words to leave out: ${brands.join(', ')}\n` : ''}${details ? `Description and key features (details you may use):\n${details.slice(0, 2500)}\n` : ''}Already used (never repeat):\n${used.slice(0, 80).join('\n') || '-'}` }] });
+  let name = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').split('\n')[0].replace(/^["']|["']$/g, '').trim();
+  for (const b of brands) if (b.trim().length > 2) name = name.replace(new RegExp(`\\b${b.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'ig'), '').replace(/\s{2,}/g, ' ').trim();
   return { name: name || base, usage: res.usage };
 }

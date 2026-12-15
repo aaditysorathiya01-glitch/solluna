@@ -512,7 +512,7 @@ export class FlipkartListingService implements OnModuleInit {
         const want = input.modelName ?? pasteName ?? plan.get(k)?.value ?? modelRow.value ?? '';
         if (want) {
           const used = await this.usedModelNames(f.orgId, id);
-          if (!input.modelName) { const v = await variantModelName(want, used, f.title, [f.description, String(f.data.keyFeatures ?? ''), String(f.data.otherFeatures ?? '')].filter(Boolean).join('\n')).catch(() => null); if (v) { await this.logCost(f.orgId, id, v.usage, 'model name'); input.modelName = uniqueModelName(v.name, used, f.sku); } }
+          if (!input.modelName) { const v = await variantModelName(want, used, f.title, [f.description, String(f.data.keyFeatures ?? ''), String(f.data.otherFeatures ?? '')].filter(Boolean).join('\n'), [String(f.data.brand ?? ''), ...((await brandTerms({ title: f.title, brand: String(f.data.brand ?? ''), description: f.description }).catch(() => [])) as string[])].filter(Boolean)).catch(() => null); if (v) { await this.logCost(f.orgId, id, v.usage, 'model name'); input.modelName = uniqueModelName(v.name, used, f.sku); } }
           input.modelName = input.modelName ?? uniqueModelName(want, used, f.sku);
           if (modelRow.value !== input.modelName) plan.set(k, { ...(plan.get(k) ?? { source: 'description' as const }), value: input.modelName, source: 'description', why: 'model name, unique for this seller' });
         }
