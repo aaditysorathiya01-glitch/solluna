@@ -193,6 +193,16 @@ export async function relevantKeywords(product: { title: string; description: st
   return keywords.filter((k) => keep.has(k.toLowerCase().trim()));
 }
 
+/** Owner, 15 Dec 2026: the brand names a buyer may type: main brand, sub-brand and product line ("pidilite", "roff", "roff cera clean"). */
+export async function brandTerms(product: { title: string; brand: string; description: string }): Promise<string[]> {
+  const system = 'From a product title, list the brand names a shopper might type: the main brand, any sub-brand and the product line name, lower case, most specific last. Example: title "Roff Cera Clean Tile Cleaner 1 L", brand "Pidilite" → ["pidilite","roff","roff cera clean"]. Never include generic words (cleaner, liquid, sizes). Reply with JSON only: {"brands":[...]}';
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 200, system, messages: [{ role: 'user', content: `Brand: ${product.brand}\nTitle: ${product.title}\nDescription: ${product.description.slice(0, 300)}` }] });
+  const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+  const m = /\{[\s\S]*\}/.exec(text);
+  const list = ((m ? JSON.parse(m[0]) : {}) as { brands?: string[] }).brands ?? [];
+  return [...new Set([product.brand, ...list].map((x) => String(x ?? '').toLowerCase().replace(/\s+/g, ' ').trim()).filter((x) => x.length >= 2))].slice(0, 4);
+}
+
 export async function variantModelName(base: string, used: string[], product: string, details = '') {
   const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 60,
     system: 'You write one Flipkart "Model Name" for a seller. Keep the given name almost the same and make it slightly different (reorder words, add or swap one small true detail taken from the product name, description or key features, such as size, count, pack, use, technology, material or a feature like "Leak Lock Gel", "Maxi Cottony", "Day & Night"). Never use the brand name. Never equal any name in the used list (case-insensitive). At most 60 characters. Reply with the name only.',

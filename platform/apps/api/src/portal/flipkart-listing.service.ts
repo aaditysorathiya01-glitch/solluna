@@ -14,7 +14,7 @@ import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
-import { relevantKeywords, fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
+import { relevantKeywords, brandTerms, fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -120,9 +120,12 @@ export class FlipkartListingService implements OnModuleInit {
     const research = researched.map((x) => x.toLowerCase());
     const fitting = fromTemplate || !research.length ? research : await relevantKeywords({ title: f.title, description: f.description, vertical: f.vertical }, research).catch((e) => { this.log.warn(`keyword relevance: ${(e as Error).message}`); return [] as string[]; });
     // Owner, 12/15 Dec 2026: our brand's own keywords too ("<brand> tile cleaner"), first, from the best generic ones.
-    const brand = String(f.brand ?? '').toLowerCase().trim();
-    const branded = brand ? [...checked, ...fitting].filter((k) => !k.includes(brand)).slice(0, 15).map((k) => `${brand} ${k}`) : [];
-    const kw = [...new Set([...(brand ? [brand] : []), ...branded, ...checked, ...fitting])].slice(0, 100);
+    // Main brand, sub-brand and product line all get their own keywords (owner: Pidilite → Roff → Cera Clean).
+    const brands = f.brand ? await brandTerms({ title: f.title, brand: f.brand, description: f.description }).catch(() => [String(f.brand).toLowerCase().trim()]) : [];
+    const generic = [...checked, ...fitting].filter((k) => !brands.some((b) => k.includes(b)));
+    const perBrand = brands.length ? Math.max(3, Math.floor(18 / brands.length)) : 0;
+    const branded = generic.slice(0, perBrand).flatMap((k) => brands.map((b) => `${b} ${k}`));
+    const kw = [...new Set([...brands, ...branded, ...checked, ...fitting])].slice(0, 100);
     if (given.length) await this.audit.log({ action: 'listing.keywords_checked', entity: 'ServiceRequest', entityId: requestId, organizationId: orgId, after: { given: given.length, kept: checked.length, dropped: given.filter((g) => !checked.includes(g)).slice(0, 30), researched: researched.length, final: kw.length } });
     // The keywords belong to this request (a listing never takes another listing's keywords).
     if (kw.length) {
