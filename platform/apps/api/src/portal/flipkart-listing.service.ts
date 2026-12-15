@@ -124,6 +124,11 @@ export class FlipkartListingService implements OnModuleInit {
     const branded = brand ? [...checked, ...fitting].filter((k) => !k.includes(brand)).slice(0, 15).map((k) => `${brand} ${k}`) : [];
     const kw = [...new Set([...(brand ? [brand] : []), ...branded, ...checked, ...fitting])].slice(0, 100);
     if (given.length) await this.audit.log({ action: 'listing.keywords_checked', entity: 'ServiceRequest', entityId: requestId, organizationId: orgId, after: { given: given.length, kept: checked.length, dropped: given.filter((g) => !checked.includes(g)).slice(0, 30), researched: researched.length, final: kw.length } });
+    // The keywords belong to this request (a listing never takes another listing's keywords).
+    if (kw.length) {
+      const rq = await this.db.serviceRequest.findUnique({ where: { id: requestId }, select: { details: true } });
+      await this.db.serviceRequest.update({ where: { id: requestId }, data: { details: { ...((rq?.details as object) ?? {}), keywords: kw.slice(0, 100).join(', ') } as Prisma.InputJsonValue } });
+    }
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } });
     if (pr && pr.stepIndex > 1 && kw.length) {
       // Re-run after the keywords step (e.g. the first research failed): replace the saved keywords.
@@ -338,6 +343,15 @@ export class FlipkartListingService implements OnModuleInit {
     return { id: runId, status: 'SUBMITTING' };
   }
 
+  /** Owner: change a new listing's SKU before the bot submits it. */
+  async setSku(user: AuthUser, requestId: string, sku: string) {
+    const rq = await this.db.serviceRequest.findUnique({ where: { id: requestId }, select: { organizationId: true } });
+    if (!rq) throw new NotFoundException('Request not found');
+    const r = await this.forms.changeSku(rq.organizationId, requestId, sku);
+    await this.audit.log({ actor: user, action: 'listing.sku_changed', entity: 'ServiceRequest', entityId: requestId, organizationId: rq.organizationId, after: r });
+    return r;
+  }
+
   /** Owner: stop every new-listing run of a client that has not reached Send to QC. */
   async stopAll(user: AuthUser, orgId: string) {
     const r = await this.db.portalRun.updateMany({ where: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'NEEDS_INFO', 'READY'] } }, data: { status: 'REJECTED', error: 'Stopped by the owner' } });
@@ -453,7 +467,7 @@ export class FlipkartListingService implements OnModuleInit {
       input.seen = rows.map((r) => `${TAB_NAME[r.tab]} · ${r.label}${r.required ? '*' : ''} [${r.kind}${r.unit ? ` ${r.unit}` : ''}${r.disabled ? ' locked' : ''}]`);
 
       // Plan: client form + answers, then the product name + description for what is left (once per field).
-      const checkedKw = await this.pipelineKeywords(f.orgId);
+      const checkedKw = await this.pipelineKeywords(f.orgId, f.requestId);
       const { plan, problems } = fromClient(rows, checkedKw ? { ...f.data, searchKeywords: checkedKw.split(', ').join('\n') } : f.data, input.answers ?? {});
       const earlier = input.plan ?? {};
       for (const [k, p] of Object.entries(earlier)) if (!plan.has(k) && p.source === 'description') plan.set(k, p);
@@ -500,6 +514,7 @@ export class FlipkartListingService implements OnModuleInit {
       }
       input.plan = Object.fromEntries([...plan].filter(([, p]) => p.source === 'description'));
 
+      if ((await this.db.portalRun.findUnique({ where: { id }, select: { status: true } }))?.status === 'REJECTED') return;
       // Fill tab by tab (fresh row positions each time; a field already showing the value is left alone).
       const failed: { row: FkRow; why: string }[] = [...problems];
       for (const tab of FK_TABS) {
@@ -596,6 +611,7 @@ export class FlipkartListingService implements OnModuleInit {
 
   /** Approved: open the draft, make sure nothing mandatory is blank, Send to QC, read Flipkart's answer. */
   private async sendToQc(id: string, approver: AuthUser | null) {
+    if ((await this.db.portalRun.findUnique({ where: { id }, select: { status: true } }))?.status === 'REJECTED') return;
     const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
     const input = run.input as unknown as RunState;
     const shots = ((run.shots as { step: string; png: string }[] | null) ?? []);
@@ -688,7 +704,9 @@ export class FlipkartListingService implements OnModuleInit {
   }
 
   /** Top keywords the team pasted in the pipeline's keywords step, if any (used for Flipkart's Search Keywords). */
-  private async pipelineKeywords(orgId: string) {
+  private async pipelineKeywords(orgId: string, requestId?: string | null) {
+    const own = requestId ? ((await this.db.serviceRequest.findUnique({ where: { id: requestId }, select: { details: true } }))?.details as { keywords?: string } | null)?.keywords : undefined;
+    if (own) return own.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30).join(', ');
     const pr = await this.db.pipelineRun.findFirst({ where: { organizationId: orgId, pipeline: 'NEW_LISTING', branch: 'FLIPKART_LISTING' }, orderBy: { createdAt: 'desc' } });
     const kw = (pr?.data as Record<string, string> | null)?.keywords;
     return kw && !/^no keyword/i.test(kw) ? kw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30).join(', ') : '';
