@@ -137,6 +137,16 @@ export class LabelAutoService implements OnModuleInit {
         const lines = await this.stock.readOrders(page, 'pendingToAccept');
         if (!lines.length) { note('ACCEPT', 'Nothing to accept'); await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); return; }
         if (run.checks >= MAX_CHECKS) throw new Error(`${lines.length} order item(s) are still in To Accept after ${MAX_CHECKS} tries`);
+        // Orders Flipkart will not let us accept (e.g. "Missing Package Details"): their checkbox is disabled. Leave them
+        // for the owner and go on with the rest.
+        const enabled = await page.locator('tbody input[type="checkbox"]:not(:disabled)').count().catch(() => 1);
+        if (!enabled) {
+          const ids = lines.map((l) => (l as { ref?: string }).ref).filter(Boolean).join(', ');
+          const why = (await page.getByText(/missing package details/i).count().catch(() => 0)) ? ' (Flipkart: Missing Package Details)' : '';
+          note('ACCEPT', `Skipped ${lines.length} order item(s) Flipkart will not accept${why}: ${ids}`);
+          await this.alert(run.organizationId, `Daily labels: ${lines.length} order item(s) left in To Accept${why}: ${ids}. Fill the package details on Seller Hub and accept them by hand; the bot went on with the rest.`).catch(() => undefined);
+          await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); return;
+        }
         await this.selectAll(page);
         await shot(`To Accept: ${lines.length} selected`);
         if (run.dry) { note('ACCEPT', `DRY: would accept ${lines.length} order item(s)`); return this.dryStop(run.id, run.organizationId, shots, log); }
