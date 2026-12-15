@@ -297,7 +297,9 @@ export class FlipkartListingService implements OnModuleInit {
       if (saved?.length) images = saved;
     }
     const req = await this.db.serviceRequest.findUnique({ where: { id: requestId }, select: { details: true } });
-    const seed = (req?.details as { seedAnswers?: Record<string, { value: string; unit?: string }> } | null)?.seedAnswers;
+    const seed0 = (req?.details as { seedAnswers?: Record<string, { value: string; unit?: string }> } | null)?.seedAnswers;
+    const prevAnswers = (prev?.input as { answers?: Record<string, { value: string; unit?: string }> } | null)?.answers;
+    const seed = prevAnswers || seed0 ? { ...(prevAnswers ?? {}), ...(seed0 ?? {}) } : undefined; // a retry keeps the answers already given
     const run = await this.db.portalRun.create({ data: { organizationId: f.orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: { ...(seed ? { answers: seed } : {}), mp: 'FLIPKART', sku: f.sku, title: f.title, values: { vertical: f.vertical, brand: f.brand }, ...(images?.length ? { images } : {}), ...(prevDraft ? { draftUrl: prevDraft } : {}) } as Prisma.InputJsonValue } });
     await this.audit.log({ actor: user ?? undefined, action: 'portal_bot.new_listing_start', entity: 'PortalRun', entityId: run.id, organizationId: f.orgId, after: { requestId } });
     void this.execute(run.id, 'new').catch((e) => this.log.error(e));
@@ -510,7 +512,7 @@ export class FlipkartListingService implements OnModuleInit {
         const want = input.modelName ?? pasteName ?? plan.get(k)?.value ?? modelRow.value ?? '';
         if (want) {
           const used = await this.usedModelNames(f.orgId, id);
-          if (!input.modelName && paste) { const v = await variantModelName(want, used, f.title, [f.description, String(f.data.keyFeatures ?? ''), String(f.data.otherFeatures ?? '')].filter(Boolean).join('\n')).catch(() => null); if (v) { await this.logCost(f.orgId, id, v.usage, 'model name'); input.modelName = uniqueModelName(v.name, used, f.sku); } }
+          if (!input.modelName) { const v = await variantModelName(want, used, f.title, [f.description, String(f.data.keyFeatures ?? ''), String(f.data.otherFeatures ?? '')].filter(Boolean).join('\n')).catch(() => null); if (v) { await this.logCost(f.orgId, id, v.usage, 'model name'); input.modelName = uniqueModelName(v.name, used, f.sku); } }
           input.modelName = input.modelName ?? uniqueModelName(want, used, f.sku);
           if (modelRow.value !== input.modelName) plan.set(k, { ...(plan.get(k) ?? { source: 'description' as const }), value: input.modelName, source: 'description', why: 'model name, unique for this seller' });
         }
@@ -644,6 +646,24 @@ export class FlipkartListingService implements OnModuleInit {
         // Owner, 14 Dec 2026: Send to QC opens as soon as the Image addition tab is opened (the page re-checks then).
         await openTab(page, 'tab_product_images').catch(() => undefined);
         for (let i = 0; i < 6 && await qcBtn.isDisabled().catch(() => false); i++) await page.waitForTimeout(2000);
+      }
+      // Owner, 15 Dec 2026: still grey -> Save & Go Back, open Listings in Progress, Continue on this SKU, then Send to QC.
+      if (await qcBtn.isDisabled().catch(() => false) && input.sku) {
+        await page.getByRole('button', { name: /save & go back/i }).first().click({ timeout: 15_000 }).catch(() => undefined);
+        await page.waitForTimeout(5000);
+        await page.goto('https://seller.flipkart.com/index.html#dashboard/listingsInProgress', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        await page.waitForTimeout(8000); await this.bot.dismissPopups(page);
+        const search = page.getByPlaceholder(/search by sku id/i).first();
+        if (await search.isVisible().catch(() => false)) { await search.fill(input.sku); await search.press('Enter'); await page.waitForTimeout(5000); }
+        const row = page.locator(`xpath=//span[normalize-space()=${JSON.stringify(input.sku)}]/ancestor::div[.//button[normalize-space()='Continue']][1]`).first();
+        await row.getByRole('button', { name: /^continue$/i }).first().click({ timeout: 20_000 });
+        await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
+        await page.waitForTimeout(4000); await this.bot.dismissPopups(page);
+        if (/addListings\/single/.test(page.url())) input.draftUrl = page.url();
+        await openTab(page, 'tab_product_images').catch(() => undefined);
+        for (let i = 0; i < 8 && await qcBtn.isDisabled().catch(() => false); i++) await page.waitForTimeout(2000);
+        const png2 = await page.screenshot({ type: 'png' }).catch(() => null);
+        if (png2) shots.push({ step: 'Reopened from Listings in Progress', png: png2.toString('base64') });
       }
       if (await qcBtn.isDisabled().catch(() => false)) {
         await page.locator('button:has-text("Send to QC")').first().locator('xpath=preceding-sibling::*[1]').hover().catch(() => undefined);
