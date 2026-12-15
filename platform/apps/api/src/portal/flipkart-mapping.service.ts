@@ -249,12 +249,35 @@ export class FlipkartMappingService implements OnModuleInit {
       }
       // Submit, then Flipkart's own confirmation is the evidence: mapping to an existing FSN shows "Listing added
       // successfully" and goes straight to My Listings (it never appears in Listings in Progress, learned 21 Nov 2026).
-      await pg().getByRole('button', { name: /^submit$/i }).last().click({ timeout: 15_000 });
-      const ok = await pg().getByText(/listing added successfully/i).first().waitFor({ timeout: 30_000 }).then(() => true).catch(() => false);
-      await snap(pg(), 'After Submit');
-      if (!ok) {
+      // Owner, 15 Dec 2026: when Flipkart says the MRP is outside its limit and gives the average price, and that average is
+      // above our selling price, use it as the MRP. A SKU Flipkart already has on another listing → next number (SKUs never repeat).
+      const fixes: string[] = [];
+      for (let attempt = 0; ; attempt++) {
+        await pg().getByRole('button', { name: /^submit$/i }).last().click({ timeout: 15_000 });
+        const ok = await pg().getByText(/listing added successfully/i).first().waitFor({ timeout: 30_000 }).then(() => true).catch(() => false);
+        await snap(pg(), attempt ? `After Submit (try ${attempt + 1})` : 'After Submit');
+        if (ok) break;
         const errors = await this.formErrors(pg());
-        throw new Error(errors.length ? `Flipkart rejected the form: ${errors.join('; ').slice(0, 400)}` : 'Submitted, but Flipkart did not show "Listing added successfully". Check the screenshot before retrying.');
+        const all = errors.join(' ');
+        const fix: Record<string, string> = {};
+        const avg = /maximum retail price is not within allowed limit[^\d]*average price is\s*([\d.]+)/i.exec(all);
+        const sp = Number(input.values.sellingPrice);
+        if (avg && Number(avg[1]) > sp && String(Math.round(Number(avg[1]))) !== input.values.mrp) fix.mrp = String(Math.round(Number(avg[1])));
+        const skuM = /^(.*-\s*)(\d+)$/.exec(input.values.sellerSku ?? input.sku ?? '');
+        if (/sku id is already listed/i.test(all) && skuM) fix.sellerSku = `${skuM[1]}${Number(skuM[2]) + 1}`;
+        if (!errors.length || !Object.keys(fix).length || attempt >= 5) {
+          throw new Error(errors.length ? `Flipkart rejected the form: ${errors.join('; ').slice(0, 400)}` : 'Submitted, but Flipkart did not show "Listing added successfully". Check the screenshot before retrying.');
+        }
+        if (fix.mrp) fixes.push(`MRP ${input.values.mrp} → ${fix.mrp} (Flipkart's average price; above the selling price ${sp})`);
+        if (fix.sellerSku) fixes.push(`SKU ${input.values.sellerSku} → ${fix.sellerSku} (already used on another Flipkart listing)`);
+        Object.assign(input.values, fix);
+        if (fix.sellerSku) input.sku = fix.sellerSku;
+        await this.fill(pg(), fix);
+      }
+      if (fixes.length) {
+        filled.push(...fixes.map((f) => ({ field: 'Changed after Flipkart rejected it', value: f })));
+        await this.db.portalRun.update({ where: { id }, data: { input: input as unknown as Prisma.InputJsonValue } });
+        await this.audit.log({ actor: approver ?? undefined, action: 'portal_bot.mapping_auto_fixed', entity: 'PortalRun', entityId: id, organizationId: orgOfRun, after: { fixes } });
       }
       const listingRef = refOf(input);
       await this.db.portalRun.update({ where: { id }, data: { status: 'SUBMITTED', filled, shots: shots as unknown as Prisma.InputJsonValue, listingRef } });
@@ -263,9 +286,19 @@ export class FlipkartMappingService implements OnModuleInit {
       const msg = (e as Error).message.split('\n')[0].slice(0, 500);
       this.log.warn(`run ${id}: ${msg}`);
       await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: msg, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      await this.tellFailed(id, input, msg);
     } finally {
       await close?.();
     }
+  }
+
+  /** A failed mapping is shown on the client's request (BLOCKED, with Flipkart's reason) and in the owner's private chat. */
+  private async tellFailed(id: string, input: RunInput, msg: string) {
+    const run = await this.db.portalRun.findUnique({ where: { id }, select: { organizationId: true, requestId: true } });
+    if (!run?.requestId) return;
+    const req = await this.db.serviceRequest.findUnique({ where: { id: run.requestId }, select: { details: true } });
+    await this.db.serviceRequest.update({ where: { id: run.requestId }, data: { status: 'BLOCKED', details: { ...((req?.details as object) ?? {}), lastError: msg } as Prisma.InputJsonValue } }).catch(() => undefined);
+    await this.db.ownerMessage.create({ data: { organizationId: run.organizationId, sender: 'MANAGER', kind: 'alert', body: `Mapping ${refOf(input)} (SKU ${input.sku}) failed: ${msg}` } }).catch(() => undefined);
   }
 
   /** Amazon: sign in → Add offer form for the ASIN → fill → (Submit → Amazon's confirmation). */

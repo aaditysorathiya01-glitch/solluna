@@ -6,7 +6,7 @@ import { Status, SubTabs } from './ui';
 
 interface Template { id: string; marketplace: Marketplace; kind: FormKind; name: string; data: Record<string, string | number>; updatedAt: string }
 interface InfoQuestion { key: string; label: string; kind: 'text' | 'number' | 'date' | 'textarea' | 'single' | 'multi' | 'tags'; options?: string[]; unitOptions?: string[]; unit?: string; help?: string; why: string; required: boolean }
-interface Submission { id: string; marketplace: Marketplace; kind: FormKind; title: string; createdAt: string; requestId: string | null; status: string | null; entitlement: string | null; infoNeeded?: { runId: string; questions: InfoQuestion[] } | null }
+interface Submission { id: string; marketplace: Marketplace; kind: FormKind; title: string; createdAt: string; requestId: string | null; status: string | null; problem?: string | null; entitlement: string | null; infoNeeded?: { runId: string; questions: InfoQuestion[] } | null }
 type Values = Record<string, string>;
 interface Lookup { id: string; status: 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED'; fields: Record<string, string | number>; sources: string[]; notes: string | null; error: string | null; cached: boolean }
 
@@ -181,6 +181,7 @@ export function CatalogForms() {
                 <span><span className="font-medium">{s.title}</span><span className="block text-xs text-ink-3">{new Date(s.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span></span>
                 {s.infoNeeded?.questions.length ? <span className="chip bg-amber-50 text-amber-800">Information needed</span> : s.entitlement === 'LIMIT_REACHED' ? <span className="chip bg-amber-50 text-amber-800">Monthly limit reached</span> : s.status && <Status s={s.status} />}
               </div>
+              {s.problem ? <p className="mt-1 text-xs text-red-700">Marketplace did not accept it: {s.problem.replace(/^Flipkart rejected the form:\s*/i, '')} SOLLUNA is fixing it.</p> : null}
               {s.infoNeeded?.questions.length && s.requestId ? <InfoNeeded requestId={s.requestId} questions={s.infoNeeded.questions} onDone={() => load().catch(() => undefined)} /> : null}
             </li>
           ))}

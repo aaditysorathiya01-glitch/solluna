@@ -85,11 +85,11 @@ export class CatalogFormsService {
       this.db.catalogForm.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 50 }),
       this.db.catalogTemplate.findMany({ where: { organizationId: orgId }, orderBy: { name: 'asc' } }),
     ]);
-    const reqs = await this.db.serviceRequest.findMany({ where: { id: { in: forms.map((f) => f.requestId).filter((x): x is string => Boolean(x)) } }, select: { id: true, status: true, entitlement: true } });
+    const reqs = await this.db.serviceRequest.findMany({ where: { id: { in: forms.map((f) => f.requestId).filter((x): x is string => Boolean(x)) } }, select: { id: true, status: true, entitlement: true, details: true } });
     const byId = new Map(reqs.map((r) => [r.id, r]));
     const info = await this.infoNeeded(orgId, reqs.map((r) => r.id));
     return {
-      submissions: forms.map((f) => ({ id: f.id, marketplace: f.marketplace, kind: f.kind, title: f.title, createdAt: f.createdAt, requestId: f.requestId, infoNeeded: info.get(f.requestId ?? '') ?? null, status: byId.get(f.requestId ?? '')?.status ?? null, entitlement: byId.get(f.requestId ?? '')?.entitlement ?? null })),
+      submissions: forms.map((f) => ({ id: f.id, marketplace: f.marketplace, kind: f.kind, title: f.title, createdAt: f.createdAt, requestId: f.requestId, infoNeeded: info.get(f.requestId ?? '') ?? null, status: byId.get(f.requestId ?? '')?.status ?? null, entitlement: byId.get(f.requestId ?? '')?.entitlement ?? null, problem: byId.get(f.requestId ?? '')?.status === 'BLOCKED' ? ((byId.get(f.requestId ?? '')?.details as { lastError?: string } | null)?.lastError ?? null) : null })),
       templates: templates.map((t) => ({ id: t.id, marketplace: t.marketplace, kind: t.kind, name: t.name, data: t.data, updatedAt: t.updatedAt })),
     };
   }
