@@ -258,6 +258,13 @@ export class LabelAutoService implements OnModuleInit {
     await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_LABELS', status: 'READY', input: { labelRun: id, dry: true }, shots: shots as unknown as Prisma.InputJsonValue } });
   }
 
+  /** Staff: stop the client's running daily label run (the owner does the rest by hand). */
+  async stopToday(user: AuthUser, orgId: string) {
+    const r = await this.db.labelAutoRun.updateMany({ where: { organizationId: orgId, status: { in: ['RUNNING', 'WAITING'] } }, data: { status: 'FAILED', error: 'Stopped by the owner (done by hand)' } });
+    await this.audit.log({ actor: user, action: 'labels.auto_stopped', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { stopped: r.count } });
+    return { stopped: r.count };
+  }
+
   private async alert(orgId: string, body: string) {
     await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body } }).catch(() => undefined);
   }
