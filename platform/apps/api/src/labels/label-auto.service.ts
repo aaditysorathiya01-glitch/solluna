@@ -137,8 +137,10 @@ export class LabelAutoService implements OnModuleInit {
         const lines = await this.stock.readOrders(page, 'pendingToAccept');
         if (!lines.length) { note('ACCEPT', 'Nothing to accept'); await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); return; }
         if (run.checks >= MAX_CHECKS) throw new Error(`${lines.length} order item(s) are still in To Accept after ${MAX_CHECKS} tries`);
-        // Orders Flipkart will not let us accept (e.g. "Missing Package Details"): their checkbox is disabled. Leave them
-        // for the owner and go on with the rest.
+        // Owner, 15 Dec 2026: "Missing Package Details" → fill 13 × 13 × 13 cm, 0.4 kg and save, then accept as usual.
+        const fixed = await this.fillMissingPackages(page, note).catch((e) => { note('ACCEPT', `Package details not filled: ${(e as Error).message.split('\n')[0].slice(0, 150)}`); return 0; });
+        if (fixed) await shot(`Package details filled on ${fixed} order(s)`);
+        // Orders Flipkart still will not let us accept: their checkbox is disabled. Leave them for the owner and go on.
         const enabled = await page.locator('tbody input[type="checkbox"]:not(:disabled)').count().catch(() => 1);
         if (!enabled) {
           const ids = lines.map((l) => (l as { ref?: string }).ref).filter(Boolean).join(', ');
@@ -263,6 +265,46 @@ export class LabelAutoService implements OnModuleInit {
     const r = await this.db.labelAutoRun.updateMany({ where: { organizationId: orgId, status: { in: ['RUNNING', 'WAITING'] } }, data: { status: 'FAILED', error: 'Stopped by the owner (done by hand)' } });
     await this.audit.log({ actor: user, action: 'labels.auto_stopped', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { stopped: r.count } });
     return { stopped: r.count };
+  }
+
+  /** Default package for orders Flipkart shows as "Missing Package Details" (LABEL_DEFAULT_PACKAGE = "LxBxH cm x kg"). */
+  private pkg() {
+    const m = (process.env.LABEL_DEFAULT_PACKAGE ?? '13x13x13x0.4').split(/x/i).map((v) => v.trim());
+    return { length: m[0] ?? '13', breadth: m[1] ?? '13', height: m[2] ?? '13', weight: m[3] ?? '0.4' };
+  }
+
+  /** Fill the package box (length, breadth, height in cm, weight in kg) of each "Missing Package Details" order and save. */
+  private async fillMissingPackages(page: Page, note: (step: Step, msg: string) => void): Promise<number> {
+    const p = this.pkg();
+    let done = 0;
+    for (let i = 0; i < 50; i++) {
+      const tag = page.getByText(/missing package details/i).first();
+      if (!(await tag.isVisible({ timeout: 3000 }).catch(() => false))) break;
+      const row = tag.locator('xpath=ancestor::tr[1]');
+      const edit = (await row.count()) ? row.getByText(/^edit$/i).first() : page.getByText(/^edit$/i).first();
+      await edit.click({ timeout: 10_000 });
+      await page.waitForTimeout(2500);
+      const box = page.locator('[role="dialog"], [class*="modal" i], [class*="drawer" i]').last();
+      const scope = (await box.count()) ? box : page;
+      const put = async (re: RegExp, v: string) => {
+        const byLabel = scope.getByLabel(re).first();
+        const byPh = scope.getByPlaceholder(re).first();
+        const byName = scope.locator(`input[name*="${re.source.split('|')[0].replace(/[^a-z]/gi, '')}" i]`).first();
+        for (const l of [byLabel, byPh, byName]) if (await l.count().catch(() => 0)) { await l.fill(v, { timeout: 5000 }); return; }
+        throw new Error(`no ${re.source} box in the package details form`);
+      };
+      await put(/length|^l$/i, p.length);
+      await put(/breadth|width|^b$|^w$/i, p.breadth);
+      await put(/height|^h$/i, p.height);
+      await put(/weight/i, p.weight);
+      const save = scope.getByRole('button', { name: /^(save|submit|update|confirm|done)/i }).first();
+      await save.click({ timeout: 10_000 });
+      await page.waitForTimeout(4000);
+      if (await row.getByText(/missing package details/i).count().catch(() => 0)) throw new Error('Flipkart still shows Missing Package Details after Save');
+      done++;
+      note('ACCEPT', `Package details filled: ${p.length}×${p.breadth}×${p.height} cm, ${p.weight} kg`);
+    }
+    return done;
   }
 
   private async alert(orgId: string, body: string) {
