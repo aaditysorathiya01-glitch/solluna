@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import { skuBase } from '../portal/fk-listing-plan';
 import { formFor, productRef, validateForm, type FormKind, type Marketplace } from '../../../../packages/catalog-forms/src';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
@@ -97,6 +98,10 @@ export class CatalogFormsService {
   async submit(user: AuthUser, input: unknown, extraDetails?: Record<string, unknown>) {
     const d = parse(SubmitSchema, input);
     const def = formFor(d.marketplace as Marketplace, d.kind as FormKind);
+    if (d.marketplace === 'FLIPKART' && d.kind === 'NEW_LISTING' && !String((d.data as Record<string, unknown>).sellerSku ?? '').trim() && user.organizationId) {
+      const s = await this.autoSku(user.organizationId, d.data as Record<string, unknown>);
+      if (s) (d.data as Record<string, unknown>).sellerSku = s;
+    }
     const { data, errors } = validateForm(def, d.data);
     await this.checkImages(user, def, data, errors);
     if (Object.keys(errors).length) throw new FormInvalid(errors);
@@ -166,11 +171,31 @@ export class CatalogFormsService {
    * SKU rule (owner, 14 Dec 2026): BRAND SIZE QTYxPACKS - N, e.g. "KOTONS XXL 40X1 - 4". N never repeats for the same
    * base; it starts after this client's existing SKUs with that base, or at `start` (listings made before SOLLUNA).
    */
-  async nextSku(orgId: string, base: string, start = 1) {
+  async nextSku(orgId: string, base: string, start = 1, exclude: string[] = []) {
     const b = base.replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 50);
-    const rows = await this.db.product.findMany({ where: { organizationId: orgId, sku: { startsWith: `${b} - ` } }, select: { sku: true } });
-    const used = rows.map((r) => Number(/ - (\d+)$/.exec(r.sku ?? '')?.[1])).filter((n) => Number.isFinite(n));
+    const esc = b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s*');
+    const re = new RegExp(`^${esc}\\s*-\\s*(\\d+)$`, 'i');
+    const used = [...(await this.knownSkus(orgId)), ...exclude].map((s) => Number(re.exec(s.trim())?.[1])).filter((n) => Number.isFinite(n));
     return `${b} - ${Math.max(start, used.length ? Math.max(...used) + 1 : 1)}`;
+  }
+
+  /** Every SKU this client is known to use: products, P&L lines, costs, stock mapping, forms and bot runs. */
+  async knownSkus(orgId: string) {
+    const w = { where: { organizationId: orgId }, select: { sku: true } } as const;
+    const [p, l, c, m, r] = await Promise.all([
+      this.db.product.findMany(w), this.db.skuMonthLine.findMany({ ...w, distinct: ['sku'] }), this.db.productCost.findMany({ ...w, distinct: ['sku'] }),
+      this.db.skuItem.findMany(w), this.db.portalRun.findMany({ where: { organizationId: orgId, kind: { in: ['FLIPKART_NEW_LISTING', 'FLIPKART_MAPPING'] } }, select: { input: true }, take: 500, orderBy: { createdAt: 'desc' } }),
+    ]);
+    return [...new Set([...p, ...l, ...c, ...m].map((x): string | null | undefined => x.sku).concat(r.map((x) => (x.input as { sku?: string } | null)?.sku)).filter((s): s is string => Boolean(s)).map((s) => s.replace(/\s+/g, ' ').trim()))];
+  }
+
+  /** Owner, 15 Dec 2026: a blank Flipkart Seller SKU becomes BRAND SIZE QTYxPACKS - N (or the seller's own pattern). */
+  async autoSku(orgId: string, data: Record<string, unknown>) {
+    const known = await this.knownSkus(orgId);
+    const title = String(data.productName ?? data.title ?? data.modelName ?? '');
+    const details = [data.description, data.productDescription, data.keyFeatures, data.size, data.packOf, data.quantity].filter(Boolean).map(String).join('\n');
+    const { base } = await skuBase({ title, brand: String(data.brand ?? ''), details }, known).catch(() => ({ base: '' }));
+    return base ? this.nextSku(orgId, base) : null;
   }
 
   /**

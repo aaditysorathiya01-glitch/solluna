@@ -14,7 +14,7 @@ import { CatalogFormsService } from '../catalog-forms/catalog-forms.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
-import { relevantKeywords, brandTerms, fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
+import { relevantKeywords, brandTerms, variantDescription, fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -39,7 +39,7 @@ export interface BrandCheck { status: BrandStatus; message: string; similarTo?: 
 /** What a new listing run remembers between steps (PortalRun.input). */
 export interface RunState {
   mp: 'FLIPKART'; sku: string; title: string; values: { vertical: string; brand: string }; tryOnly?: boolean;
-  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; modelName?: string; finalValues?: Record<string, { value: string; unit?: string }>; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
+  draftUrl?: string; fkRequestId?: string; imagesDone?: boolean; images?: string[]; qcChecks?: number; modelName?: string; descVariant?: string; finalValues?: Record<string, { value: string; unit?: string }>; testForm?: { requestId: string; orgId: string; vertical: string; brand: string; title: string; description: string; sku: string; data: Record<string, unknown> };
   plan?: Record<string, Planned>; described?: string[]; seen?: string[]; questions?: Question[];
   answers?: Record<string, { value: string; unit?: string }>;
 }
@@ -517,6 +517,19 @@ export class FlipkartListingService implements OnModuleInit {
           if (modelRow.value !== input.modelName) plan.set(k, { ...(plan.get(k) ?? { source: 'description' as const }), value: input.modelName, source: 'description', why: 'model name, unique for this seller' });
         }
       }
+      // Owner, 15 Dec 2026: every template copy gets its own description wording (same facts).
+      const descRow = tpl ? rows.find((r) => /^description$/i.test(r.label.trim())) : undefined;
+      if (descRow) {
+        const k = rowKey(descRow);
+        const base = plan.get(k)?.value ?? descRow.value ?? f.description;
+        if (base && !input.descVariant) {
+          const usedD = (await this.db.portalRun.findMany({ where: { organizationId: f.orgId, kind: 'FLIPKART_NEW_LISTING', id: { not: id } }, select: { input: true }, orderBy: { createdAt: 'desc' }, take: 20 }))
+            .map((x) => (x.input as { descVariant?: string } | null)?.descVariant).filter((x): x is string => Boolean(x));
+          const v = await variantDescription(base, usedD).catch(() => null);
+          if (v?.text) { await this.logCost(f.orgId, id, v.usage, 'description'); input.descVariant = v.text; }
+        }
+        if (input.descVariant) plan.set(k, { ...(plan.get(k) ?? { source: 'description' as const }), value: input.descVariant, source: 'description', why: 'reworded for this copy' });
+      }
       input.plan = Object.fromEntries([...plan].filter(([, p]) => p.source === 'description'));
 
       if ((await this.db.portalRun.findUnique({ where: { id }, select: { status: true } }))?.status === 'REJECTED') return;
@@ -541,6 +554,22 @@ export class FlipkartListingService implements OnModuleInit {
           }
         }
         await snap(`Filled: ${TAB_NAME[tab]}`);
+      }
+
+      // Owner, 15 Dec 2026: Flipkart says the SKU is already used -> the next number for this base, then fill it again.
+      if (await page.getByText(/already used this sku/i).count().catch(() => 0)) {
+        await openTab(page, 'tab_selling_info').catch(() => undefined);
+        const skuRow = (await readRows(page, 'tab_selling_info')).find((x) => /^seller sku/i.test(x.label));
+        const base = input.sku.replace(/\s*-\s*\d+\s*$/, '');
+        if (skuRow && base !== input.sku) {
+          const next = await this.forms.nextSku(f.orgId, base, 1, [input.sku]);
+          await fillRow(page, skuRow, next).then(async () => {
+            filled.push({ field: skuRow.label, value: `${next} (Flipkart said ${input.sku} is already used)` });
+            await this.audit.log({ action: 'portal_bot.listing_sku_bumped', entity: 'PortalRun', entityId: id, organizationId: f.orgId, before: { sku: input.sku }, after: { sku: next } });
+            if (f.requestId) await this.forms.changeSku(f.orgId, f.requestId, next).catch(() => undefined);
+            input.sku = next;
+          }).catch(() => undefined);
+        }
       }
 
       // Flipkart shows some fields only after others are filled (Manufacturing date, then Shelf Life): read again and

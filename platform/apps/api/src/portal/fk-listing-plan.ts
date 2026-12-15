@@ -204,6 +204,23 @@ export async function brandTerms(product: { title: string; brand: string; descri
   return [...new Set([product.brand, ...list].map((x) => String(x ?? '').toLowerCase().replace(/\s+/g, ' ').trim()).filter((x) => x.length >= 2))].slice(0, 4);
 }
 
+/** Owner, 15 Dec 2026: SKU base when the client leaves Seller SKU blank: the seller's own pattern if one fits, else BRAND SIZE QTYxPACKS. */
+export async function skuBase(product: { title: string; brand: string; details: string }, known: string[]) {
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 40,
+    system: 'You choose the SKU base for a new marketplace listing. If the seller\'s existing SKUs show a pattern for this same kind of product (for example "1L", "1L X 2", "KOTONS XXL 40X1"), reuse that pattern for this product\'s size and pack. Otherwise build BRAND SIZE QTYxPACKS in capitals, e.g. "KOTONS XXL 40X1" (40 pads, 1 pack) or "ROFF 1L 1X1". Use only facts in the product details. Never add the trailing " - N" number. Reply with the base only.',
+    messages: [{ role: 'user', content: `Brand: ${product.brand}\nProduct: ${product.title}\nDetails: ${product.details.slice(0, 1500)}\nSeller's existing SKUs:\n${known.slice(0, 150).join('\n') || '-'}` }] });
+  const base = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').split('\n')[0].replace(/^["']|["']$/g, '').replace(/\s*-\s*\d+\s*$/, '').trim();
+  return { base, usage: res.usage };
+}
+
+/** Owner, 15 Dec 2026: every copy gets its own description wording; the facts stay exactly the same. */
+export async function variantDescription(text: string, used: string[]) {
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 1500,
+    system: 'Rewrite this Flipkart product description so it reads a little differently: reorder sentences, use other plain words, keep every fact, number, size, count, feature and claim exactly as given. Add nothing new, remove nothing important, no brand names that are not already in it, no markdown. Keep about the same length. Reply with the description only.',
+    messages: [{ role: 'user', content: `Description:\n${text.slice(0, 4000)}\n\nOther wordings already used (be different from these):\n${used.slice(0, 5).map((u) => u.slice(0, 600)).join('\n---\n') || '-'}` }] });
+  return { text: res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').trim(), usage: res.usage };
+}
+
 export async function variantModelName(base: string, used: string[], product: string, details = '', brands: string[] = []) {
   // Owner, 15 Dec 2026: names read like the owner's examples for KOTONS XXL pads ("Maxi Cottony Leak Lock Gel Sanitary
   // Pads for Women XXL 320mm", "Extra Long 320mm Sanitary Pads with Leak Lock Gel Technology", "Leak Lock Gel Sanitary
