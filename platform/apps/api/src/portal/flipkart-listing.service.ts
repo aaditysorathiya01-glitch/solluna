@@ -284,13 +284,13 @@ export class FlipkartListingService implements OnModuleInit {
     } finally { await opened.close(); }
   }
 
-  async start(user: AuthUser | null, requestId: string, images?: string[]) {
+  async start(user: AuthUser | null, requestId: string, images?: string[], fresh = false) {
     const f = await this.form(requestId);
     const busy = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING', 'READY', 'NEEDS_INFO'] } } });
     if (busy) throw new BadRequestException(`This listing already has a bot run (${busy.status}); continue that one`);
     // A retry reuses the Flipkart draft an earlier failed run already created (no second draft).
     const prev = await this.db.portalRun.findFirst({ where: { requestId, kind: 'FLIPKART_NEW_LISTING', status: { in: ['FAILED', 'REJECTED'] } }, orderBy: { createdAt: 'desc' } });
-    const prevDraft = (prev?.input as { draftUrl?: string } | null)?.draftUrl;
+    const prevDraft = fresh ? undefined : (prev?.input as { draftUrl?: string } | null)?.draftUrl; // fresh: the old draft was deleted on Flipkart
     if (!images?.length) { // a retry keeps the listing images saved on the images task
       const t = await this.db.task.findFirst({ where: { requestId, stepKey: 'listing_images', status: 'COMPLETED' }, orderBy: { updatedAt: 'desc' } });
       const saved = (t?.evidence as { images?: string[] } | null)?.images;
@@ -307,7 +307,7 @@ export class FlipkartListingService implements OnModuleInit {
   }
 
   /** Kept for Admin → Portal bot ("Run new listing bot"): same as start. */
-  preview(user: AuthUser, requestId: string) { return this.start(user, requestId); }
+  preview(user: AuthUser, requestId: string, fresh = false) { return this.start(user, requestId, undefined, fresh); }
 
   /**
    * Super admin test without a client request. Default: vertical + brand only. With full=true the whole product details

@@ -109,7 +109,7 @@ export class AdminClientsController {
   @Get('portal-bot/reports') @StaffOnly('SUPER_ADMIN') reportFetches() { return this.fkReports.list(); }
   /** Flipkart new listing (being built step by step): preview what the bot does so far for a request. */
   @Post('portal-bot/new-listing-try') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingTry(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartListingService['tryVertical']>[1]) { return this.fkListing.tryVertical(u, b); }
-  @Post('portal-bot/new-listing/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingPreview(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string) { return this.fkListing.preview(u, requestId); }
+  @Post('portal-bot/new-listing/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') newListingPreview(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string, @Body() b: { fresh?: boolean }) { return this.fkListing.preview(u, requestId, b?.fresh === true); }
   @Post('agent/:orgId/nudge') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async nudge(@Param('orgId') orgId: string, @Body() b: { info?: string }) { await this.agent.enqueue(orgId, typeof b?.info === 'string' && b.info.trim() ? b.info.trim() : 'Continue the current pipeline step.'); return { queued: true }; }
   @Post('portal-bot/ticket/:pipelineRunId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketRun(@Param('pipelineRunId') id: string) { return this.fkTicket.fromPipeline(id); }
   /** All clients' Flipkart / Amazon tickets (Ops → Tickets). */
