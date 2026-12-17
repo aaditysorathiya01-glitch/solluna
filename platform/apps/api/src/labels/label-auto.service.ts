@@ -223,6 +223,24 @@ export class LabelAutoService implements OnModuleInit {
         if (missing.length && run.checks < 4) { note('CHECK', `${missing.length} RTD order item(s) not in To Dispatch yet`); await later('CHECK', run.checks + 1); return; }
         note('CHECK', missing.length ? `${missing.length} RTD order item(s) never reached To Dispatch` : `All ${run.rtd.length} RTD order item(s) are in To Dispatch`);
         if (missing.length) await this.alert(run.organizationId, `Daily labels: ${missing.length} order item(s) marked RTD are not in To Dispatch (${missing.slice(0, 10).join(', ')}). Please check Seller Hub.`);
+        // 17 Dec 2026: an accepted order can sit "Under Processing" at Flipkart and reach To Pack only after the bot printed
+        // the rest (16 accepted, 15 labelled). Before cropping, look at To Pack again: wait while orders are Under Processing,
+        // and send any new Pending Label orders back through Print → RTD (labels already printed are never printed again).
+        await this.stock.readOrders(page, 'pendingToPack').catch(() => []);
+        const processing = Number(/(\d+)\s+orders?\s+(?:is|are)\s+under\s+processing/i.exec(await page.locator('body').innerText().catch(() => ''))?.[1] ?? 0);
+        const late = await this.subTab(page, 'Pending Label');
+        const rounds = log.filter((l) => l.step === 'CHECK' && /^Catch-up/.test(l.note)).length;
+        if (late > 0 && rounds < 3) {
+          note('CHECK', `Catch-up: ${late} order(s) reached To Pack after the first print; printing them too`);
+          await save({ missing, step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() });
+          return;
+        }
+        if (processing > 0 && run.checks < 6) {
+          note('CHECK', `${processing} accepted order(s) still Under Processing at Flipkart; checking To Pack again`);
+          await later('CHECK', run.checks + 1);
+          return;
+        }
+        if (late > 0 || processing > 0) await this.alert(run.organizationId, `Daily labels: ${late || processing} accepted order(s) did not get a label from the bot (${late ? 'still in To Pack → Pending Label' : 'still Under Processing at Flipkart'}). Please print them on Seller Hub.`).catch(() => undefined);
         await save({ missing, step: 'CROP', status: 'WAITING', checks: 0, nextAt: new Date() });
         return;
       }
