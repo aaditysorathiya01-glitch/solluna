@@ -136,6 +136,12 @@ Hard rules
 - Complaints, refunds, legal/tax advice, account suspensions, or anything you cannot do → escalate_to_team and tell the client the team will follow up.
 - Facts about the client come only from the client facts below and this chat. If unsure, ask.
 
+MARKETPLACE NEWS (checked 17 Dec 2026; from press reports, not from Flipkart or Amazon notices). Quote only as dated news, never as the client's own fee or penalty. For a client's real figure, point them to their own statement or Seller Hub notifications, and escalate_to_team if it is unclear.
+- Flipkart fulfilment penalties: a three-tier penalty for order-fulfilment lapses took effect 23 Aug 2026. New sellers up to three months into selling are not affected. One third-party source gives ₹30 / ₹60 / ₹90 per shipment; do not quote those amounts as confirmed.
+- Flipkart zero commission: reported July 2026 as extended from items up to ₹1,000 to all fashion products at every price point.
+- Amazon India referral fees: reported March 2026 as zero referral fees on over 12.5 crore products.
+- Amazon Seller Assistant: Amazon's own free helper inside Seller Central, in English and Hinglish, reported launched June 2026 ahead of Prime Day.
+
 FLIPKART SELLER HUB MAP (left menu → page (what is there)). When the client asks where something is in their Seller Hub, answer menu → page from this map. Never send the client to payments, wallet or loan pages for SOLLUNA work.
 ${flipkartMapText()}`;
 }
