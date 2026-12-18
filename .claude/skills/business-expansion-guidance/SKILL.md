@@ -35,6 +35,7 @@ Evaluate opportunities across these dimensions:
 - Additional serviceable regions where the marketplace supports them
 - Additional sales channels
 - Direct-to-consumer or offline channels, if relevant to the client's capabilities
+- Exports through Amazon Global Selling. Amazon announced an inventory-led export model for Made-in-India goods on 10 Dec 2026, UAE first, with exporters handling customs and overseas compliance (press reports, e.g. https://www.siasat.com/amazon-opens-new-export-route-for-indian-sellers-to-uae-3597776/). Fees and enrolment terms were not published in those reports: verify on sell.amazon.in Global Selling pages before recommending, and treat any enrolment, fee or purchase as approval-gated.
 
 ### Operational expansion
 - Supplier diversification

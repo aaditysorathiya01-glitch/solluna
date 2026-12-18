@@ -34,6 +34,8 @@ Potential Amazon India formats may include sponsored product, sponsored brand, a
 
 Potential Flipkart formats may include the currently available seller advertising and product promotion formats.
 
+Flipkart Ads "Saarthi" (press reports, late Aug / early Sep 2026, e.g. https://www.afaqs.com/news/advertising/flipkart-ads-launches-saarthi-with-free-agency-support-for-sellers-12444149): a free AI campaign tool for all sellers plus free certified agency partners. If a client already uses Saarthi or an agency on the same account, agree who owns which campaigns before any change, so two parties never edit the same campaign; budget and bid changes still follow §10 and §15.
+
 Verify current campaign types, eligibility, targeting options, billing rules, and interface capabilities in the authorized account. Do not assume that campaign features are identical across marketplaces or unchanged over time.
 
 ## 4. Client and account intake

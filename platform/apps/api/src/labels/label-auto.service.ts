@@ -221,8 +221,10 @@ export class LabelAutoService implements OnModuleInit {
         const there = new Set(lines.map((l) => l.ref));
         const missing = run.rtd.filter((x) => !there.has(x));
         if (missing.length && run.checks < 4) { note('CHECK', `${missing.length} RTD order item(s) not in To Dispatch yet`); await later('CHECK', run.checks + 1); return; }
+        // 18 Dec 2026: CHECK can run again (catch-up / Under Processing waits below); alert about missing RTD items only once per run.
+        const alertedMissing = log.some((l) => l.step === 'CHECK' && /never reached To Dispatch/.test(l.note));
         note('CHECK', missing.length ? `${missing.length} RTD order item(s) never reached To Dispatch` : `All ${run.rtd.length} RTD order item(s) are in To Dispatch`);
-        if (missing.length) await this.alert(run.organizationId, `Daily labels: ${missing.length} order item(s) marked RTD are not in To Dispatch (${missing.slice(0, 10).join(', ')}). Please check Seller Hub.`);
+        if (missing.length && !alertedMissing) await this.alert(run.organizationId, `Daily labels: ${missing.length} order item(s) marked RTD are not in To Dispatch (${missing.slice(0, 10).join(', ')}). Please check Seller Hub.`);
         // 17 Dec 2026: an accepted order can sit "Under Processing" at Flipkart and reach To Pack only after the bot printed
         // the rest (16 accepted, 15 labelled). Before cropping, look at To Pack again: wait while orders are Under Processing,
         // and send any new Pending Label orders back through Print → RTD (labels already printed are never printed again).
