@@ -719,6 +719,8 @@ ${chatText || '(no messages yet)'}`;
       if (!uses.length) {
         // After a long investigation the model sometimes stops without writing the findings: ask once.
         if (!text && !nudged && turn > 0) { nudged = true; turns.push({ role: 'user', content: WRITE_NOW }); continue; }
+        // A scheduled job answered with nothing (or a bare 'ok'): ask once to actually do it.
+        if (task && turn === 0 && !nudged && text.length < 40) { nudged = true; turns.push({ role: 'assistant', content: text || 'Theek hai.' }, { role: 'user', content: 'You have not done the job yet. Do it now with your tools, step by step, as described above.' }); continue; }
         return text || 'Theek hai.';
       }
       turns.push({ role: 'assistant', content: res.content });
