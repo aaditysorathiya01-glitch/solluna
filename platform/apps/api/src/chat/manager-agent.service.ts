@@ -41,6 +41,7 @@ function sheetText(name: string, buf: Buffer): string {
   return out.join('\n').slice(0, 40_000);
 }
 const PROFILE_PREFIX = 'Daily profile check';
+const JOB_PREFIXES = ['Ads spend vs payment', 'Flipkart reports ready', 'Flipkart ads spend reports'];
 const PROFILE_TASK = `DAILY PROFILE CHECK (scheduled job, not a message from the owner). Do it yourself now, like an account manager starting the day:
 1. sales_history: is the latest month up or down vs the best month; which items fell.
 2. view_flipkart_page, one page per call, in this order: home (account health, alerts), listings (inactive / blocked / suppressed listings), inventory (out of stock or low stock on selling items), quality (rating, bad reviews, product quality issues), returns_insights and cancellation_insights (top reasons), ads_campaigns (paused / draft / no campaigns), offers (offers we could opt into), pricing (our price above Flipkart's recommendation), nxt_insights (search demand and keywords we miss).
@@ -152,7 +153,10 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
     // Report and match jobs post their results here a few minutes later: continue the same job when one arrives (up to 3 rounds).
     for (let round = 0; round < 4; round++) {
       let reply: string;
-      try { reply = await this.ownerReply(orgId, round ? `${task}\nCONTINUE: the results you were waiting for are in the messages above. Finish the job now (steps 2-4).` : task); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
+      // Results of the bot jobs (reports, ads match) are pasted into the task: the model does not re-run them.
+      const jobs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, sender: 'MANAGER', createdAt: { gte: new Date(started.getTime() - 3 * 3_600_000) }, OR: JOB_PREFIXES.map((p) => ({ body: { startsWith: p } })) }, orderBy: { createdAt: 'desc' }, take: 4, select: { body: true, createdAt: true } });
+      const jobText = jobs.length ? `\n\nRESULTS ALREADY AVAILABLE (newest first; these jobs are DONE, do NOT run them again, use these numbers):\n${jobs.map((j) => `[${j.createdAt.toISOString().slice(0, 16)} UTC]\n${j.body.slice(0, 3500)}`).join('\n\n')}` : '';
+      try { reply = await this.ownerReply(orgId, `${task}${jobText}${round ? '\nCONTINUE: finish the job now (steps 2-4).' : ''}`); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
       const mine = await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
       if (await replied()) break;
       let next = null;
