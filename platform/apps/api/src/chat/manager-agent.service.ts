@@ -127,6 +127,28 @@ export class ManagerAgentService implements OnModuleInit {
     if (process.env.PROFILE_CHECK !== 'off') setInterval(() => this.profileTick().catch((e) => this.log.warn(`profile check: ${(e as Error).message}`)), 60_000).unref();
   }
 
+  /**
+   * Flipkart answered a raised ticket (owner, 19 Dec 2026): the client's manager reads the answer, checks every number
+   * and claim against the client's own Flipkart data with its tools, and replies to Flipkart itself. The owner sees
+   * the check and the reply in the private chat; the client is not messaged from here.
+   */
+  async ticketFollowUp(orgId: string, t: { ticketId: string; subject: string; text: string }) {
+    if (!this.enabled) return;
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart ne ticket ${t.ticketId} pe jawab diya. Main unke numbers client ke data se check karke khud reply kar raha hoon.\n\nFlipkart ka jawab:\n${t.text.slice(0, 2500)}` } });
+    const task = `FLIPKART REPLIED ON TICKET ${t.ticketId} ("${t.subject}") — scheduled job, not a message from the owner. Their reply is in the message above.
+Handle it yourself now, like the account manager who raised it:
+1. Read exactly what Flipkart said: their numbers, their explanation, any resolution, any data or document they ask for.
+2. Verify every number and claim with this client's own data, using your tools (download_flipkart_reports for Settled Transactions / Orders, download_flipkart_ads_spend + match_flipkart_ads_spend for ads, view_flipkart_page for pages they mention, sales_history, stock). Say what matches, what does not, by how much, and for which month or ID.
+3. If anything in OUR earlier message was wrong, say so honestly in the reply and drop that claim. Never repeat a claim the data does not support.
+4. Reply to Flipkart directly with reply_flipkart_ticket (attach_files true): polite English, the verified facts, what we accept, what is still open with exact IDs and amounts, and the precise next action we want from Flipkart. If Flipkart asked for data, give it from the data you fetched. End with "Regards, <client legal name>".
+5. Only if Flipkart needs something only the client has (an invoice, a photo, a declaration), do not reply yet: say here exactly what is needed.
+Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, humne kya check kiya (numbers), Flipkart ko kya reply gaya, aage kya.`;
+    let reply: string;
+    try { reply = await this.ownerReply(orgId, task); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
+    await this.audit.log({ action: 'manager.ticket_follow_up', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { ticketId: t.ticketId } }).catch(() => undefined);
+  }
+
   private profileBusy = false;
   /**
    * Daily profile check (owner, 19 Dec 2026): every day from 8 AM IST each client's manager opens the client's

@@ -42,6 +42,8 @@ export interface TicketInput { subject: string; description: string; documentIds
 /** Owner rule (12 Dec 2026): ticket text never ends with a "Seller account: FLIPKART <store>" line. */
 const stripSellerLine = (t: string) => t.replace(/\s*\n?\s*Seller account:[^\n]*$/gim, '').trim();
 
+const MANAGER_FOLLOWS_UP = process.env.TICKET_MANAGER_FOLLOWUP !== 'off';
+
 @Injectable()
 export class FlipkartTicketService implements OnModuleInit {
   private readonly log = new Logger('FlipkartTicketBot');
@@ -288,6 +290,7 @@ export class FlipkartTicketService implements OnModuleInit {
     if (input.values.pipelineRunId) await this.db.pipelineRun.updateMany({ where: { id: input.values.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
     const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
     const page = () => opened.holder.page;
+    let followUp: { ticketId: string; subject: string; text: string } | undefined;
     try {
       await this.bot.flipkartLogin(page(), run.organizationId);
       const { status, from, at, body } = await this.readTicket(page(), tr.ticketId);
@@ -299,7 +302,9 @@ export class FlipkartTicketService implements OnModuleInit {
         const a = await this.understand(run.organizationId, input.values, status, body);
         let replied = false;
         const box = page().locator('textarea.reply-textarea');
-        if (a.reply_to_flipkart && (await box.count())) {
+        // Owner, 19 Dec 2026: the client's manager investigates the reply with the client's data and answers Flipkart itself (below).
+        if (MANAGER_FOLLOWS_UP) followUp = { ticketId: tr.ticketId, subject: input.values.subject, text: body };
+        else if (a.reply_to_flipkart && (await box.count())) {
           const txt = a.reply_to_flipkart.slice(0, 3900);
           await box.fill(txt.slice(0, -1)); await box.press('End'); await box.type(txt.slice(-1));
           await box.evaluate((el) => { for (const t of ['input', 'keyup', 'change', 'blur']) el.dispatchEvent(new Event(t, { bubbles: true })); });
@@ -319,7 +324,11 @@ export class FlipkartTicketService implements OnModuleInit {
       }
       await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: next } as unknown as Prisma.InputJsonValue } });
       return next;
-    } finally { await opened.close(); }
+    } finally {
+      await opened.close();
+      // After the browser is closed: the manager's own checks and its reply open their own browsers.
+      if (followUp) void this.agent.ticketFollowUp(run.organizationId, followUp).catch((e) => this.log.warn(`ticket follow-up ${tr.ticketId}: ${(e as Error).message}`));
+    }
   }
 
   /**
@@ -445,11 +454,13 @@ export class FlipkartTicketService implements OnModuleInit {
       'missing_from_client: what exactly Flipkart asked for that is not in the ticket (e.g. "invoice for order OD…"); otherwise null.',
     ].join('\n');
     const user = `Ticket subject: ${t.subject}\nTicket description:\n${t.description}\n\nFlipkart status: ${status}\nFlipkart latest reply:\n${reply.slice(0, 3500)}`;
-    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 1200, system, messages: [{ role: 'user', content: user }] });
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 2500, system, messages: [{ role: 'user', content: user }] });
     const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'ticket reply', finishedAt: new Date(), trace: { kind: 'ticket_reply', answer: text.slice(0, 1500) } } }).catch(() => undefined);
-    const j = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { state?: string; client_update?: string; reply_to_flipkart?: string | null; missing_from_client?: string | null };
+    // A reply Haiku could not turn into JSON (cut off, or plain text) must not stop the check: fall back to a plain update.
+    let j: { state?: string; client_update?: string; reply_to_flipkart?: string | null; missing_from_client?: string | null } = {};
+    try { j = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { this.log.warn(`ticket reply: could not read Haiku's answer (${text.length} chars)`); }
     return { state: ['RESOLVED', 'NEEDS_INFO', 'IN_PROGRESS', 'CLOSED'].includes(j.state ?? '') ? j.state! : 'IN_PROGRESS', client_update: (j.client_update ?? 'Flipkart replied to your ticket.').trim(), reply_to_flipkart: j.reply_to_flipkart?.trim() || null, missing_from_client: j.missing_from_client?.trim() || null };
   }
 }

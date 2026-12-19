@@ -247,6 +247,8 @@ export class FlipkartAdsService implements OnModuleInit {
       invFiles.push(d.fileName);
       for (const x of lines) { invoiced.set(x.id, (invoiced.get(x.id) ?? 0) + x.amount); invGst += x.gst; }
     }
+    let reversed = 0;
+    const topupBy = new Map<string, number>();
     const monthly: { m: string; spend: number; redeem: number; gst: number; topup: number; refund: number; ads: boolean; settle: boolean }[] = [];
     const missing: string[] = [];
     for (const m of months) {
@@ -260,8 +262,14 @@ export class FlipkartAdsService implements OnModuleInit {
       if (s) {
         row.settle = true;
         for (const x of parseSettlementAds(await this.storage.get(s.fileKey))) {
-          if (x.type === 'redeem') { const c = camp(x.id); c.redeem += x.redeem; c.gst += x.gst; c.dates.add(x.date); row.redeem += x.redeem; row.gst += x.gst; }
-          else if (x.type === 'topup') row.topup += x.topup;
+          if (x.type === 'redeem') { const c = camp(x.id); c.redeem += x.redeem; c.gst += x.gst; c.dates.add(x.date); row.redeem += x.redeem; row.gst += x.gst; reversed += x.reversal; }
+          else if (x.type === 'topup') {
+            row.topup += x.topup;
+            // Topup IDs look like SPWT260719…ANPL: wallet entry date + kind (ANPL = ads now pay later, PC = other).
+            const k = /^SPWT(\d\d)(\d\d)\d+([A-Z]+)$/.exec(x.id);
+            const key = k ? `${k[3]} 20${k[1]}-${k[2]}` : 'other';
+            topupBy.set(key, (topupBy.get(key) ?? 0) + x.topup);
+          }
           else row.refund += x.refund + x.settled;
         }
       } else if (m >= SETTLEMENT_FROM) missing.push(`settlement ${m}`);
@@ -294,7 +302,10 @@ export class FlipkartAdsService implements OnModuleInit {
       ...(spend === 0 && redeem === 0 && topup === 0 && !missing.length ? ['No ads spend and no ads deductions in these months: nothing to match.'] : []),
       `Ads report spend (without GST): ${inr(spend)}`,
       `Settlement: spent from the ads wallet (redeem) ${inr(redeem)} + GST ${inr(gst)}; taken from payouts into the wallet (topup) ${inr(topup)}`,
-      `Mismatch (redeem − ads spend, without GST): ${inr(redeem - spend)}; with GST ${inr(redeem + gst - spend * 1.18)}`,
+      ...(reversed > 0 && Math.abs(reversed - (redeem + gst)) <= Math.max(1, (redeem + gst) * 0.01)
+        ? [`IMPORTANT: every redeem line is reversed in the same settlement (Wallet Redeem Reversal ${inr(reversed)}): redeem is spending from the wallet, NOT money taken from the payout. Never call the redeem total a deduction or ask for it back. Money actually taken from payouts = topups only (${inr(topup)}).`]
+        : [`Mismatch (redeem − ads spend, without GST): ${inr(redeem - spend)}; with GST ${inr(redeem + gst - spend * 1.18)}`]),
+      topupBy.size ? `Topups by wallet entry (kind and month the spend happened): ${[...topupBy.entries()].sort().map(([k, v]) => `${k} ${inr(v)}`).join('; ')}. ANPL months should equal Flipkart's own ANPL spend statement (Ads → Wallet → type ANPL); any non-ANPL topup needs its own explanation.` : '',
       `Cash view: topups ${inr(topup)} vs ads spend with GST ${inr(spend * 1.18)} → ${inr(topup - spend * 1.18)} ${topup >= spend * 1.18 ? 'more taken (sitting in the wallet or older spend)' : 'less taken (paid from the wallet balance)'}`,
       `Exact match: ${exact.length} campaigns, ${inr(exact.reduce((t, c) => t + c.spend, 0))}`,
       noAds.length ? `Cut with no ad spend in these months: ${inr(noAds.reduce((t, c) => t + c.redeem, 0))} (${noAds.length} lines). Biggest: ${top(noAds, (c) => `${c.id} ${inr(c.redeem)} on ${[...c.dates].sort().join(', ')}`)}` : '',
