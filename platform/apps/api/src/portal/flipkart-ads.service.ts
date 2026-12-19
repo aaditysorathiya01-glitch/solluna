@@ -297,18 +297,21 @@ export class FlipkartAdsService implements OnModuleInit {
       'The invoices may not cover every month: if a cut line is missing from them, the invoice of that month is not attached yet.',
     ].filter(Boolean) : [];
 
+    // Redeem lines reversed in the same settlement are wallet usage, not deductions: campaign 'cut' lists would mislead.
+    const walletOnly = reversed > 0 && Math.abs(reversed - (redeem + gst)) <= Math.max(1, (redeem + gst) * 0.01);
     const lines = [
       `Ads spend vs payment, Flipkart ${months[0]} to ${months[months.length - 1]}`,
       ...(spend === 0 && redeem === 0 && topup === 0 && !missing.length ? ['No ads spend and no ads deductions in these months: nothing to match.'] : []),
       `Ads report spend (without GST): ${inr(spend)}`,
       `Settlement: spent from the ads wallet (redeem) ${inr(redeem)} + GST ${inr(gst)}; taken from payouts into the wallet (topup) ${inr(topup)}`,
-      ...(reversed > 0 && Math.abs(reversed - (redeem + gst)) <= Math.max(1, (redeem + gst) * 0.01)
+      ...(walletOnly
         ? [`IMPORTANT: every redeem line is reversed in the same settlement (Wallet Redeem Reversal ${inr(reversed)}): redeem is spending from the wallet, NOT money taken from the payout. Never call the redeem total a deduction or ask for it back. Money actually taken from payouts = topups only (${inr(topup)}).`]
         : [`Mismatch (redeem − ads spend, without GST): ${inr(redeem - spend)}; with GST ${inr(redeem + gst - spend * 1.18)}`]),
       topupBy.size ? `Topups by wallet entry (kind and month the spend happened): ${[...topupBy.entries()].sort().map(([k, v]) => `${k} ${inr(v)}`).join('; ')}. ANPL months should equal Flipkart's own ANPL spend statement (Ads → Wallet → type ANPL); any non-ANPL topup needs its own explanation.` : '',
       `Cash view: topups ${inr(topup)} vs ads spend with GST ${inr(spend * 1.18)} → ${inr(topup - spend * 1.18)} ${topup >= spend * 1.18 ? 'more taken (sitting in the wallet or older spend)' : 'less taken (paid from the wallet balance)'}`,
       `Exact match: ${exact.length} campaigns, ${inr(exact.reduce((t, c) => t + c.spend, 0))}`,
-      noAds.length ? `Cut with no ad spend in these months: ${inr(noAds.reduce((t, c) => t + c.redeem, 0))} (${noAds.length} lines). Biggest: ${top(noAds, (c) => `${c.id} ${inr(c.redeem)} on ${[...c.dates].sort().join(', ')}`)}` : '',
+      walletOnly ? 'Campaign view (redeem from the wallet vs ads report spend; wallet usage, not payout deductions):' : '',
+      noAds.length ? `${walletOnly ? 'Redeemed' : 'Cut'} with no ad spend in these months: ${inr(noAds.reduce((t, c) => t + c.redeem, 0))} (${noAds.length} lines). Biggest: ${top(noAds, (c) => `${c.id} ${inr(c.redeem)} on ${[...c.dates].sort().join(', ')}`)}` : '',
       moreCut.length ? `Cut more than spent: ${inr(moreCut.reduce((t, c) => t + c.diff, 0))} (${moreCut.length} campaigns). Biggest: ${top(moreCut, (c) => `${c.id} spent ${inr(c.spend)}, cut ${inr(c.redeem)}`)}` : '',
       lessCut.length ? `Spent more than cut: ${inr(-lessCut.reduce((t, c) => t + c.diff, 0))} (${lessCut.length} campaigns). Biggest: ${top(lessCut, (c) => `${c.id} spent ${inr(c.spend)}, cut ${inr(c.redeem)}`)}` : '',
       ...invoiceLines,

@@ -143,9 +143,21 @@ Handle it yourself now, like the account manager who raised it:
 4. Reply to Flipkart directly with reply_flipkart_ticket (attach_files true): polite English, the verified facts, what we accept, what is still open with exact IDs and amounts, and the precise next action we want from Flipkart. If Flipkart asked for data, give it from the data you fetched. End with "Regards, <client legal name>".
 5. Only if Flipkart needs something only the client has (an invoice, a photo, a declaration), do not reply yet: say here exactly what is needed.
 Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, humne kya check kiya (numbers), Flipkart ko kya reply gaya, aage kya.`;
-    let reply: string;
-    try { reply = await this.ownerReply(orgId, task); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
-    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
+    const started = new Date();
+    const replied = () => this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'DONE', createdAt: { gte: started } }, select: { id: true } });
+    // Report and match jobs post their results here a few minutes later: continue the same job when one arrives (up to 3 rounds).
+    for (let round = 0; round < 4; round++) {
+      let reply: string;
+      try { reply = await this.ownerReply(orgId, round ? `${task}\nCONTINUE: the results you were waiting for are in the messages above. Finish the job now (steps 2-4).` : task); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
+      const mine = await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
+      if (await replied()) break;
+      let next = null;
+      for (let w = 0; w < 30 && !next; w++) {
+        await new Promise((r) => setTimeout(r, 60_000));
+        next = await this.db.ownerMessage.findFirst({ where: { organizationId: orgId, createdAt: { gt: mine.createdAt } }, select: { sender: true } });
+      }
+      if (!next || next.sender === 'OWNER') break; // nothing arrived, or the owner took over
+    }
     await this.audit.log({ action: 'manager.ticket_follow_up', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { ticketId: t.ticketId } }).catch(() => undefined);
   }
 

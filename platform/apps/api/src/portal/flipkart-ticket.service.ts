@@ -438,6 +438,16 @@ export class FlipkartTicketService implements OnModuleInit {
     });
   }
 
+  /** Admin: run the manager's check-and-reply again on a ticket's latest Flipkart answer (in the background). */
+  async followUpLatest(ticketId: string) {
+    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_TICKET', status: { in: ['SUBMITTED', 'LIVE'] } } });
+    const run = runs.find((r) => trackOf(r)?.ticketId === ticketId);
+    const last = run && [...(trackOf(run)?.thread ?? [])].reverse().find((m) => m.from === 'FLIPKART');
+    if (!run || !last) return { started: false, reason: 'No Flipkart answer saved for this ticket' };
+    void this.agent.ticketFollowUp(run.organizationId, { ticketId, subject: (run.input as unknown as { values: TicketInput }).values.subject, text: last.text }).catch((e) => this.log.warn(`follow-up ${ticketId}: ${(e as Error).message}`));
+    return { started: true };
+  }
+
   /** Admin: read one ticket only (no Haiku, no reply). */
   async peek(ticketId: string) {
     const opened = await this.bot.openPage('ops-flipkart');

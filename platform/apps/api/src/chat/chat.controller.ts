@@ -114,6 +114,7 @@ export class AdminClientsController {
   @Post('portal-bot/ticket/:pipelineRunId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketRun(@Param('pipelineRunId') id: string) { return this.fkTicket.fromPipeline(id); }
   /** All clients' Flipkart / Amazon tickets (Ops → Tickets). */
   @Get('marketplace-tickets') allTickets() { return this.fkTicket.listForClient(null); }
+  @Post('portal-bot/ticket-follow-up/:ticketId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketFollowUp(@Param('ticketId') t: string) { return this.fkTicket.followUpLatest(t); }
   @Get('portal-bot/ticket-peek/:ticketId') @StaffOnly('SUPER_ADMIN') ticketPeek(@Param('ticketId') t: string) { return this.fkTicket.peek(t); }
   @Post('portal-bot/ticket-check') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketCheck() { return this.fkTicket.checkAll(null); }
   @Post('portal-bot/amazon-case-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') amazonCaseTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<AmazonTicketService['test']>[1]) { return this.amzTicket.test(u, b); }
