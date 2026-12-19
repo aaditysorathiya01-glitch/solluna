@@ -139,6 +139,7 @@ export class ManagerAgentService implements OnModuleInit {
 Handle it yourself now, like the account manager who raised it:
 1. Read exactly what Flipkart said: their numbers, their explanation, any resolution, any data or document they ask for.
 2. Verify every number and claim with this client's own data, using your tools (download_flipkart_reports for Settled Transactions / Orders, download_flipkart_ads_spend + match_flipkart_ads_spend for ads, view_flipkart_page for pages they mention, sales_history, stock). Say what matches, what does not, by how much, and for which month or ID.
+Results of reports or matches you already ran may be in the messages above: use them, do not download again. A match marked IMPORTANT about reversed redeem lines means redeem / 'cut' totals are wallet usage, never deductions: never claim them as wrong cuts or ask them back.
 3. If anything in OUR earlier message was wrong, say so honestly in the reply and drop that claim. Never repeat a claim the data does not support.
 4. Reply to Flipkart directly with reply_flipkart_ticket (attach_files true): polite English, the verified facts, what we accept, what is still open with exact IDs and amounts, and the precise next action we want from Flipkart. If Flipkart asked for data, give it from the data you fetched. End with "Regards, <client legal name>".
 5. Only if Flipkart needs something only the client has (an invoice, a photo, a declaration), do not reply yet: say here exactly what is needed.
