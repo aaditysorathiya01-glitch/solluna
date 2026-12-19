@@ -40,6 +40,13 @@ function sheetText(name: string, buf: Buffer): string {
   }
   return out.join('\n').slice(0, 40_000);
 }
+const PROFILE_PREFIX = 'Daily profile check';
+const PROFILE_TASK = `DAILY PROFILE CHECK (scheduled job, not a message from the owner). Do it yourself now, like an account manager starting the day:
+1. sales_history: is the latest month up or down vs the best month; which items fell.
+2. view_flipkart_page, one page per call, in this order: home (account health, alerts), listings (inactive / blocked / suppressed listings), inventory (out of stock or low stock on selling items), quality (rating, bad reviews, product quality issues), returns_insights and cancellation_insights (top reasons), ads_campaigns (paused / draft / no campaigns), offers (offers we could opt into), pricing (our price above Flipkart's recommendation), nxt_insights (search demand and keywords we miss).
+3. Compare with your earlier daily profile checks in this chat: say what is new, what got fixed, what is still open. Do not repeat old findings as new.
+4. Write the report in Hinglish, plain text, short lines: PROFILE ISSUES (each with page and numbers), ORDERS BADHANE KE TARIKE (3-5 actions, highest impact first, with the expected effect), and for each action who does it: you or the bot can do it now with a skill (say which), or it needs the owner's / client's approval (price, offers, ad budget, listing changes), or the owner must do it by hand.
+Never invent a number; if a page did not open, say so. Do not change anything on Flipkart and do not message the client.`;
 const OWNER_RULE = 'owner_rule.';
 export const AGENT_MODEL = process.env.MANAGER_AGENT_MODEL ?? 'claude-haiku-5-5';
 /** USD per million tokens (Claude Haiku 5.5 list price; cache prices estimated). Override per env when prices change. */
@@ -117,6 +124,42 @@ export class ManagerAgentService implements OnModuleInit {
 
   onModuleInit() {
     setInterval(() => this.tick().catch((e) => this.log.error(e)), 2000).unref();
+    if (process.env.PROFILE_CHECK !== 'off') setInterval(() => this.profileTick().catch((e) => this.log.warn(`profile check: ${(e as Error).message}`)), 60_000).unref();
+  }
+
+  private profileBusy = false;
+  /**
+   * Daily profile check (owner, 19 Dec 2026): every day from 8 AM IST each client's manager opens the client's
+   * Flipkart Seller Hub pages itself (read only), finds what is hurting orders and what can grow them, and posts
+   * the findings and a fix plan in the owner's private chat. Fixes that change prices, offers, ads or listings
+   * still need approval; the manager never tells the client from here.
+   */
+  async profileTick() {
+    if (!this.enabled || this.profileBusy) return;
+    const ist = new Date(Date.now() + 330 * 60_000);
+    if (ist.getUTCHours() < 8 || ist.getUTCHours() >= 10) return; // done before the 10 AM checks and 11 AM labels
+    const day = ist.toISOString().slice(0, 10);
+    const dayStart = new Date(`${day}T00:00:00+05:30`);
+    this.profileBusy = true;
+    try {
+      const orgs = await this.db.organization.findMany({
+        where: {
+          subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } },
+          marketplaceAccounts: { some: { marketplace: 'FLIPKART', storeName: { not: null } } },
+          managerAssignments: { some: { isPrimary: true, endedAt: null, manager: { isActive: true } } },
+        },
+        select: { id: true },
+      });
+      for (const o of orgs) {
+        const done = await this.db.ownerMessage.findFirst({ where: { organizationId: o.id, sender: 'MANAGER', createdAt: { gte: dayStart }, body: { startsWith: PROFILE_PREFIX } } });
+        if (done) continue;
+        await this.db.ownerMessage.create({ data: { organizationId: o.id, sender: 'MANAGER', body: `${PROFILE_PREFIX} (${day}): client ka Flipkart profile check kar raha hoon, report thodi der me yahin aayegi.` } });
+        let reply: string;
+        try { reply = await this.ownerReply(o.id, PROFILE_TASK); } catch (e) { reply = `Aaj ka profile check poora nahi hua: ${(e as Error).message}`; }
+        await this.db.ownerMessage.create({ data: { organizationId: o.id, sender: 'MANAGER', body: `${PROFILE_PREFIX} report (${day})\n${reply}` } });
+        await this.audit.log({ action: 'manager.profile_check', entity: 'Organization', entityId: o.id, organizationId: o.id, after: { day } }).catch(() => undefined);
+      }
+    } finally { this.profileBusy = false; }
   }
 
   /** A client wrote: queue one reply (several quick messages are answered together after a short pause). */
@@ -505,7 +548,7 @@ export class ManagerAgentService implements OnModuleInit {
     return this.ownerMessages(orgId);
   }
 
-  private async ownerReply(orgId: string): Promise<string> {
+  private async ownerReply(orgId: string, task?: string): Promise<string> {
     const a = await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, include: { manager: { select: { id: true, name: true } } } });
     if (!a) return 'Is client pe abhi koi manager assign nahi hai. Pehle "Assign manager" se manager chuniye.';
     const conv = await this.db.conversation.findUnique({ where: { organizationId: orgId } });
@@ -582,6 +625,11 @@ ${chatText || '(no messages yet)'}`;
       const text = `${m.kind === 'alert' ? `ALERT (bot): ${m.body}` : m.body}${files.length ? `\n[Owner attached: ${files.map((f) => f.fileName).join(', ')}${m.id === owner[owner.length - 1]?.id ? '' : ' (you saw this file when it was sent; your reply after it is what you read in it)'}]` : ''}`.trim();
       const last = turns[turns.length - 1];
       if (last?.role === role) last.content = `${last.content as string}\n\n${text}`; else turns.push({ role, content: text });
+    }
+    // Daily profile check (owner, 19 Dec 2026): the job's own instruction is the newest turn (not shown as an owner message).
+    if (task) {
+      const last = turns[turns.length - 1];
+      if (last?.role === 'user') last.content = `${last.content as string}\n\n${task}`; else turns.push({ role: 'user', content: task });
     }
     while (turns.length && turns[0].role !== 'user') turns.shift();
     if (!turns.length || turns[turns.length - 1].role !== 'user') return 'Bataiye, is client ke liye kya karna hai?';
