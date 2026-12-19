@@ -299,6 +299,8 @@ Flag issues such as:
 - High marketplace fee ratio
 - Repeated return or refund losses
 - Unusual logistics or weight-handling charges
+- Amazon order cancellation charges (seller-caused cancellations, % of order value since 17 Aug 2026 per press reports): show the count and total, and note if shipments were confirmed late
+- Flipkart fulfilment penalties (three-tier, since 23 Aug 2026 per press reports; not for sellers in their first three months): show them as a separate line, never inside commission
 - Advertising spend without corresponding useful performance evidence
 - Missing product cost for high-volume SKUs
 - Settlement deductions not mapped to a known fee

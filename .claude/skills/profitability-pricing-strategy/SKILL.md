@@ -53,6 +53,11 @@ Collect where available:
 - Other marketplace deductions
 - Applicable fee tax treatment
 
+Amazon India fee changes in 2026 to check against the client's own fee schedule in Seller Central (press reports; the client's statement always wins):
+- 16 Mar 2026: zero referral fee on over 12.5 crore products priced under ₹1,000; Easy Ship fee cut by over 20% for products under ₹300; up to 90% lower selling fees on the second unit when several units ship in one box (https://www.aboutamazon.in/news/small-business/amazon-seller-fee-reduction-zero-referral-march-2026). Model multi-unit packs and bundles with this in mind.
+- 17 Aug 2026: seller-caused order cancellation fee for Easy Ship / Self Ship moved to a percentage of order value (https://thelogicalindian.com/amazon-flipkart-seller-fee-changes-124011/). Include expected cancellations in the deductions.
+- 7 Sep 2026: closing fee up ₹1 (price up to ₹500) / ₹3 (above ₹500) for Fulfilment Centre, Easy Ship and Seller Flex (same source). Self Ship coverage was not stated: check the account.
+
 ### Sales and advertising
 - Units sold
 - Gross order value
