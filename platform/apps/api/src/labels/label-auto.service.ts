@@ -155,7 +155,10 @@ export class LabelAutoService implements OnModuleInit {
         await this.action(page, /^\s*accept/i, 'Accept');
         await shot('After Accept');
         note('ACCEPT', `Accepted ${lines.length} order item(s)`);
-        await later('ACCEPT', run.checks + 1); // reopen later to confirm To Accept is empty
+        // Owner, 20 Dec 2026: new orders keep arriving all morning. Confirm To Accept once, then go on to printing;
+        // orders that arrive later are accepted on the next daily run instead of holding today's labels back.
+        if (run.checks >= 1) { await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); }
+        else await later('ACCEPT', run.checks + 1); // reopen once to confirm To Accept is empty
         await this.audit.log({ action: 'labels.bot_accept', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: lines.map((l) => l.ref) } });
         await this.db.labelAutoRun.update({ where: { id }, data: { accepted: run.accepted + lines.length } });
         return;
