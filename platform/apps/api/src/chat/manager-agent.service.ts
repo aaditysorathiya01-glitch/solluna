@@ -193,7 +193,12 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
         select: { id: true },
       });
       for (const o of orgs) {
-        const done = await this.db.ownerMessage.findFirst({ where: { organizationId: o.id, sender: 'MANAGER', createdAt: { gte: dayStart }, body: { startsWith: PROFILE_PREFIX } } });
+        // Done = today's report exists, or a check started in the last 30 min (still running). A start message older than
+        // that without a report means the server restarted mid-check (e.g. a deploy): run it again (20 Dec 2026).
+        const done = await this.db.ownerMessage.findFirst({ where: { organizationId: o.id, sender: 'MANAGER', OR: [
+          { createdAt: { gte: dayStart }, body: { startsWith: `${PROFILE_PREFIX} report` } },
+          { createdAt: { gte: new Date(Math.max(dayStart.getTime(), Date.now() - 30 * 60_000)) }, body: { startsWith: PROFILE_PREFIX } },
+        ] } });
         if (done) continue;
         await this.db.ownerMessage.create({ data: { organizationId: o.id, sender: 'MANAGER', body: `${PROFILE_PREFIX} (${day}): client ka Flipkart profile check kar raha hoon, report thodi der me yahin aayegi.` } });
         let reply: string;
