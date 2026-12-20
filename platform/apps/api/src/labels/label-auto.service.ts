@@ -203,7 +203,7 @@ export class LabelAutoService implements OnModuleInit {
         return this.after('PRINT', { ...run, labeled }, setting, save);
       }
       if (run.step === 'RTD') {
-        if (!setting?.markRtd || !setting.rtdConsentAt) { note('RTD', 'Mark RTD is off'); await save({ step: 'CROP', status: 'WAITING', nextAt: new Date() }); return; }
+        if (!setting?.markRtd || !setting.rtdConsentAt) { note('RTD', 'Mark RTD is off'); await save({ step: 'CHECK', status: 'WAITING', checks: 0, nextAt: new Date() }); return; }
         const lines = await this.stock.readOrders(page, 'pendingToPack');
         const n = await this.subTab(page, 'Pending RTD');
         if (!n) { note('RTD', 'No labelled order left in To Pack'); await save({ step: 'CHECK', status: 'WAITING', checks: 0, nextAt: new Date(Date.now() + nextWaitMs(0)) }); return; }
@@ -220,17 +220,23 @@ export class LabelAutoService implements OnModuleInit {
         return;
       }
       if (run.step === 'CHECK') {
-        const lines = await this.stock.readOrders(page, 'pendingToDispatch');
-        const there = new Set(lines.map((l) => l.ref));
-        const missing = run.rtd.filter((x) => !there.has(x));
-        if (missing.length && run.checks < 4) { note('CHECK', `${missing.length} RTD order item(s) not in To Dispatch yet`); await later('CHECK', run.checks + 1); return; }
-        // 18 Dec 2026: CHECK can run again (catch-up / Under Processing waits below); alert about missing RTD items only once per run.
-        const alertedMissing = log.some((l) => l.step === 'CHECK' && /never reached To Dispatch/.test(l.note));
-        note('CHECK', missing.length ? `${missing.length} RTD order item(s) never reached To Dispatch` : `All ${run.rtd.length} RTD order item(s) are in To Dispatch`);
-        if (missing.length && !alertedMissing) await this.alert(run.organizationId, `Daily labels: ${missing.length} order item(s) marked RTD are not in To Dispatch (${missing.slice(0, 10).join(', ')}). Please check Seller Hub.`);
+        // Owner, 20 Dec 2026: with Mark RTD off the run still comes here for the late To Pack catch-up; nothing was marked RTD,
+        // so there is no To Dispatch check.
+        let missing: string[] = [];
+        if (run.rtd.length) {
+          const lines = await this.stock.readOrders(page, 'pendingToDispatch');
+          const there = new Set(lines.map((l) => l.ref));
+          missing = run.rtd.filter((x) => !there.has(x));
+          if (missing.length && run.checks < 4) { note('CHECK', `${missing.length} RTD order item(s) not in To Dispatch yet`); await later('CHECK', run.checks + 1); return; }
+          // 18 Dec 2026: CHECK can run again (catch-up / Under Processing waits below); alert about missing RTD items only once per run.
+          const alertedMissing = log.some((l) => l.step === 'CHECK' && /never reached To Dispatch/.test(l.note));
+          note('CHECK', missing.length ? `${missing.length} RTD order item(s) never reached To Dispatch` : `All ${run.rtd.length} RTD order item(s) are in To Dispatch`);
+          if (missing.length && !alertedMissing) await this.alert(run.organizationId, `Daily labels: ${missing.length} order item(s) marked RTD are not in To Dispatch (${missing.slice(0, 10).join(', ')}). Please check Seller Hub.`);
+        }
         // 17 Dec 2026: an accepted order can sit "Under Processing" at Flipkart and reach To Pack only after the bot printed
         // the rest (16 accepted, 15 labelled). Before cropping, look at To Pack again: wait while orders are Under Processing,
-        // and send any new Pending Label orders back through Print → RTD (labels already printed are never printed again).
+        // and send any new Pending Label orders back through Print (→ RTD only if turned on; labels already printed are never
+        // printed again).
         await this.stock.readOrders(page, 'pendingToPack').catch(() => []);
         const processing = Number(/(\d+)\s+orders?\s+(?:is|are)\s+under\s+processing/i.exec(await page.locator('body').innerText().catch(() => ''))?.[1] ?? 0);
         const late = await this.subTab(page, 'Pending Label');
@@ -263,9 +269,13 @@ export class LabelAutoService implements OnModuleInit {
     }
   }
 
-  private async after(from: 'PRINT', run: { id: string; labeled: string[] }, setting: { markRtd: boolean; rtdConsentAt: Date | null } | null, save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
+  private async after(from: 'PRINT', run: { id: string; labeled: string[]; accepted?: number }, setting: { markRtd: boolean; rtdConsentAt: Date | null } | null, save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
     const rtd = Boolean(setting?.markRtd && setting.rtdConsentAt) && run.labeled.length > 0;
-    await save({ step: rtd ? 'RTD' : 'CROP', status: 'WAITING', checks: 0, nextAt: new Date() });
+    if (rtd) { await save({ step: 'RTD', status: 'WAITING', checks: 0, nextAt: new Date() }); return; }
+    // Owner, 20 Dec 2026: Mark RTD off → still look at To Pack again before cropping (CHECK catch-up), when orders were
+    // accepted or labelled today; reopened after the first wait so "Under Processing" orders can arrive.
+    const worked = run.labeled.length > 0 || (run.accepted ?? 0) > 0;
+    await save({ step: worked ? 'CHECK' : 'CROP', status: 'WAITING', checks: 0, nextAt: new Date(Date.now() + (worked ? nextWaitMs(0) : 0)) });
   }
 
   private async crop(id: string, orgId: string, keys: string[], setting: { layout: string; mode: string; includeInvoices: boolean } | null, log: LogLine[], save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
