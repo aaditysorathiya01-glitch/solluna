@@ -304,26 +304,43 @@ export class LabelAutoService implements OnModuleInit {
       const tag = page.getByText(/missing package details/i).first();
       if (!(await tag.isVisible({ timeout: 3000 }).catch(() => false))) break;
       const row = tag.locator('xpath=ancestor::tr[1]');
-      const edit = (await row.count()) ? row.getByText(/^edit$/i).first() : page.getByText(/^edit$/i).first();
-      await edit.click({ timeout: 10_000 });
-      await page.waitForTimeout(2500);
-      const box = page.locator('[role="dialog"], [class*="modal" i], [class*="drawer" i]').last();
-      const scope = (await box.count()) ? box : page;
-      const put = async (re: RegExp, v: string) => {
-        const byLabel = scope.getByLabel(re).first();
-        const byPh = scope.getByPlaceholder(re).first();
-        const byName = scope.locator(`input[name*="${re.source.split('|')[0].replace(/[^a-z]/gi, '')}" i]`).first();
-        for (const l of [byLabel, byPh, byName]) if (await l.count().catch(() => 0)) { await l.fill(v, { timeout: 5000 }); return; }
-        throw new Error(`no ${re.source} box in the package details form`);
+      // First try: Edit → package box. Owner, 20 Dec 2026: if that does not clear it, open the order's issue
+      // ("Check issue" / "View issue") and fill what Flipkart asks there (size and weight from the default; any
+      // other required box is reported to the owner, never guessed).
+      const tryFill = async (opener: RegExp): Promise<boolean> => {
+        const btn = (await row.count()) ? row.getByText(opener).first() : page.getByText(opener).first();
+        if (!(await btn.count().catch(() => 0))) return false;
+        await btn.click({ timeout: 10_000 });
+        await page.waitForTimeout(2500);
+        const box = page.locator('[role="dialog"], [class*="modal" i], [class*="drawer" i]').last();
+        const scope = (await box.count()) ? box : page;
+        const put = async (re: RegExp, v: string) => {
+          const byLabel = scope.getByLabel(re).first();
+          const byPh = scope.getByPlaceholder(re).first();
+          const byName = scope.locator(`input[name*="${re.source.split('|')[0].replace(/[^a-z]/gi, '')}" i]`).first();
+          for (const l of [byLabel, byPh, byName]) if (await l.count().catch(() => 0)) { await l.fill(v, { timeout: 5000 }); return true; }
+          return false;
+        };
+        const got = [await put(/length|^l$/i, p.length), await put(/breadth|width|^b$|^w$/i, p.breadth), await put(/height|^h$/i, p.height), await put(/weight/i, p.weight)];
+        if (!got.some(Boolean)) throw new Error('the issue form has no size or weight box');
+        // Other boxes Flipkart still wants empty: name them for the owner instead of inventing values.
+        const empty: string[] = [];
+        for (const el of await scope.locator('input:visible:not([type=checkbox]):not([type=radio]):not([type=hidden]), select:visible, textarea:visible').all()) {
+          if ((await el.inputValue().catch(() => 'x')).trim()) continue;
+          const req = (await el.getAttribute('required').catch(() => null)) !== null || (await el.getAttribute('aria-required').catch(() => null)) === 'true';
+          if (req) empty.push((await el.getAttribute('aria-label').catch(() => null)) || (await el.getAttribute('placeholder').catch(() => null)) || (await el.getAttribute('name').catch(() => null)) || 'a box');
+        }
+        if (empty.length) throw new Error(`Flipkart also asks for: ${empty.slice(0, 6).join(', ')}`);
+        await scope.getByRole('button', { name: /^(save|submit|update|confirm|done|resolve)/i }).first().click({ timeout: 10_000 });
+        await page.waitForTimeout(4000);
+        return !(await row.getByText(/missing package details/i).count().catch(() => 0));
       };
-      await put(/length|^l$/i, p.length);
-      await put(/breadth|width|^b$|^w$/i, p.breadth);
-      await put(/height|^h$/i, p.height);
-      await put(/weight/i, p.weight);
-      const save = scope.getByRole('button', { name: /^(save|submit|update|confirm|done)/i }).first();
-      await save.click({ timeout: 10_000 });
-      await page.waitForTimeout(4000);
-      if (await row.getByText(/missing package details/i).count().catch(() => 0)) throw new Error('Flipkart still shows Missing Package Details after Save');
+      let ok = await tryFill(/^edit$/i).catch(() => false);
+      if (!ok) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        ok = await tryFill(/check issue|view issue|view details|fix issue|resolve issue/i);
+      }
+      if (!ok) throw new Error('Flipkart still shows Missing Package Details after Edit and the issue form');
       done++;
       note('ACCEPT', `Package details filled: ${p.length}×${p.breadth}×${p.height} cm, ${p.weight} kg`);
     }

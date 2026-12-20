@@ -176,6 +176,22 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
    * the findings and a fix plan in the owner's private chat. Fixes that change prices, offers, ads or listings
    * still need approval; the manager never tells the client from here.
    */
+  /** Admin: run today's profile check for one client now (in the background). */
+  async profileCheckNow(orgId: string) {
+    if (!this.enabled || this.profileBusy) return { started: false };
+    this.profileBusy = true;
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    void (async () => {
+      try {
+        await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `${PROFILE_PREFIX} (${day}): client ka Flipkart profile check kar raha hoon, report thodi der me yahin aayegi.` } });
+        let reply: string;
+        try { reply = await this.ownerReply(orgId, PROFILE_TASK); } catch (e) { reply = `Aaj ka profile check poora nahi hua: ${(e as Error).message}`; }
+        await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `${PROFILE_PREFIX} report (${day})\n${reply}` } });
+      } finally { this.profileBusy = false; }
+    })();
+    return { started: true };
+  }
+
   async profileTick() {
     if (!this.enabled || this.profileBusy) return;
     const ist = new Date(Date.now() + 330 * 60_000);
@@ -187,7 +203,7 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       const orgs = await this.db.organization.findMany({
         where: {
           subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } },
-          marketplaceAccounts: { some: { marketplace: 'FLIPKART', storeName: { not: null } } },
+          marketplaceAccounts: { some: { marketplace: 'FLIPKART' } },
           managerAssignments: { some: { isPrimary: true, endedAt: null, manager: { isActive: true } } },
         },
         select: { id: true },
