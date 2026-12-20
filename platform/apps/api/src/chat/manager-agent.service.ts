@@ -739,12 +739,21 @@ ${chatText || '(no messages yet)'}`;
     ];
     const client = new Anthropic();
     let nudged = false;
+    let partial = '';
     const WRITE_NOW = 'Now write your answer to the owner from everything the tools returned: what you found (with numbers and which page), the likely causes, and the actions. Do not call more tools.';
     for (let turn = 0; turn < 16; turn++) {
-      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 4000, system, tools, messages: turns });
+      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: task ? 8000 : 4000, system, tools, messages: turns });
       const text = res.content.filter((c): c is Anthropic.TextBlock => c.type === 'text').map((c) => c.text).join('\n').trim();
       const uses = res.content.filter((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
+      if (!uses.length && res.stop_reason !== 'end_turn' && res.stop_reason !== 'stop_sequence' && text) {
+        // Cut off (length or a pause): keep what was written and let it go on from there.
+        this.log.warn(`owner chat: answer stopped (${res.stop_reason}) at ${text.length} chars, continuing`);
+        partial += `${text}`;
+        turns.push({ role: 'assistant', content: res.content }, { role: 'user', content: 'Continue exactly where you stopped. Do not repeat what you already wrote.' });
+        continue;
+      }
       if (!uses.length) {
+        if (partial) return `${partial}${text ? `\n${text}` : ''}`.trim();
         // After a long investigation the model sometimes stops without writing the findings: ask once.
         if (!text && !nudged && turn > 0) { nudged = true; turns.push({ role: 'user', content: WRITE_NOW }); continue; }
         // A scheduled job answered with nothing (or a bare 'ok'): ask once to actually do it.
