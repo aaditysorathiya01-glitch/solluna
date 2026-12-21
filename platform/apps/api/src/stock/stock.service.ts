@@ -465,6 +465,9 @@ export class StockService implements OnModuleInit {
       if (op.includes('"GetStateCount"')) void r.json().then((j) => { const c = j?.data?.shipmentStatesCountAndBreakdown?.shipmentStatesCountMetrics?.shipmentStatesCount?.[tile]; if (typeof c === 'number') count = c; }, () => undefined);
       if (op.includes('GetShipmentListByOrderId') || op.includes('shipmentOrderItems')) void r.json().then((j) => { lists.push(j); if (j?.data?.filteredShipmentGroups?.pageInfo?.hasMore) more = true; }, () => undefined);
     });
+    // A reused browser may already be on the orders page; a hash-only change does not reload it,
+    // so Flipkart would not send the counts again. Leave the page first.
+    await page.goto('about:blank').catch(() => undefined);
     await page.goto(ORDERS_URL.replace('pendingToDispatch', tile), { waitUntil: 'domcontentloaded', timeout: 60_000 });
     for (let i = 0; i < 30 && count === null; i++) await page.waitForTimeout(1000);
     if (count === null) throw new Error('Flipkart orders page did not load the To Dispatch count');
