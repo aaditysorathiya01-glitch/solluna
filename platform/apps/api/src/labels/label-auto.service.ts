@@ -110,10 +110,26 @@ export class LabelAutoService implements OnModuleInit {
       await this.db.labelAutoRun.updateMany({ where: { status: 'RUNNING', updatedAt: { lt: new Date(Date.now() - 10 * 60_000) } }, data: { status: 'WAITING', nextAt: new Date() } });
       const due = await this.db.labelAutoRun.findMany({ where: { status: 'WAITING', nextAt: { lte: new Date() } }, orderBy: { nextAt: 'asc' }, take: 3 });
       for (const r of due) {
-        const claimed = await this.db.labelAutoRun.updateMany({ where: { id: r.id, status: 'WAITING' }, data: { status: 'RUNNING' } });
-        if (claimed.count) await this.step(r.id).catch((e) => this.log.warn(`label run ${r.id}: ${(e as Error).message}`));
+        // Owner, 21 Dec 2026 (speed): steps that are due straight away run one after another in the SAME browser
+        // and login; the browser is closed only when the next step has to wait (waiting rule) or the run ends.
+        for (let hop = 0; hop < 12; hop++) {
+          const claimed = await this.db.labelAutoRun.updateMany({ where: { id: r.id, status: 'WAITING', nextAt: { lte: new Date(Date.now() + 2000) } }, data: { status: 'RUNNING' } });
+          if (!claimed.count) break;
+          await this.step(r.id).catch((e) => this.log.warn(`label run ${r.id}: ${(e as Error).message}`));
+        }
+        this.dropBrowser(r.organizationId);
       }
     } finally { this.busy = false; }
+  }
+
+  /** Browser kept between steps that follow each other at once (one login per run). */
+  private readonly browsers = new Map<string, { opened: { holder: { page: Page }; close: () => Promise<void> }; timer: NodeJS.Timeout; since: number }>();
+  private dropBrowser(orgId: string) {
+    const b = this.browsers.get(orgId);
+    if (!b) return;
+    clearTimeout(b.timer);
+    this.browsers.delete(orgId);
+    void b.opened.close().catch(() => undefined);
   }
 
   private async step(id: string) {
@@ -128,11 +144,16 @@ export class LabelAutoService implements OnModuleInit {
     // CROP needs no browser.
     if (run.step === 'CROP') return this.crop(run.id, run.organizationId, run.pdfKeys, setting, log, save);
 
-    const opened = await this.bot.openPage('ops-flipkart', run.organizationId);
+    // A cloud browser lives 15 minutes: reuse one only while it is younger than 10.
+    let reused = this.browsers.get(run.organizationId);
+    if (reused && Date.now() - reused.since > 10 * 60_000) { this.dropBrowser(run.organizationId); reused = undefined; }
+    if (reused) clearTimeout(reused.timer);
+    const since = reused?.since ?? Date.now();
+    const opened = reused?.opened ?? await this.bot.openPage('ops-flipkart', run.organizationId);
     const page = opened.holder.page;
     const shot = async (label: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step: label, png: png.toString('base64') }); };
     try {
-      await this.bot.flipkartLogin(page, run.organizationId);
+      if (!reused) await this.bot.flipkartLogin(page, run.organizationId);
       if (run.step === 'ACCEPT') {
         const lines = await this.stock.readOrders(page, 'pendingToAccept');
         if (!lines.length) { note('ACCEPT', 'Nothing to accept'); await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); return; }
@@ -264,8 +285,11 @@ export class LabelAutoService implements OnModuleInit {
       await this.db.portalRun.create({ data: { organizationId: run.organizationId, kind: 'FLIPKART_LABELS', status: 'FAILED', error: msg, input: { labelRun: id, step: run.step }, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
       await this.alert(run.organizationId, `Daily labels stopped at ${run.step}: ${msg}. Nothing else was clicked. Fix it in Seller Hub or ask me to run it again.`);
     } finally {
+      const nextRun = await this.db.labelAutoRun.findUnique({ where: { id }, select: { status: true, step: true, nextAt: true } });
+      const goOn = nextRun?.status === 'WAITING' && nextRun.step !== 'CROP' && (nextRun.nextAt?.getTime() ?? Infinity) <= Date.now() + 2000;
+      if (goOn) this.browsers.set(run.organizationId, { opened, since, timer: setTimeout(() => this.dropBrowser(run.organizationId), 120_000) });
+      else { this.browsers.delete(run.organizationId); await opened.close(); }
       if (shots.length && !run.dry) await this.db.portalRun.create({ data: { organizationId: run.organizationId, kind: 'FLIPKART_LABELS', status: 'DONE', input: { labelRun: id, step: run.step }, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
-      await opened.close();
     }
   }
 

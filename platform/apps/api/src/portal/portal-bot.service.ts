@@ -136,7 +136,7 @@ export class PortalBotService {
    * on its own seller account, so no switching between clients), its jobs run one at a time (a per-client queue), and
    * different clients run in parallel up to BOT_MAX_SESSIONS browsers at once. No orgId (admin probes): the shared ops profile.
    */
-  async openPage(profile: 'ops-flipkart' | 'ops-amazon', orgId?: string) {
+  async openPage(profile: 'ops-flipkart' | 'ops-amazon', orgId?: string, opts: { keepAssets?: boolean } = {}) {
     if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
     const key = orgId ? `${profile}:${orgId}` : profile;
     const releaseLocks = await this.acquire(key);
@@ -144,6 +144,16 @@ export class PortalBotService {
     try { session = await this.startSession(key); } catch (e) { releaseLocks(); throw e; }
     const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 }).catch(async (e) => { await session.release(); releaseLocks(); throw e; });
     const ctx = browser.contexts()[0];
+    // Speed (owner, 21 Dec 2026): pictures, fonts and videos are not loaded; the bot reads text and clicks buttons.
+    // Login / captcha hosts always load in full. BOT_BLOCK_ASSETS=off turns it off; jobs that look at images opt out.
+    if (!opts.keepAssets && process.env.BOT_BLOCK_ASSETS !== 'off') {
+      await ctx.route('**/*', (route) => {
+        const req = route.request();
+        const t = req.resourceType();
+        if ((t === 'image' || t === 'font' || t === 'media') && !/recaptcha|gstatic\.com|google\.com|accounts\.flipkart|login/i.test(req.url())) return route.abort().catch(() => undefined);
+        return route.continue().catch(() => undefined);
+      }).catch(() => undefined);
+    }
     const holder = { page: ctx.pages()[0] ?? await ctx.newPage() };
     const guard = (p: Page) => p.on('framenavigated', (f) => { if (f === p.mainFrame() && isBlocked(f.url())) void p.close().catch(() => undefined); });
     guard(holder.page);
