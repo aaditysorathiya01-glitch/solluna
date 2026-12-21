@@ -106,6 +106,7 @@ export class LabelAutoService implements OnModuleInit {
         if (!(await this.included(s.organizationId))) continue;
         await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: s.organizationId, day, dry: false } }, create: { organizationId: s.organizationId, day }, update: {} });
       }
+      await this.recheck(hm, day);
       // A run left RUNNING by a restart picks up again after 10 minutes.
       await this.db.labelAutoRun.updateMany({ where: { status: 'RUNNING', updatedAt: { lt: new Date(Date.now() - 10 * 60_000) } }, data: { status: 'WAITING', nextAt: new Date() } });
       const due = await this.db.labelAutoRun.findMany({ where: { status: 'WAITING', nextAt: { lte: new Date() } }, orderBy: { nextAt: 'asc' }, take: 3 });
@@ -120,6 +121,43 @@ export class LabelAutoService implements OnModuleInit {
         this.dropBrowser(r.organizationId);
       }
     } finally { this.busy = false; }
+  }
+
+  /**
+   * Owner, 21 Dec 2026: recheck 30 minutes after the client's time (11:00 → 11:30), once a day.
+   * A run that stopped on an error starts again from the step where it stopped. A finished run goes
+   * through the steps once more so any order still in To Accept / To Pack gets its label (labels already
+   * printed are never printed again; the new crop holds only the new labels). Nothing left → no change.
+   */
+  private async recheck(hm: string, day: string) {
+    const settings = await this.db.labelAutoSetting.findMany({ where: { enabled: true } });
+    for (const s of settings) {
+      const [h, m] = s.time.split(':').map(Number);
+      const t = h * 60 + m + 30;
+      if (t >= 24 * 60) continue;
+      const at = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+      if (hm < at) continue;
+      const end = t + 30; // only in the half hour after the recheck time (a deploy later in the day does not start one)
+      if (hm >= `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`) continue;
+      const run = await this.db.labelAutoRun.findUnique({ where: { organizationId_day_dry: { organizationId: s.organizationId, day, dry: false } } });
+      if (!run || run.status === 'WAITING' || run.status === 'RUNNING') continue;
+      const done = await this.db.auditLog.count({ where: { action: 'labels.recheck', entityId: run.id } });
+      if (done) continue;
+      const stoppedByOwner = run.status === 'FAILED' && (run.error ?? '').startsWith('Stopped by the owner');
+      const log = ((run.log as LogLine[] | null) ?? []);
+      let what: string;
+      if (stoppedByOwner) what = 'skipped (stopped by the owner)';
+      else if (run.status === 'FAILED') {
+        what = `stopped at ${run.step} (${(run.error ?? '').slice(0, 120)}); trying again from there`;
+        log.push({ at: new Date().toISOString(), step: 'RECHECK', note: `Recheck: ${what}` });
+        await this.db.labelAutoRun.update({ where: { id: run.id }, data: { status: 'WAITING', nextAt: new Date(), checks: 0, error: null, log: log.slice(-80) as unknown as Prisma.InputJsonValue } });
+      } else {
+        what = 'looking for orders left in To Accept / To Pack';
+        log.push({ at: new Date().toISOString(), step: 'RECHECK', note: `Recheck: ${what}` });
+        await this.db.labelAutoRun.update({ where: { id: run.id }, data: { step: 'ACCEPT', status: 'WAITING', nextAt: new Date(), checks: 0, error: null, log: log.slice(-80) as unknown as Prisma.InputJsonValue } });
+      }
+      await this.audit.log({ action: 'labels.recheck', entity: 'LabelAutoRun', entityId: run.id, organizationId: s.organizationId, after: { what } });
+    }
   }
 
   /** Browser kept between steps that follow each other at once (one login per run). */
@@ -304,8 +342,11 @@ export class LabelAutoService implements OnModuleInit {
 
   private async crop(id: string, orgId: string, keys: string[], setting: { layout: string; mode: string; includeInvoices: boolean } | null, log: LogLine[], save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
     const day = istDay();
-    const jobIds: string[] = [];
-    for (const [i, key] of keys.entries()) jobIds.push(await this.crops.createFromBot(orgId, key, `flipkart-labels-${day}${keys.length > 1 ? `-${i + 1}` : ''}.pdf`, { mode: setting?.mode ?? 'AUTO', layout: setting?.layout ?? 'A4_4UP', includeInvoices: setting?.includeInvoices ?? false }));
+    const before = await this.db.labelAutoRun.findUniqueOrThrow({ where: { id }, select: { cropJobIds: true } });
+    const done = before.cropJobIds.length;
+    keys = keys.slice(done); // a recheck crops only the new label files
+    const jobIds: string[] = [...before.cropJobIds];
+    for (const [i, key] of keys.entries()) jobIds.push(await this.crops.createFromBot(orgId, key, `flipkart-labels-${day}${done ? `-recheck${keys.length > 1 ? `-${i + 1}` : ''}` : keys.length > 1 ? `-${i + 1}` : ''}.pdf`, { mode: setting?.mode ?? 'AUTO', layout: setting?.layout ?? 'A4_4UP', includeInvoices: setting?.includeInvoices ?? false }));
     log.push({ at: new Date().toISOString(), step: 'CROP', note: keys.length ? `Crop started for ${keys.length} file(s)` : 'No new labels today' });
     await save({ step: 'DONE', status: 'DONE', cropJobIds: jobIds });
     const run = await this.db.labelAutoRun.findUniqueOrThrow({ where: { id } });
