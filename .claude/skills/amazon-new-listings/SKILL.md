@@ -150,6 +150,8 @@ Rules:
 - Refer legal/tax/regulatory questions to a qualified professional.
 - Record the source and date checked for material compliance requirements.
 
+EPR check (CPCB, India): ask whether the client, as producer, importer or brand owner, holds EPR registration where it applies: plastic packaging (Plastic Waste Management Rules, amended 31 Mar 2026, G.S.R. 237(E)), electronics (E-Waste Rules) and batteries (Battery Waste Management Rules). Compliance firms report that marketplaces ask for EPR details in these categories (e.g. https://www.compliancecalendar.in/learn/epr-amazon-fba-plastic-packaging, checked 21 Dec 2026); the marketplace's own notice was not verified. If the marketplace asks for it, block submission until the client provides it; never enter a registration number the client did not give.
+
 ## 7. Existing ASIN and duplicate prevention
 
 Use the Existing Catalog Mapping skill or perform a documented pre-check.
