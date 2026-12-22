@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { BarcodeScanner } from './BarcodeScanner';
 import { compressPhoto, uploadFile } from './Chat';
 import { Empty, Flash, dt, errText, human, useApi, type FlashMsg } from './ui';
 
@@ -32,6 +33,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
   const { data, error } = useApi<ReturnsView>(orgId ? `/ops/clients/${orgId}/stock/returns` : '/stock/returns');
   const [open, setOpen] = useState<string | null>(null);
   const [q, setQ] = useState('');
+  const [scanning, setScanning] = useState(false);
   const spf = orgId ? `/ops/clients/${orgId}/spf/claims` : '/spf/claims';
   const claims = useApi<ClaimsView>(spf);
   const [view, setView] = useState<'returns' | 'claims'>('returns');
@@ -72,7 +74,15 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
 
       {view === 'claims' && (claims.error ? <Empty>{claims.error}</Empty> : <ClaimResults claims={claims.data?.claims ?? null} />)}
 
-      {view === 'returns' && data.returns.length > 0 && <input className="input max-w-sm" type="search" aria-label="Search returns" placeholder="Search item, SKU, order ID or tracking ID" value={q} onChange={(e) => setQ(e.target.value)} />}
+      {view === 'returns' && data.returns.length > 0 && (
+        <div className="flex max-w-md items-center gap-2">
+          <input className="input min-w-0 flex-1" type="search" aria-label="Search returns" placeholder="Search item, SKU, order ID or tracking ID" value={q} onChange={(e) => setQ(e.target.value)} />
+          <button type="button" className="btn-ghost shrink-0 px-3" aria-label="Scan tracking barcode" title="Scan tracking barcode" onClick={() => setScanning(true)}>
+            <svg aria-hidden width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8h3l1.6-2.5h6.8L17 8h3a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 4 8Z" /><circle cx="12" cy="13" r="3.4" /></svg>
+          </button>
+        </div>
+      )}
+      {scanning && <BarcodeScanner known={data.returns.flatMap((r) => [r.tracking, r.orderId]).filter(Boolean)} onClose={() => setScanning(false)} onFound={(code) => { setQ(code); setScanning(false); }} />}
 
       {view === 'returns' && (data.returns.length === 0 ? <Empty>No returns yet. They appear here after the daily 4 PM and 9 PM checks.</Empty> : rows.length === 0 ? <Empty>No return matches this search.</Empty> : (
         <div className="space-y-4">
