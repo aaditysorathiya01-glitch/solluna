@@ -98,8 +98,10 @@ export class FlipkartFastListingService implements OnModuleInit {
     const max = Number(process.env.FAST_LISTING_DAILY_MAX ?? 50);
     const today = await this.db.portalRun.count({ where: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING', input: { path: ['fast'], equals: true }, status: { in: ['SUBMITTED', 'LIVE'] }, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
     if (today + n > max) throw new BadRequestException(`Daily limit: ${max} copies in 24 hours, ${today} already sent`);
+    const staff = await this.db.user.findUnique({ where: { id: staffId } });
+    if (!staff || staff.type === 'CUSTOMER') throw new BadRequestException('Only SOLLUNA staff can start copies');
     const batch = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_FAST_BATCH', status: 'RUNNING', input: { sourceSku: sourceSku.trim(), count: n, by: staffId } } });
-    await this.audit.log({ actor: { id: staffId } as AuthUser, action: 'portal_bot.fast_copies_requested', entity: 'PortalRun', entityId: batch.id, organizationId: orgId, after: { sourceSku, count: n } });
+    await this.audit.log({ actor: { id: staff.id, type: staff.type, staffRole: staff.staffRole, organizationId: orgId, email: staff.email, name: staff.name }, action: 'portal_bot.fast_copies_requested', entity: 'PortalRun', entityId: batch.id, organizationId: orgId, after: { sourceSku, count: n } });
     void this.work(orgId).catch((e) => this.log.error(e));
     return { id: batch.id, count: n };
   }
