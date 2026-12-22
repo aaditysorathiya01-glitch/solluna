@@ -32,7 +32,9 @@ const BLOCKED = /(bank|payment|settlement|payout|manage-?users|user-?permissions
 const REPORTS_CENTRE = /^https:\/\/seller\.flipkart\.com\/index\.html#dashboard\/metrics\/report-centre(\?|$)/;
 /** Amazon Payments → Reports Repository only (owner, 8 Dec 2026: the bot requests and downloads the Transaction report for the P&L). */
 const AMAZON_REPORTS_REPOSITORY = /^https:\/\/sellercentral\.amazon\.in\/payments\/reports-repository\/?([?#]|$)/;
-export const isBlocked = (url: string) => !REPORTS_CENTRE.test(url) && !AMAZON_REPORTS_REPOSITORY.test(url) && BLOCKED.test(url);
+/** Payments → Seller Protection Fund only (owner, 22 Dec 2026: the bot raises the client's SPF claims there and reads their status). */
+const FLIPKART_SPF = /^https:\/\/seller\.flipkart\.com\/index\.html#dashboard\/payments\/spf(\/|\?|$)/;
+export const isBlocked = (url: string) => !REPORTS_CENTRE.test(url) && !FLIPKART_SPF.test(url) && !AMAZON_REPORTS_REPOSITORY.test(url) && BLOCKED.test(url);
 const SECRETS: Record<string, () => string | undefined> = {
   OPS_EMAIL: () => config.opsUser.email,
   OPS_FLIPKART_PASSWORD: () => process.env.OPS_FLIPKART_PASSWORD,
