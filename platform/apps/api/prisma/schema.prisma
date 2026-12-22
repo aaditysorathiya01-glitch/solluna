@@ -1421,6 +1421,46 @@ model StockMove {
   @@index([organizationId, at])
 }
 
+/// Flipkart SPF claim for one return (owner, 22 Dec 2026). moveId null = a claim raised on Seller Hub outside SOLLUNA, imported read-only.
+model SpfClaim {
+  id             String    @id @default(cuid())
+  organizationId String
+  moveId         String?   @unique // StockMove RETURN_IN
+  orderId        String
+  orderItemId    String
+  returnId       String    @default("")
+  tracking       String    @default("")
+  sku            String    @default("")
+  item           String    @default("")
+  title          String    @default("")
+  issue          String? // FAKE | DAMAGED | MISSING | OTHER
+  otherType      String? // OTHER: Flipkart's own issue type
+  note           String? // the client's words
+  pieces         Int       @default(1)
+  units          Int       @default(1) // pieces in the return
+  packQty        Int       @default(1) // pieces per Flipkart quantity
+  labelDocId     String?
+  photoIds       Json?
+  status         String    @default("QUEUED") // QUEUED | RUNNING | CONFIRMING | PROCESSING | SELLER_PENDING | APPROVED | REJECTED | CLOSED | FAILED
+  attempts       Int       @default(0)
+  nextAt         DateTime?
+  error          String?
+  claimId        String? // Flipkart claim ID: the proof that it was raised
+  incidentId     String?
+  approvedPaise  Int?
+  result         String? // Flipkart's reason text
+  createdById    String?
+  submittedAt    DateTime?
+  checkedAt      DateTime?
+  flipkartAt     DateTime? // last update on Flipkart
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([organizationId, claimId])
+  @@index([organizationId, createdAt])
+  @@index([status])
+}
+
 /// Daily Flipkart label run settings per client (owner, 12 Dec 2026). markRtd = the client's standing approval to mark RTD.
 model LabelAutoSetting {
   id              String    @id @default(cuid())

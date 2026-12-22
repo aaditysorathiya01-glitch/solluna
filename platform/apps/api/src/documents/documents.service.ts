@@ -11,7 +11,7 @@ import type { AuthUser } from '../auth/auth.types';
 
 export const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_MB ?? 10) * 1024 * 1024;
 export const DOCUMENT_KINDS = [
-  'GST_CERT', 'PAN', 'INVOICE', 'BRAND_AUTH', 'STATEMENT', 'REPORT', 'CA_DOCUMENT', 'LABELS', 'LISTING_ASSETS', 'CHAT_ATTACHMENT', 'OTHER',
+  'GST_CERT', 'PAN', 'INVOICE', 'BRAND_AUTH', 'STATEMENT', 'REPORT', 'CA_DOCUMENT', 'LABELS', 'LISTING_ASSETS', 'CHAT_ATTACHMENT', 'OTHER', 'SPF_PROOF',
   // CA pack (ca-documentation-support §3)
   'AMAZON_SETTLEMENT', 'AMAZON_FEE_INVOICE', 'AMAZON_TCS', 'FLIPKART_SETTLEMENT', 'FLIPKART_FEE_INVOICE', 'FLIPKART_TCS',
   // Owner's monthly CA files (10 Nov 2026): Flipkart tax reports and Amazon GST MTR.

@@ -1,8 +1,13 @@
 'use client';
-import { useState } from 'react';
-import { Empty, human, useApi } from './ui';
+import { useEffect, useState } from 'react';
+import { api } from '@/lib/api';
+import { compressPhoto, uploadFile } from './Chat';
+import { Empty, Flash, dt, errText, human, useApi, type FlashMsg } from './ui';
 
 interface Ret { id: string; item: string; sku: string; units: number; arrivedAt: string; exactTime: boolean; orderId: string; tracking: string; type: string; reason: string; subReason: string; title: string }
+type Issue = 'FAKE' | 'DAMAGED' | 'MISSING' | 'OTHER';
+interface Claim { id: string; returnId: string | null; orderId: string; tracking: string; sku: string; item: string; title: string; issue: Issue | null; otherType: string | null; note: string | null; pieces: number; status: string; error: string | null; claimId: string | null; approved: number | null; result: string | null; labelDocId: string | null; photoIds: string[]; submittedAt: string | null; checkedAt: string | null; updatedAt: string; createdAt: string }
+interface ClaimsView { otherTypes: string[]; claims: Claim[] }
 interface ReturnsView { included: boolean; returns: Ret[]; checkedAt: string | null }
 
 const IST = 'Asia/Kolkata';
@@ -11,15 +16,37 @@ const dayLabel = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('e
 const typeLabel = (t: string) => (t === 'courier_return' ? 'RTO / courier return' : t === 'customer_return' ? 'Customer return' : t ? human(t) : '');
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-/** Returns & SPF (owner, 22 Dec 2026): first part, every Flipkart return that reached the client, day by day. */
+const ISSUES: [Issue, string][] = [['FAKE', 'Fake'], ['DAMAGED', 'Damaged'], ['MISSING', 'Something is missing'], ['OTHER', 'Other']];
+/** What the client reads for each claim status; Flipkart's own result decides the last three. */
+const CLAIM: Record<string, [string, string]> = {
+  QUEUED: ['Being raised', 'bg-moon/10 text-moon'], RUNNING: ['Being raised', 'bg-moon/10 text-moon'], CONFIRMING: ['Sent, waiting for claim ID', 'bg-amber-50 text-amber-800'],
+  PROCESSING: ['Processing at Flipkart', 'bg-moon/10 text-moon'], SELLER_PENDING: ['Flipkart needs details', 'bg-amber-50 text-amber-800'],
+  APPROVED: ['Approved', 'bg-emerald-50 text-emerald-800'], REJECTED: ['Not approved', 'bg-red-50 text-red-800'], CLOSED: ['Closed', 'bg-ink/5 text-ink-2'], FAILED: ['Not raised', 'bg-red-50 text-red-800'],
+};
+const ClaimChip = ({ s }: { s: string }) => <span className={`chip whitespace-nowrap ${CLAIM[s]?.[1] ?? 'bg-ink/5 text-ink-2'}`}>{CLAIM[s]?.[0] ?? human(s)}</span>;
+const working = (c: Claim) => ['QUEUED', 'RUNNING', 'CONFIRMING'].includes(c.status);
+const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+/** Returns & SPF (owner, 22 Dec 2026): every Flipkart return day by day, an SPF claim button on each, and the results of all claims. */
 export function ReturnsArea({ orgId }: { orgId?: string }) {
   const { data, error } = useApi<ReturnsView>(orgId ? `/ops/clients/${orgId}/stock/returns` : '/stock/returns');
   const [open, setOpen] = useState<string | null>(null);
   const [q, setQ] = useState('');
+  const spf = orgId ? `/ops/clients/${orgId}/spf/claims` : '/spf/claims';
+  const claims = useApi<ClaimsView>(spf);
+  const [view, setView] = useState<'returns' | 'claims'>('returns');
+  const [claiming, setClaiming] = useState<Ret | null>(null);
+  const [flash, setFlash] = useState<FlashMsg>(null);
+  const anyWorking = claims.data?.claims.some(working) ?? false;
+  const reloadClaims = claims.reload;
+  // The bot raises a claim within minutes: keep its status fresh while it works.
+  useEffect(() => { if (!anyWorking) return; const t = setInterval(() => { void reloadClaims(); }, 15_000); return () => clearInterval(t); }, [anyWorking, reloadClaims]);
 
   if (error) return <Empty>{error}</Empty>;
   if (!data) return <Empty>Loading returns…</Empty>;
   if (!data.included) return <Empty>Returns tracking is part of the Growth and Premium plans.</Empty>;
+
+  const claimOf = new Map((claims.data?.claims ?? []).filter((c) => c.returnId).map((c) => [c.returnId!, c]));
 
   const find = q.trim().toLowerCase();
   const rows = find ? data.returns.filter((r) => [r.item, r.sku, r.orderId, r.tracking, r.title].some((x) => x.toLowerCase().includes(find))) : data.returns;
@@ -36,9 +63,18 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
         <p className="text-xs text-ink-3">Returns checked: {data.checkedAt ? new Date(data.checkedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: IST }) : 'not yet'}</p>
       </div>
 
-      {data.returns.length > 0 && <input className="input max-w-sm" type="search" aria-label="Search returns" placeholder="Search item, SKU, order ID or tracking ID" value={q} onChange={(e) => setQ(e.target.value)} />}
+      <Flash msg={flash} onClose={() => setFlash(null)} />
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Returns and SPF claims">
+        {([['returns', 'Returns'], ['claims', `SPF claim results (${claims.data?.claims.length ?? 0})`]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} className={`rounded-full px-4 py-1.5 text-sm font-medium ${view === k ? 'bg-ink text-white' : 'bg-white text-ink-2'}`}>{label}</button>
+        ))}
+      </div>
 
-      {data.returns.length === 0 ? <Empty>No returns yet. They appear here after the daily 4 PM and 9 PM checks.</Empty> : rows.length === 0 ? <Empty>No return matches this search.</Empty> : (
+      {view === 'claims' && (claims.error ? <Empty>{claims.error}</Empty> : <ClaimResults claims={claims.data?.claims ?? null} />)}
+
+      {view === 'returns' && data.returns.length > 0 && <input className="input max-w-sm" type="search" aria-label="Search returns" placeholder="Search item, SKU, order ID or tracking ID" value={q} onChange={(e) => setQ(e.target.value)} />}
+
+      {view === 'returns' && (data.returns.length === 0 ? <Empty>No returns yet. They appear here after the daily 4 PM and 9 PM checks.</Empty> : rows.length === 0 ? <Empty>No return matches this search.</Empty> : (
         <div className="space-y-4">
           {[...days.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([day, rs]) => {
             const items = new Map<string, { returns: number; units: number }>();
@@ -61,7 +97,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
                 </table>
                 {shown && (
                   <table className="w-full border-t border-ink/10 bg-ivory/50 text-xs">
-                    <thead className="text-left uppercase text-ink-3"><tr><th className="p-2 pl-3">Time</th><th className="p-2">Product</th><th className="p-2">Order and tracking</th><th className="p-2">Return type</th><th className="p-2 pr-3 text-right">Units</th></tr></thead>
+                    <thead className="text-left uppercase text-ink-3"><tr><th className="p-2 pl-3">Time</th><th className="p-2">Product</th><th className="p-2">Order and tracking</th><th className="p-2">Return type</th><th className="p-2">SPF claim</th><th className="p-2 pr-3 text-right">Units</th></tr></thead>
                     <tbody>
                       {rs.map((r) => (
                         <tr key={r.id} className="border-t border-ink/5 align-top">
@@ -69,6 +105,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
                           <td className="p-2"><span className="font-medium">{r.item}</span>{r.sku && <span className="block text-ink-3">SKU {r.sku}</span>}</td>
                           <td className="p-2">{r.orderId || '—'}{r.tracking && <span className="block text-ink-3">{r.tracking}</span>}</td>
                           <td className="p-2">{typeLabel(r.type) || '—'}{r.reason && <span className="block text-ink-3">{human(r.reason)}</span>}{r.subReason && r.subReason !== r.reason && <span className="block text-ink-3">{human(r.subReason)}</span>}</td>
+                          <td className="p-2">{(() => { const c = claimOf.get(r.id); return c && c.status !== 'FAILED' ? <><ClaimChip s={c.status} />{c.approved !== null && <span className="block text-ink-3">{inr(c.approved)}</span>}</> : <>{c && <span className="mb-1 block text-red-700">{c.error ?? 'Not raised'}</span>}<button className="btn-ghost whitespace-nowrap py-1 text-xs" onClick={() => setClaiming(r)}>{c ? 'Send again' : 'SPF claim'}</button></>; })()}</td>
                           <td className="p-2 pr-3 text-right font-medium">{r.units}</td>
                         </tr>
                       ))}
@@ -79,7 +116,139 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
             );
           })}
         </div>
-      )}
+      ))}
+
+      {claiming && <ClaimForm key={claiming.id} ret={claiming} orgId={orgId} url={spf} otherTypes={claims.data?.otherTypes ?? []} onClose={() => setClaiming(null)}
+        onDone={() => { setClaiming(null); setFlash({ kind: 'ok', text: 'SPF claim sent. SOLLUNA is raising it on Flipkart now; the claim ID will show here in a few minutes.' }); void claims.reload(); }} />}
+    </div>
+  );
+}
+
+function ClaimResults({ claims }: { claims: Claim[] | null }) {
+  if (!claims) return <Empty>Loading SPF claims…</Empty>;
+  if (!claims.length) return <Empty>No SPF claims yet. Press “SPF claim” next to a return to raise one.</Empty>;
+  const n = (...s: string[]) => claims.filter((c) => s.includes(c.status)).length;
+  const money = claims.reduce((a, c) => a + (c.approved ?? 0), 0);
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {([['In progress', n('QUEUED', 'RUNNING', 'CONFIRMING', 'PROCESSING', 'SELLER_PENDING')], ['Approved', n('APPROVED')], ['Not approved', n('REJECTED', 'CLOSED')], ['Money approved', inr(money)]] as const).map(([label, v]) => (
+          <div key={label} className="card p-4"><p className="text-xs text-ink-3">{label}</p><p className="mt-1 font-display text-2xl">{v}</p></div>
+        ))}
+      </div>
+      <div className="card overflow-x-auto">
+        <table className="w-full min-w-[720px] text-sm">
+          <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Raised</th><th className="p-3">Product</th><th className="p-3">Order and tracking</th><th className="p-3">Problem</th><th className="p-3">Status</th><th className="p-3 text-right">Approved</th></tr></thead>
+          <tbody>
+            {claims.map((c) => (
+              <tr key={c.id} className="border-t border-ink/5 align-top">
+                <td className="whitespace-nowrap p-3 text-ink-3">{dt(c.submittedAt ?? c.createdAt)}</td>
+                <td className="p-3"><span className="font-medium">{c.item || c.title || c.sku}</span>{c.sku && <span className="block text-xs text-ink-3">SKU {c.sku}</span>}</td>
+                <td className="p-3">{c.orderId}{c.tracking && <span className="block text-xs text-ink-3">{c.tracking}</span>}{c.claimId && <span className="block text-xs text-ink-3">Claim ID {c.claimId}</span>}</td>
+                <td className="p-3">{c.issue ? <>{ISSUES.find(([k]) => k === c.issue)?.[1]}{c.otherType && <span className="block text-xs text-ink-3">{c.otherType}</span>}<span className="block text-xs text-ink-3">{plural(c.pieces, 'piece')} · {plural(c.photoIds.length, 'photo')}</span></> : <span className="text-ink-3">Raised on Seller Hub</span>}</td>
+                <td className="p-3"><ClaimChip s={c.status} />{(c.error || c.result) && <span className="mt-1 block max-w-xs text-xs text-ink-3">{c.error ?? `Flipkart: ${c.result}`}</span>}</td>
+                <td className="p-3 text-right font-semibold">{c.approved === null ? '—' : inr(c.approved)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-ink-3">Results come from Flipkart and are checked every day at 10 AM and 6 PM.</p>
+    </div>
+  );
+}
+
+function Photos({ label, hint, max, files, onChange }: { label: string; hint: string; max: number; files: File[]; onChange: (f: File[]) => void }) {
+  const [urls, setUrls] = useState<string[]>([]);
+  useEffect(() => { const u = files.map((f) => URL.createObjectURL(f)); setUrls(u); return () => u.forEach((x) => URL.revokeObjectURL(x)); }, [files]);
+  return (
+    <div>
+      <p className="text-sm font-medium">{label}</p>
+      <p className="text-xs text-ink-3">{hint}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {files.map((f, i) => (
+          <div key={`${f.name}-${f.lastModified}-${i}`} className="relative">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={urls[i]} alt={`${label} ${i + 1}`} className="h-20 w-20 rounded-lg border border-ink/10 object-cover" />
+            <button type="button" aria-label={`Remove ${label.toLowerCase()} ${i + 1}`} onClick={() => onChange(files.filter((_, x) => x !== i))} className="absolute -right-2 -top-2 h-6 w-6 rounded-full bg-ink text-xs text-white">×</button>
+          </div>
+        ))}
+        {files.length < max && (
+          <label className="flex h-20 w-20 cursor-pointer items-center justify-center rounded-lg border border-dashed border-ink/30 text-center text-xs text-ink-2 focus-within:ring-2 focus-within:ring-sun">
+            Add photo<input type="file" accept="image/jpeg,image/png,image/webp" multiple={max > 1} className="sr-only" onChange={(e) => { const add = Array.from(e.target.files ?? []); e.target.value = ''; onChange([...files, ...add].slice(0, max)); }} />
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ClaimForm({ ret, orgId, url, otherTypes, onClose, onDone }: { ret: Ret; orgId?: string; url: string; otherTypes: string[]; onClose: () => void; onDone: () => void }) {
+  const [issue, setIssue] = useState<Issue | null>(null);
+  const [otherType, setOtherType] = useState('');
+  const [note, setNote] = useState('');
+  const [pieces, setPieces] = useState(1);
+  const [label, setLabel] = useState<File[]>([]);
+  const [photos, setPhotos] = useState<File[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const missing = !issue ? 'Choose what is wrong' : issue === 'OTHER' && !otherType ? 'Choose the issue' : issue === 'OTHER' && note.trim().length < 10 ? 'Describe the issue in a few words' : !label.length ? 'Add the shipping label photo' : photos.length < 3 ? `Add ${3 - photos.length} more product photo${photos.length === 2 ? '' : 's'}` : null;
+
+  async function send() {
+    if (missing || busy) return;
+    setError(null);
+    try {
+      const all = [...label, ...photos];
+      const ids: string[] = [];
+      for (const [i, f] of all.entries()) {
+        setBusy(`Uploading photo ${i + 1} of ${all.length}…`);
+        const small = await compressPhoto(f);
+        ids.push((await uploadFile(small, { kind: 'SPF_PROOF', title: `SPF ${ret.orderId} ${i === 0 ? 'shipping label' : `photo ${i}`}`, ...(orgId ? { organizationId: orgId } : {}) })).id);
+      }
+      setBusy('Sending…');
+      await api(url, { method: 'POST', body: { returnId: ret.id, issue, pieces, labelDocumentId: ids[0], photoDocumentIds: ids.slice(1), ...(note.trim() ? { note: note.trim() } : {}), ...(issue === 'OTHER' ? { otherType } : {}) } });
+      onDone();
+    } catch (e) { setError(errText(e)); setBusy(null); }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 sm:items-center sm:p-4" onClick={() => { if (!busy) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label="SPF claim" className="card max-h-[92vh] w-full max-w-lg space-y-4 overflow-y-auto p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div><h2 className="font-display text-2xl">SPF claim</h2><p className="text-sm text-ink-2">{ret.item} · {plural(ret.units, 'piece')}</p><p className="text-xs text-ink-3">{ret.orderId} · {ret.tracking}</p></div>
+          <button className="btn-ghost py-1 text-xs" disabled={busy !== null} onClick={onClose}>Close</button>
+        </div>
+        <fieldset>
+          <legend className="text-sm font-medium">What is wrong?</legend>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {ISSUES.map(([k, text]) => {
+              const off = k === 'MISSING' && ret.units < 2;
+              return <button key={k} type="button" aria-pressed={issue === k} disabled={off} onClick={() => setIssue(k)} className={`rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-40 ${issue === k ? 'border-ink bg-ink text-white' : 'border-ink/15 text-ink-2'}`}>{text}</button>;
+            })}
+          </div>
+          {ret.units < 2 && <p className="mt-1 text-xs text-ink-3">“Something is missing” is for orders with more than one piece. For an empty packet choose Other.</p>}
+        </fieldset>
+        {issue === 'OTHER' && (
+          <label className="block text-sm font-medium">Issue
+            <select className="input mt-1" value={otherType} onChange={(e) => setOtherType(e.target.value)}><option value="">Choose…</option>{otherTypes.map((t) => <option key={t} value={t}>{t}</option>)}</select>
+          </label>
+        )}
+        {ret.units > 1 && (
+          <label className="block text-sm font-medium">{issue === 'MISSING' ? 'How many pieces are missing?' : 'How many pieces have this problem?'}
+            <select className="input mt-1" value={pieces} onChange={(e) => setPieces(Number(e.target.value))}>{Array.from({ length: ret.units }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} of {ret.units}</option>)}</select>
+          </label>
+        )}
+        <Photos label="Shipping label photo" hint="The label on the return packet, clearly readable." max={1} files={label} onChange={setLabel} />
+        <Photos label="Product photos" hint="3 to 5 clear photos that show the problem. Large photos are made smaller automatically." max={5} files={photos} onChange={setPhotos} />
+        <label className="block text-sm font-medium">{issue === 'OTHER' ? 'Describe the issue' : 'Anything to add? (optional)'}
+          <textarea className="input mt-1" rows={2} maxLength={600} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-900">{error}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-ink-3">{busy ?? missing ?? 'SOLLUNA raises this claim on Flipkart as soon as you send it.'}</p>
+          <button className="btn-primary" disabled={missing !== null || busy !== null} onClick={send}>{busy ? 'Please wait…' : 'Send SPF claim'}</button>
+        </div>
+      </div>
     </div>
   );
 }

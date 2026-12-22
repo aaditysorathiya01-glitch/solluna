@@ -10,6 +10,22 @@ export interface ChatMessage {
 }
 interface History { organizationId: string; managers: { id: string; name: string }[]; messages: ChatMessage[] }
 
+/** Photos from a phone are 4-10 MB: made smaller in the browser before upload (longest side 2000 px, JPG). Anything unreadable goes as it is. */
+export async function compressPhoto(file: File, maxSide = 2000): Promise<File> {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 900_000 && /jpeg|png/.test(file.type)) return file;
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    const g = cv.getContext('2d');
+    if (!g) return file;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(bmp, 0, 0, cv.width, cv.height);
+    const blob = await new Promise<Blob | null>((res) => cv.toBlob(res, 'image/jpeg', 0.82));
+    return blob && blob.size < file.size ? new File([blob], `${file.name.replace(/\.[^.]*$/, '') || 'photo'}.jpg`, { type: 'image/jpeg' }) : file;
+  } catch { return file; }
+}
+
 export async function uploadFile(file: File, fields: Record<string, string>) {
   const fd = new FormData();
   fd.append('file', file);

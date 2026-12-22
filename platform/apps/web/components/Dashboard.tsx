@@ -220,7 +220,7 @@ const NOTE_GROUPS: [string, string, (type: string) => boolean][] = [
   ['tickets', 'Tickets', (t) => t.startsWith('ticket.')],
   ['work', 'Ads, promotions & requests', (t) => /^(request|task|approval)\./.test(t)],
   ['listings', 'Listings', (t) => /^(listing|mapping|marketplace)\./.test(t)],
-  ['labels', 'Labels & stock', (t) => /^(labels|stock|thank_you)\./.test(t)],
+  ['labels', 'Labels, stock & SPF', (t) => /^(labels|stock|spf|thank_you)\./.test(t)],
   ['account', 'Plan & account', (t) => /^(subscription|payment|manager|chat|report|announcement|account)\./.test(t)],
 ];
 
