@@ -416,7 +416,7 @@ export class SpfService implements OnModuleInit {
         if (!(await until(() => sending.open.size === 0, 30_000))) throw new Error('The photos were still uploading to Flipkart after 30 seconds');
       } finally { sending.stop(); }
       lap('photos');
-      if (!submit) filled.push({ field: 'Upload requests', value: sending.log.join('\n').slice(0, 2500) });
+      if (!submit) filled.push({ field: 'Upload requests', value: sending.log.join('\n').slice(0, 9000) });
       filled.push({ field: 'Shipping label', value: `${Math.round(label.buffer.length / 1024)} KB` }, { field: 'Evidence', value: photos.map((p) => `${Math.round(p.buffer.length / 1024)} KB`).join(', ') });
       const send = page.locator('[data-testid="received-return-submit-btn"]');
       await send.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined);
@@ -429,7 +429,21 @@ export class SpfService implements OnModuleInit {
       const ready = await until(async () => !(await send.isDisabled().catch(() => true)), 5000);
       const drawer = ready && submit ? { text: '', html: '' } : await readDrawer();
       if (!ready) { filled.push({ field: 'Form', value: drawer.html }); throw new Error(`Flipkart kept Submit Claim disabled: ${drawer.text.replace(/\s+/g, ' ').slice(-300)}`); }
-      if (!submit) { filled.push({ field: 'Form', value: drawer.html }); await save({ status: 'DONE', listingRef: 'Dry run: stopped before Submit Claim' }); return {}; }
+      if (!submit) {
+        // Learn the page's own claim request: every request that is not a plain read is stopped in the browser, nothing reaches Flipkart.
+        const held: string[] = [];
+        await page.route('**/*', async (rt) => {
+          const q = rt.request();
+          if (q.method() === 'GET') return rt.fallback();
+          held.push(`${q.method()} ${q.url()}\n${JSON.stringify(Object.fromEntries(Object.entries(q.headers()).filter(([k]) => k !== 'cookie' && k !== 'user-agent')))}\n${(q.postData() ?? '').slice(0, 7000)}`);
+          return rt.abort();
+        });
+        await send.click({ timeout: 10_000 });
+        await until(() => held.some((h) => /claim/i.test(h)), 6000);
+        await page.waitForTimeout(1500);
+        filled.push({ field: 'Held requests', value: held.filter((h) => !/batch-events/.test(h)).join('\n----\n').slice(0, 20_000) }, { field: 'Search request', value: JSON.stringify(ask) });
+        await snap('Submit held back');
+        await save({ status: 'DONE', listingRef: 'Dry run: stopped before Submit Claim' }); return {}; }
 
       let answer = '';
       const onAnswer = (r: Response) => {
@@ -493,8 +507,8 @@ export class SpfService implements OnModuleInit {
   /** Photo uploads still on their way to Flipkart: Submit waits for all of them. */
   private sending(page: Page) {
     const open = new Set<Request>(); const log: string[] = []; const t0 = Date.now();
-    const start = (q: Request) => { if (q.method() !== 'GET' && !/batch-events|metrics|analytics|google|moengage/i.test(q.url())) { open.add(q); log.push(`${Date.now() - t0} > ${q.method()} ${q.url().slice(0, 160)}`); } };
-    const end = (q: Request) => { if (open.delete(q)) log.push(`${Date.now() - t0} < ${q.url().slice(0, 100)}${q.failure() ? ` FAILED ${q.failure()?.errorText}` : ''}`); };
+    const start = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url()) && log.length < 3) log.push(`${JSON.stringify(q.headers())} BODY ${(q.postDataBuffer()?.toString('latin1') ?? 'none').slice(0, 900)}`); if (q.method() !== 'GET' && !/batch-events|metrics|analytics|google|moengage/i.test(q.url())) { open.add(q); log.push(`${Date.now() - t0} > ${q.method()} ${q.url().slice(0, 160)}`); } };
+    const end = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url())) void q.response().then((x) => x?.text()).then((t) => { log.push(`ANSWER ${(t ?? '').slice(0, 600)}`); }, () => undefined); if (open.delete(q)) log.push(`${Date.now() - t0} < ${q.url().slice(0, 100)}${q.failure() ? ` FAILED ${q.failure()?.errorText}` : ''}`); };
     page.on('request', start); page.on('requestfinished', end); page.on('requestfailed', end);
     return { open, log, stop: () => { page.off('request', start); page.off('requestfinished', end); page.off('requestfailed', end); } };
   }
