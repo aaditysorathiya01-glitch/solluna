@@ -340,7 +340,7 @@ export class FlipkartBrandApprovalService implements OnModuleInit {
     let last = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       const content = attempt ? `${user}\n\nYour previous reply was not valid JSON. Reply with ONE JSON object only, no other text.` : user;
-      const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content }] });
+      const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens + 4000 /* room for thinking */, output_config: { effort: 'low' }, system, messages: [{ role: 'user', content }] });
       const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
       const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
       await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'flipkart_approval', answer: text.slice(0, 800) } } }).catch(() => undefined);
