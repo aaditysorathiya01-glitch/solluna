@@ -1,0 +1,2 @@
+ALTER TABLE "StockMove" ADD COLUMN "arrivedAt" TIMESTAMP(3);
+ALTER TABLE "StockMove" ADD COLUMN "returnInfo" JSONB;

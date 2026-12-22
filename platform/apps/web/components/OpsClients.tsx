@@ -4,12 +4,13 @@ import { api } from '@/lib/api';
 import { Empty, Flash, Status, SubTabs, d, errText, formBody, human, mpName, useApi, type FlashMsg } from './ui';
 import type { Listing, MarketplaceRow, Mapping } from './ClientCatalog';
 import { InventoryPanel, LabelsPanel, ThankYouPanel } from './Fulfilment';
+import { ReturnsArea } from './Returns';
 
 interface Onboarding { complete: boolean; steps: { key: string; label: string; done: boolean }[] }
 
 const LISTING_STATUSES = ['RESEARCH_NOT_STARTED', 'EXISTING_ID_CHECK', 'EXISTING_ID_FOUND', 'NEW_CATALOG_CANDIDATE', 'ELIGIBILITY_CHECK', 'BRAND_APPROVAL_REQUIRED', 'APPROVAL_REQUIRED', 'DOCUMENTS_PENDING', 'CONTENT_IN_PROGRESS', 'CONTENT_REVIEW', 'CLIENT_APPROVAL_PENDING', 'APPROVED_FOR_SUBMISSION', 'SUBMITTED', 'PROCESSING', 'PROCESSING_ERROR', 'CATALOG_ID_CREATED', 'LISTING_INCOMPLETE', 'SUPPRESSED', 'ACTIVE', 'INACTIVE', 'REJECTED', 'BLOCKED', 'CANCELLED'];
 const MAPPING_STATUSES = ['NOT_ASSESSED', 'EXACT_VERIFIED', 'HIGH_CONFIDENCE', 'REVIEW_REQUIRED', 'NO_MATCH_FOUND', 'CONFLICT', 'NOT_ELIGIBLE_OR_BLOCKED'];
-const TABS = [['setup', 'Onboarding & accounts'], ['listings', 'Listings'], ['mapping', 'Mapping'], ['labels', 'Labels'], ['notes', 'Thank-you notes'], ['stock', 'Inventory']] as const;
+const TABS = [['setup', 'Onboarding & accounts'], ['listings', 'Listings'], ['mapping', 'Mapping'], ['labels', 'Labels'], ['notes', 'Thank-you notes'], ['stock', 'Inventory'], ['returns', 'Returns & SPF']] as const;
 
 /** Clients this staff member can see (assignment or role-scoped work), via the chat inbox endpoint. */
 export function OpsClients() {
@@ -43,6 +44,7 @@ export function OpsClients() {
           {tab === 'labels' && <div key={current.id} className="space-y-4"><LabelUpload orgId={current.id} onFlash={bump} /><LabelsPanel key={rev} orgId={current.id} /></div>}
           {tab === 'notes' && <ThankYouPanel key={current.id} orgId={current.id} staff />}
           {tab === 'stock' && <div key={current.id} className="space-y-4"><StockEntry orgId={current.id} onFlash={bump} /><InventoryPanel key={rev} orgId={current.id} /></div>}
+          {tab === 'returns' && <ReturnsArea key={current.id} orgId={current.id} />}
         </>)}
       </section>
     </main>

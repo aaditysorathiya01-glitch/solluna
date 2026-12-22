@@ -1413,6 +1413,8 @@ model StockMove {
   counted        Boolean  @default(true) // false: before the opening stock was entered
   reason         String? // ADJUST: PURCHASE | OTHER_IN | DAMAGED | USED_OR_SALE
   pricePaise     Int? // ADJUST: price per unit the client entered
+  arrivedAt      DateTime? // RETURN_IN: when Flipkart handed the return over to the seller
+  returnInfo     Json? // RETURN_IN: { orderId, tracking, returnId, type, reason, subReason, title, qty }
   at             DateTime @default(now())
 
   @@unique([organizationId, kind, ref])

@@ -30,7 +30,8 @@ const itemKey = (s: string) => s.toUpperCase().replace(/\s+/g, ' ').trim();
 const istNow = (d = new Date()) => new Date(d.getTime() + 330 * 60_000);
 const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
 
-export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string; at?: string }
+export interface ReturnInfo { orderId: string; tracking: string; returnId: string; type: string; reason: string; subReason: string; title: string; qty: number }
+export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string; at?: string; ret?: ReturnInfo }
 type Kind = 'ORDER_OUT' | 'RETURN_IN';
 
 /**
@@ -74,7 +75,9 @@ export function parseReturns(json: unknown): StockLine[] {
       const oi = String(p.order_item_id ?? '');
       const sku = String(p.sku ?? '');
       if (!oi || !sku) continue;
-      out.push({ ref: `${rid || tracking}:${oi}`, sku, qty: Number(p.quantity ?? 1) || 1, orderId: String(p.order_id ?? ''), note: tracking ? `tracking ${tracking}` : undefined, at: at !== undefined ? String(at) : undefined });
+      const qty = Number(p.quantity ?? 1) || 1;
+      const ret: ReturnInfo = { orderId: String(p.order_id ?? ''), tracking, returnId: rid, type: String((r.return_type as { returnType?: string } | undefined)?.returnType ?? ''), reason: String(p.reason ?? ''), subReason: String(p.sub_reason ?? ''), title: String(p.title ?? '').slice(0, 200), qty };
+      out.push({ ref: `${rid || tracking}:${oi}`, sku, qty, orderId: ret.orderId, note: tracking ? `tracking ${tracking}` : undefined, at: at !== undefined ? String(at) : undefined, ret });
     }
   }
   return out;
@@ -290,6 +293,29 @@ export class StockService implements OnModuleInit {
     };
   }
 
+  /** Returns & SPF tab (owner, 22 Dec 2026): every Flipkart return that reached the client, newest first. */
+  async returns(user: AuthUser, orgIdParam?: string) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    const included = await this.included(orgId);
+    if (!included) return { included, returns: [], checkedAt: null };
+    const [moves, last] = await Promise.all([
+      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: 'RETURN_IN' }, orderBy: [{ at: 'desc' }], take: 3000 }),
+      this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND_RUN, status: 'DONE', AND: [{ input: { path: ['what'], equals: 'returns' } }, { input: { path: ['dry'], equals: false } }] }, orderBy: { createdAt: 'desc' }, select: { updatedAt: true } }),
+    ]);
+    return {
+      included,
+      checkedAt: last?.updatedAt ?? null,
+      returns: moves.map((m) => {
+        const i = (m.returnInfo as unknown as ReturnInfo | null) ?? null;
+        return {
+          id: m.id, item: m.item, sku: m.sku, units: m.units, arrivedAt: m.arrivedAt ?? m.at, exactTime: m.arrivedAt !== null,
+          orderId: i?.orderId || /order (\S+)/.exec(m.note ?? '')?.[1] || '', tracking: i?.tracking || /tracking (\S+)/.exec(m.note ?? '')?.[1] || '',
+          type: i?.type ?? '', reason: i?.reason ?? '', subReason: i?.subReason ?? '', title: i?.title ?? '',
+        };
+      }).sort((a, b) => b.arrivedAt.getTime() - a.arrivedAt.getTime()),
+    };
+  }
+
   async setOpening(user: AuthUser, orgIdParam: string | undefined, input: unknown) {
     const orgId = await this.orgFor(user, orgIdParam);
     await this.requireIncluded(orgId);
@@ -360,8 +386,11 @@ export class StockService implements OnModuleInit {
         const at = l.at ? new Date(l.at.replace(/^[^=]*=/, '')) : null;
         const before = Boolean(row.openingSetAt && at && !Number.isNaN(at.getTime()) && at < row.openingSetAt);
         const counted = row.openingSetAt !== null && !before;
-        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, note: [l.orderId && `order ${l.orderId}`, l.note, before && 'reached you before the opening stock was entered'].filter(Boolean).join(' · ') || null }], skipDuplicates: true });
+        const arrival = l.ret ? { arrivedAt: at && !Number.isNaN(at.getTime()) ? at : null, returnInfo: l.ret as unknown as Prisma.InputJsonValue } : {};
+        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, note: [l.orderId && `order ${l.orderId}`, l.note, before && 'reached you before the opening stock was entered'].filter(Boolean).join(' · ') || null, ...arrival }], skipDuplicates: true });
         if (!made.count) {
+          // Seen before without its return details: fill them in, the stock stays as it is.
+          if (l.ret) await tx.stockMove.updateMany({ where: { organizationId: orgId, kind, ref: l.ref, arrivedAt: null }, data: arrival });
           // Counted earlier by mistake (before this check existed): take it back out once.
           if (before) {
             const old = await tx.stockMove.findFirst({ where: { organizationId: orgId, kind, ref: l.ref, counted: true } });
