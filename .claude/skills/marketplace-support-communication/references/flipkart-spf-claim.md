@@ -91,3 +91,9 @@ Thank you.
 - **Rejected: leave it** (owner). No second claim, no ticket.
 - "Awaiting your Response" on Flipkart: the owner gets an alert; the bot does not answer these yet.
 - Code: `platform/apps/api/src/spf/`, `platform/apps/web/components/Returns.tsx`.
+
+## Speed and result checks (owner, 22 Dec 2026)
+- Claim within 30 seconds, at most 1 minute. The bot sends the SPF page's own requests instead of clicking through the form; the form steps above stay as the fallback before anything is sent.
+- A claim counts as raised only when Flipkart shows a claim ID. It is never sent twice.
+- Result: read once 5 minutes after the claim, then every day at 10 AM and 6 PM while it is processing.
+- Other: the issue from the list is required, the client's note is optional.
