@@ -21,7 +21,9 @@ import { createHash } from 'node:crypto';
  * opening stock once. Every day the bot balances it:
  *  • 1 PM IST: Flipkart Orders → To Dispatch, every order item there is taken out (once per order item).
  *  • 4 PM and 9 PM IST: Flipkart Returns → Important for today → Handed Over, every returned item is added back (once per return).
- * The browser only reads these two pages; nothing is clicked that changes an order or a return.
+ *  • With the returns check: Orders → Cancellations. An order taken out at 1 PM and cancelled before it left the seller is added back
+ *    (once per order item). Cancelled orders already on the way come back as returns and are added there, never twice.
+ * The browser only reads these pages; nothing is clicked that changes an order or a return.
  */
 const ORDERS_URL = 'https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22pendingToDispatch%22%7D';
 const RETURNS_URL = 'https://seller.flipkart.com/index.html#dashboard/returnsV2?tab=important_for_today&state=delivered';
@@ -413,6 +415,12 @@ export class StockService implements OnModuleInit {
           return false;
         }
         if (counted) await tx.stockItem.update({ where: { id: row.id }, data: { balance: { increment: units }, lastMoveAt: new Date() } });
+        // Added back as cancelled earlier, and now it came back as a return: count it once, as the return.
+        const back = kind === 'RETURN_IN' && counted ? await tx.stockMove.findFirst({ where: { organizationId: orgId, kind: 'CANCEL_IN', ref: l.ref.split(':').pop() ?? '', counted: true } }) : null;
+        if (back) {
+          await tx.stockMove.update({ where: { id: back.id }, data: { counted: false, note: `${back.note ?? ''} · came back as a return, counted there`.replace(/^ · /, '') } });
+          await tx.stockItem.update({ where: { organizationId_item: { organizationId: orgId, item: back.item } }, data: { balance: { decrement: back.units } } });
+        }
         return true;
       });
       if (ok) applied++;
@@ -466,14 +474,28 @@ export class StockService implements OnModuleInit {
     try {
       await this.bot.flipkartLogin(page, orgId);
       if (what === 'cancelled') {
-        const { lines, info } = await this.readCancelled(page);
-        const applied = dry ? 0 : await this.applyCancelled(orgId, lines);
-        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, info }, filled: lines.slice(0, 500) as unknown as Prisma.InputJsonValue } });
-        return { found: lines.length, applied, lines };
+        const { lines, short } = await this.readCancelled(page);
+        const back = await this.applyCancelled(orgId, lines, dry);
+        const applied = dry ? 0 : back.length;
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(short ? { short } : {}) }, filled: back as unknown as Prisma.InputJsonValue } });
+        return { found: lines.length, applied, lines: back };
       }
       const lines = what === 'orders' ? await this.readOrders(page, tile) : await this.readReturns(page);
       const applied = dry ? 0 : await this.apply(orgId, what === 'orders' ? 'ORDER_OUT' : 'RETURN_IN', lines);
-      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
+      // The returns check also adds back orders cancelled before dispatch, in the same browser. A problem there never undoes the returns.
+      let cancelled: number | undefined;
+      if (what === 'returns' && !dry) {
+        try {
+          const c = await this.readCancelled(page);
+          cancelled = (await this.applyCancelled(orgId, c.lines, false)).length;
+          if (c.short) throw new Error('more than 100 cancelled orders in 2 days, only the newest 100 were read');
+        } catch (e) {
+          const msg = (e as Error).message.split('\n')[0].slice(0, 400);
+          this.log.warn(`stock cancelled ${orgId}: ${msg}`);
+          await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock: cancelled orders could not be fully checked (${msg}). Returns were updated. It is checked again at the next returns check.` } }).catch(() => undefined);
+        }
+      }
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(cancelled !== undefined ? { cancelled } : {}) }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
       if (!dry) await this.alertLow(orgId);
       return { found: lines.length, applied, lines };
     } catch (e) {
@@ -536,19 +558,47 @@ export class StockService implements OnModuleInit {
   }
 
   /** Orders → Cancellations (read only). The page's own list request, with more orders per page. */
-  private async readCancelled(page: Page): Promise<{ lines: CancelLine[]; info: string }> {
-    const got: { url: string; json: unknown }[] = [];
+  private async readCancelled(page: Page): Promise<{ lines: CancelLine[]; short: boolean }> {
+    const got: unknown[] = [];
     await page.route('**/napi/cancelled_orders/fetchV2**', (route: Route) => route.continue({ url: route.request().url().replace(/page_size=\d+/, 'page_size=100') }));
-    page.on('response', (r) => { if (r.url().includes('/napi/cancelled_orders/fetchV2')) void r.json().then((json) => { got.push({ url: r.url(), json }); }, () => undefined); });
+    page.on('response', (r) => { if (r.url().includes('/napi/cancelled_orders/fetchV2')) void r.json().then((json) => { got.push(json); }, () => undefined); });
     await page.goto('about:blank').catch(() => undefined);
     await page.goto(CANCEL_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     for (let i = 0; i < 80 && !got.length; i++) await page.waitForTimeout(500);
     if (!got.length) throw new Error('Flipkart cancelled orders page did not load its list');
-    const { items: _items, ...rest } = (got[0].json ?? {}) as Record<string, unknown>;
-    return { lines: parseCancelled(got[0].json), info: `${decodeURIComponent(got[0].url)} ${JSON.stringify(rest).slice(0, 1500)}` };
+    if (!Array.isArray((got[0] as { items?: unknown } | null)?.items)) throw new Error('Flipkart sent the cancelled orders in a new format');
+    const lines = parseCancelled(got[0]);
+    // 100 orders are about 10 days; fewer than 2 days on a full page means some were not read.
+    const oldest = new Date((lines.at(-1)?.at ?? '').replace(/^[^=]*=/, '')).getTime();
+    return { lines, short: Boolean((got[0] as { hasMore?: boolean }).hasMore) && Date.now() - oldest < 2 * 86_400_000 };
   }
 
-  private async applyCancelled(_orgId: string, _lines: CancelLine[]) { return 0; }
+  /**
+   * Cancelled before dispatch (owner, 22 Dec 2026): the units taken out for that order item go back in, once. Only Flipkart status
+   * "cancelled"; "return_requested" / "returned" orders were already with the courier and are added by the returns check.
+   */
+  private async applyCancelled(orgId: string, lines: CancelLine[], dry: boolean): Promise<CancelLine[]> {
+    const done: CancelLine[] = [];
+    for (const l of lines.filter((x) => x.status === 'cancelled')) {
+      const ok = await this.db.$transaction(async (tx) => {
+        const out = await tx.stockMove.findFirst({ where: { organizationId: orgId, kind: 'ORDER_OUT', ref: l.ref, counted: true } });
+        if (!out || out.units >= 0) return false; // cancelled before it was taken out: nothing to add
+        if (await tx.stockMove.findFirst({ where: { organizationId: orgId, OR: [{ kind: 'CANCEL_IN', ref: l.ref }, { kind: 'RETURN_IN', ref: { endsWith: `:${l.ref}` } }] }, select: { id: true } })) return false;
+        const row = await tx.stockItem.findUnique({ where: { organizationId_item: { organizationId: orgId, item: out.item } } });
+        // Cancelled before the client counted the stock again: that count already holds these units.
+        const at = new Date((l.at ?? '').replace(/^[^=]*=/, ''));
+        if (!row?.openingSetAt || Number.isNaN(at.getTime()) || at < row.openingSetAt) return false;
+        if (dry) return true;
+        const units = -out.units;
+        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item: out.item, sku: out.sku, units, kind: 'CANCEL_IN', ref: l.ref, note: [l.orderId && `order ${l.orderId}`, l.reason && l.reason.replace(/_/g, ' ')].filter(Boolean).join(' · ') || null }], skipDuplicates: true });
+        if (!made.count) return false;
+        await tx.stockItem.update({ where: { id: row.id }, data: { balance: { increment: units }, lastMoveAt: new Date() } });
+        return true;
+      });
+      if (ok) done.push(l);
+    }
+    return done;
+  }
 
   /** Returns → Important for today → Handed Over (state=delivered), eKart non-large and large (read only). */
   private async readReturns(page: Page): Promise<StockLine[]> {

@@ -5,7 +5,7 @@ const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigi
 import { Empty, useApi } from './ui';
 
 interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; rate: number | null; lastMoveAt: string | null }
-interface Move { id: string; item: string; sku: string; units: number; kind: 'ORDER_OUT' | 'RETURN_IN' | 'ADJUST'; note: string | null; counted: boolean; at: string }
+interface Move { id: string; item: string; sku: string; units: number; kind: 'ORDER_OUT' | 'RETURN_IN' | 'CANCEL_IN' | 'ADJUST'; note: string | null; counted: boolean; at: string }
 interface Run { id: string; status: string; error: string | null; what: 'orders' | 'returns'; at: string }
 interface StockView { included: boolean; items: Item[]; moves: Move[]; runs: Run[] }
 
@@ -14,7 +14,7 @@ const REASONS: Record<'in' | 'out', [Reason, string][]> = {
   in: [['PURCHASE', 'Purchase'], ['OTHER_IN', 'Other']],
   out: [['DAMAGED', 'Fake or damaged'], ['USED_OR_SALE', 'Used or other sale']],
 };
-const KIND: Record<Move['kind'], string> = { ORDER_OUT: 'Flipkart order', RETURN_IN: 'Return received', ADJUST: 'Adjustment' };
+const KIND: Record<Move['kind'], string> = { ORDER_OUT: 'Flipkart order', RETURN_IN: 'Return received', CANCEL_IN: 'Order cancelled, back in stock', ADJUST: 'Adjustment' };
 const when = (s: string) => new Date(s).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
 /** Client stock (owner, 11 Dec 2026): opening stock once, then Flipkart orders out at 1 PM and returns in at 4 PM and 9 PM daily. */
@@ -53,7 +53,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl">Stock</h1>
-          <p className="mt-1 max-w-2xl text-sm text-ink-3">Updated every day from Flipkart: orders ready to dispatch are taken out at 1 PM, and returns handed over to you are added back at 4 PM and 9 PM.</p>
+          <p className="mt-1 max-w-2xl text-sm text-ink-3">Updated every day from Flipkart: orders ready to dispatch are taken out at 1 PM, and returns handed over to you, plus orders cancelled before dispatch, are added back at 4 PM and 9 PM.</p>
         </div>
         <div className="text-right text-xs text-ink-3">
           <p>Orders checked: {lastOrders ? when(lastOrders.at) : 'not yet'}</p>
@@ -190,18 +190,19 @@ function HistoryByDay({ moves }: { moves: Move[] }) {
   return (
     <div className="space-y-4">
       {list.map(([day, ms]) => {
-        const rows = new Map<string, { out: number; inn: number; adj: number; skipped: number }>();
+        const rows = new Map<string, { out: number; inn: number; can: number; adj: number; skipped: number }>();
         for (const m of ms) {
-          const r = rows.get(m.item) ?? { out: 0, inn: 0, adj: 0, skipped: 0 };
+          const r = rows.get(m.item) ?? { out: 0, inn: 0, can: 0, adj: 0, skipped: 0 };
           if (!m.counted) r.skipped += Math.abs(m.units);
           else if (m.kind === 'ORDER_OUT') r.out += m.units;
           else if (m.kind === 'RETURN_IN') r.inn += m.units;
+          else if (m.kind === 'CANCEL_IN') r.can += m.units;
           else r.adj += m.units;
           rows.set(m.item, r);
         }
-        const items = [...rows.entries()].filter(([, r]) => r.out || r.inn || r.adj).sort((a, b) => a[0].localeCompare(b[0]));
+        const items = [...rows.entries()].filter(([, r]) => r.out || r.inn || r.can || r.adj).sort((a, b) => a[0].localeCompare(b[0]));
         if (!items.length) return null;
-        const tot = items.reduce((a, [, r]) => ({ out: a.out + r.out, inn: a.inn + r.inn, adj: a.adj + r.adj }), { out: 0, inn: 0, adj: 0 });
+        const tot = items.reduce((a, [, r]) => ({ out: a.out + r.out, inn: a.inn + r.inn, can: a.can + r.can, adj: a.adj + r.adj }), { out: 0, inn: 0, can: 0, adj: 0 });
         return (
           <section key={day} className="card overflow-x-auto">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/10 p-3">
@@ -209,15 +210,16 @@ function HistoryByDay({ moves }: { moves: Move[] }) {
               <button className="btn-ghost py-1 text-xs" onClick={() => setOpen(open === day ? null : day)}>{open === day ? 'Hide orders and returns' : `Show ${ms.length} entries`}</button>
             </div>
             <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">Orders out</th><th className="p-3 text-right">Returns in</th><th className="p-3 text-right">Adjusted</th><th className="p-3 text-right">Net</th></tr></thead>
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">Orders out</th><th className="p-3 text-right">Returns in</th><th className="p-3 text-right">Cancelled in</th><th className="p-3 text-right">Adjusted</th><th className="p-3 text-right">Net</th></tr></thead>
               <tbody>
                 {items.map(([item, r]) => (
                   <tr key={item} className="border-t border-ink/5">
                     <td className="p-3 font-medium">{item}{r.skipped > 0 && <span className="block text-xs font-normal text-ink-3">{r.skipped} not counted (before opening stock)</span>}</td>
                     <td className="p-3 text-right text-red-600">{signed(r.out)}</td>
                     <td className="p-3 text-right text-green-700">{signed(r.inn)}</td>
+                    <td className="p-3 text-right text-green-700">{signed(r.can)}</td>
                     <td className="p-3 text-right">{signed(r.adj)}</td>
-                    <td className={`p-3 text-right font-semibold ${r.out + r.inn + r.adj < 0 ? 'text-red-600' : 'text-green-700'}`}>{signed(r.out + r.inn + r.adj)}</td>
+                    <td className={`p-3 text-right font-semibold ${r.out + r.inn + r.can + r.adj < 0 ? 'text-red-600' : 'text-green-700'}`}>{signed(r.out + r.inn + r.can + r.adj)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -226,8 +228,9 @@ function HistoryByDay({ moves }: { moves: Move[] }) {
                   <td className="p-3">Total</td>
                   <td className="p-3 text-right text-red-600">{signed(tot.out)}</td>
                   <td className="p-3 text-right text-green-700">{signed(tot.inn)}</td>
+                  <td className="p-3 text-right text-green-700">{signed(tot.can)}</td>
                   <td className="p-3 text-right">{signed(tot.adj)}</td>
-                  <td className="p-3 text-right font-display text-lg">{signed(tot.out + tot.inn + tot.adj)}</td>
+                  <td className="p-3 text-right font-display text-lg">{signed(tot.out + tot.inn + tot.can + tot.adj)}</td>
                 </tr>
               </tfoot>
             </table>

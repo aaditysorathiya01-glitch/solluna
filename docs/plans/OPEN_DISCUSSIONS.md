@@ -99,7 +99,8 @@ Must be done before solluna.co.in switches to the platform / public launch:
 - [ ] Flipkart ticket: payment/ads tickets should open from the Help Center Payments → Ads page (owner to share the link); today every ticket opens from the pickup page.
 - [ ] Flipkart ticket: when Flipkart asks for something the client then sends in chat, forward it to Flipkart by the bot (today the team does it).
 - [ ] Ticket card: "new update" marker.
-- [ ] Stock: Amazon orders and returns; cancelled orders after stock-out are not added back automatically.
+- [x] Stock: Flipkart orders cancelled before dispatch are added back at the 4 PM and 9 PM checks (22 Dec 2026).
+- [ ] Stock: Amazon orders and returns.
 - [x] SEO & Keywords (owner, 14 Dec 2026): done as the keyword research skill the owner taught (Search Trends, 1K+ weekly searches, no other brand's keyword). Listing text changes are not part of it.
 - [ ] New Listings (Flipkart finish + Amazon), Seller Account Registration bot, Amazon brand approval bot, Amazon seller switching.
 - [ ] Financial Reports (Flipkart settlement before Jul'26) when the owner teaches it.

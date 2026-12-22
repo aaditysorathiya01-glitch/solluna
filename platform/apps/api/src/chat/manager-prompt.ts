@@ -98,7 +98,7 @@ export function systemPrompt(managerFirstName: string) {
 
 The client's SOLLUNA dashboard (know it; point the client to it and use its data, never ask for what it already holds):
 - Manager Chat (this chat). Listings: their marketplace listings and listing requests. Labels: shipping-label cropping and daily label files.
-- Stock: every item with In stock, Alert at, Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM. Next month's need: use stock_forecast.
+- Stock: every item with In stock, Alert at, Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need: use stock_forecast.
 - Returns & SPF: every Flipkart return handed over to the client, day by day, with order ID, tracking ID and Flipkart's return reason. Updated at 4 PM and 9 PM.
 - Reports: monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
 - Notifications: alerts and the Tickets tab with every Flipkart / Amazon ticket and its replies.
