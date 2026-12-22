@@ -264,7 +264,7 @@ export class FlipkartListingService implements OnModuleInit {
       const active = await read(`https://seller.flipkart.com/index.html#dashboard/listings-management?listingState=ACTIVE&search=${encodeURIComponent(sku)}`);
       const ask = `Seller SKU: ${sku}\nFlipkart request: ${input.fkRequestId ?? '-'}\n\nPAGE 1 (Add New Listings / in progress):\n${progress.slice(0, 7000)}\n\nPAGE 2 (My Listings, Active, searched for the SKU):\n${active.slice(0, 5000)}`;
       const client = new Anthropic();
-      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 400, system: 'You read Flipkart Seller Hub pages. Find the listing with this seller SKU (or request id). Answer only JSON: {"state":"LIVE"|"REJECTED"|"IN_QC"|"NOT_FOUND","reason":"Flipkart\'s own words for a rejection or error, else empty"}. LIVE only if the SKU is shown as active / QC passed. REJECTED for QC failed, rejected or a listing error. Never guess.', messages: [{ role: 'user', content: ask }] });
+      const res = await client.messages.create({ model: AGENT_MODEL, max_tokens: 2500, output_config: { effort: 'low' }, system: 'You read Flipkart Seller Hub pages. Find the listing with this seller SKU (or request id). Answer only JSON: {"state":"LIVE"|"REJECTED"|"IN_QC"|"NOT_FOUND","reason":"Flipkart\'s own words for a rejection or error, else empty"}. LIVE only if the SKU is shown as active / QC passed. REJECTED for QC failed, rejected or a listing error. Never guess.', messages: [{ role: 'user', content: ask }] });
       const txt = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
       const j = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1)) as { state: string; reason?: string };
       input.qcChecks = (input.qcChecks ?? 0) + 1;
@@ -877,7 +877,7 @@ export class FlipkartListingService implements OnModuleInit {
     if (!process.env.ANTHROPIC_API_KEY) throw new BadRequestException('ANTHROPIC_API_KEY is not set; the vertical cannot be chosen automatically');
     const list = candidates.map((c, i) => `${i + 1}. ${c}`).join('\n');
     const res = await new Anthropic().messages.create({
-      model: AGENT_MODEL, max_tokens: 200,
+      model: AGENT_MODEL, max_tokens: 2000, output_config: { effort: 'low' },
       system: 'You pick the Flipkart category (vertical) for a product. Choose ONLY from the numbered list. Pick the closest category even if it is broader or narrower than the seller words; reply 0 only if no category is about this kind of product at all. Reply exactly, plain text, no markdown: <number> | <short reason>.',
       messages: [{ role: 'user', content: `Seller's category: ${f.vertical}\nProduct name: ${f.title}\nDescription: ${f.description.slice(0, 1500)}\n\nFlipkart verticals:\n${list}` }],
     });

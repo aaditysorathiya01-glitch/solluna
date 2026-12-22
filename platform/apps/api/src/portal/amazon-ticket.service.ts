@@ -214,7 +214,7 @@ export class AmazonTicketService implements OnModuleInit {
       'Set sends_case=true ONLY on the click that finally sends / submits the case to Amazon. action "done" when the screen shows the case was created; "stop" with the reason when you cannot continue safely.',
     ].join('\n');
     const user = `CASE\nTitle: ${c.subject}\nWhat we need help with: ${c.description}\nSteps already taken: ${c.steps || '—'}\nReferences: ${c.references || '—'}\n\nACTIONS SO FAR\n${done.map((d) => `${d.field}: ${d.value}`).join('\n').slice(-2000)}\n\nSCREEN TEXT\n${screen.slice(0, 5000)}\n\nCONTROLS\n${controls.map((x) => `${x.i}. <${x.tag}> ${x.text}${x.value ? ` [value: ${x.value}]` : ''}`).join('\n').slice(0, 6000)}`;
-    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 600, system, messages: [{ role: 'user', content: user }] });
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 3000, output_config: { effort: 'low' }, system, messages: [{ role: 'user', content: user }] });
     const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'amazon case step', finishedAt: new Date(), trace: { kind: 'amazon_case_step', answer: text.slice(0, 600) } } }).catch(() => undefined);

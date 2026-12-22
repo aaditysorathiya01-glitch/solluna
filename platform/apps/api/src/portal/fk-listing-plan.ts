@@ -134,7 +134,7 @@ export async function fromDescription(rows: FkRow[], product: { vertical: string
   ].join('\n');
   const general = Object.entries(product.general).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '').map(([k, v]) => `${k}: ${String(v).slice(0, 300)}`).join('\n');
   const user = `Category: ${product.vertical}\nBrand: ${product.brand}\nProduct name: ${product.title}\nDescription:\n${product.description.slice(0, 5000)}\n${general ? `\nOther details from the seller:\n${general}\n` : ''}${product.usedModelNames?.length ? `\nModel names this seller already used (never repeat one):\n${product.usedModelNames.slice(0, 60).join('\n')}\n` : ''}\nForm fields:\n${list}`;
-  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 3000, system, messages: [{ role: 'user', content: user }] });
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 8000, output_config: { effort: 'low' }, system, messages: [{ role: 'user', content: user }] });
   const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
   const json = /\{[\s\S]*\}/.exec(text)?.[0] ?? '{}';
   let parsed: { fill?: { n: number; value: string; unit?: string; why?: string }[]; ask?: { n: number; why: string }[] } = {};
@@ -187,7 +187,7 @@ export async function relevantKeywords(product: { title: string; description: st
   if (!keywords.length) return keywords;
   const system = 'You check marketplace search keywords for one product. Keep a keyword only if a shopper typing it would want THIS product (same kind of product and use). Drop keywords for other products (bike/car polish for a floor cleaner, food, colours alone, other sizes only like "5 litre" when the product is 1 L, machines). Order "keep" best match first (the keyword that names exactly this product first). Reply with JSON only: {"keep":["..."]} using the keywords exactly as given.';
   const user = `Product: ${product.title}\nCategory: ${product.vertical}\nDescription: ${product.description.slice(0, 800)}\n\nKeywords:\n${keywords.join('\n')}`;
-  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 2000, system, messages: [{ role: 'user', content: user }] });
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 6000, output_config: { effort: 'low' }, system, messages: [{ role: 'user', content: user }] });
   const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
   const m = /\{[\s\S]*\}/.exec(text);
   const given = new Set(keywords.map((k) => k.toLowerCase().trim()));
@@ -199,7 +199,7 @@ export async function relevantKeywords(product: { title: string; description: st
 /** Owner, 15 Dec 2026: the brand names a buyer may type: main brand, sub-brand and product line ("pidilite", "roff", "roff cera clean"). */
 export async function brandTerms(product: { title: string; brand: string; description: string }): Promise<string[]> {
   const system = 'From a product title, list the brand names a shopper might type: the main brand, any sub-brand and the product line name, lower case, most specific last. Example: title "Roff Cera Clean Tile Cleaner 1 L", brand "Pidilite" → ["pidilite","roff","roff cera clean"]. Never include generic words (cleaner, liquid, sizes). Reply with JSON only: {"brands":[...]}';
-  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 200, system, messages: [{ role: 'user', content: `Brand: ${product.brand}\nTitle: ${product.title}\nDescription: ${product.description.slice(0, 300)}` }] });
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 2000, output_config: { effort: 'low' }, system, messages: [{ role: 'user', content: `Brand: ${product.brand}\nTitle: ${product.title}\nDescription: ${product.description.slice(0, 300)}` }] });
   const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
   const m = /\{[\s\S]*\}/.exec(text);
   const list = ((m ? JSON.parse(m[0]) : {}) as { brands?: string[] }).brands ?? [];
@@ -208,7 +208,7 @@ export async function brandTerms(product: { title: string; brand: string; descri
 
 /** Owner, 15 Dec 2026: SKU base when the client leaves Seller SKU blank: the seller's own pattern if one fits, else BRAND SIZE QTYxPACKS. */
 export async function skuBase(product: { title: string; brand: string; details: string }, known: string[]) {
-  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 40,
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 1500, output_config: { effort: 'low' },
     system: 'You choose the SKU base for a new marketplace listing. If the seller\'s existing SKUs show a pattern for this same kind of product (for example "1L", "1L X 2", "KOTONS XXL 40X1"), reuse that pattern for this product\'s size and pack. Otherwise build BRAND SIZE QTYxPACKS in capitals, e.g. "KOTONS XXL 40X1" (40 pads, 1 pack) or "ROFF 1L 1X1". Use only facts in the product details. Never add the trailing " - N" number. Reply with the base only.',
     messages: [{ role: 'user', content: `Brand: ${product.brand}\nProduct: ${product.title}\nDetails: ${product.details.slice(0, 1500)}\nSeller's existing SKUs:\n${known.slice(0, 150).join('\n') || '-'}` }] });
   const base = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').split('\n')[0].replace(/^["']|["']$/g, '').replace(/\s*-\s*\d+\s*$/, '').trim();
@@ -217,17 +217,18 @@ export async function skuBase(product: { title: string; brand: string; details: 
 
 /** Owner, 15 Dec 2026: every copy gets its own description wording; the facts stay exactly the same. */
 export async function variantDescription(text: string, used: string[]) {
-  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 1500,
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 5000, output_config: { effort: 'low' },
     system: 'Rewrite this Flipkart product description so it reads a little differently: reorder sentences, use other plain words, keep every fact, number, size, count, feature and claim exactly as given. Add nothing new, remove nothing important, no brand names that are not already in it, no markdown. Keep about the same length. Reply with the description only.',
     messages: [{ role: 'user', content: `Description:\n${text.slice(0, 4000)}\n\nOther wordings already used (be different from these):\n${used.slice(0, 5).map((u) => u.slice(0, 600)).join('\n---\n') || '-'}` }] });
   return { text: res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').trim(), usage: res.usage };
 }
 
+/** Haiku thinks before it answers and that counts in max_tokens: every call here leaves room for it (a 60-token cap gave empty names, 22 Dec 2026). */
 export async function variantModelName(base: string, used: string[], product: string, details = '', brands: string[] = []) {
   // Owner, 15 Dec 2026: names read like the owner's examples for KOTONS XXL pads ("Maxi Cottony Leak Lock Gel Sanitary
   // Pads for Women XXL 320mm", "Extra Long 320mm Sanitary Pads with Leak Lock Gel Technology", "Leak Lock Gel Sanitary
   // Pads for Women, Maxi Cottony XXL"): the product type plus its real features, size and count, worded differently each time.
-  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 60,
+  const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 2000, output_config: { effort: 'low' },
     system: 'You write one Flipkart "Model Name" for a seller. Write it like these examples (for XXL sanitary pads): "Maxi Cottony Leak Lock Gel Sanitary Pads for Women XXL 320mm"; "Leak Lock Gel Maxi Cottony Extra Long Pads for Women 320mm"; "XXL 320mm Maxi Cottony Sanitary Pads with Leak Lock Gel"; "Extra Long 320mm Sanitary Pads with Leak Lock Gel Technology"; "Maxi Cottony Soft Sanitary Pads for Women XXL 40 Count". That is: the product type plus 2 to 4 true details taken only from the product name, description or key features (size, length, count, technology, material, softness, use), worded and ordered differently from every used name. Never invent a detail. Never use a brand, sub-brand or company name. Never equal or nearly copy a name in the used list. 35 to 65 characters. Reply with the name only.',
     messages: [{ role: 'user', content: `Earlier model name: ${base}\nProduct: ${product}\n${brands.length ? `Brand words to leave out: ${brands.join(', ')}\n` : ''}${details ? `Description and key features (details you may use):\n${details.slice(0, 2500)}\n` : ''}Already used (never repeat):\n${used.slice(0, 80).join('\n') || '-'}` }] });
   let name = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('').split('\n')[0].replace(/^["']|["']$/g, '').trim();

@@ -464,7 +464,7 @@ export class FlipkartTicketService implements OnModuleInit {
       'missing_from_client: what exactly Flipkart asked for that is not in the ticket (e.g. "invoice for order OD…"); otherwise null.',
     ].join('\n');
     const user = `Ticket subject: ${t.subject}\nTicket description:\n${t.description}\n\nFlipkart status: ${status}\nFlipkart latest reply:\n${reply.slice(0, 3500)}`;
-    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 2500, system, messages: [{ role: 'user', content: user }] });
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 6000, system, messages: [{ role: 'user', content: user }] });
     const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'ticket reply', finishedAt: new Date(), trace: { kind: 'ticket_reply', answer: text.slice(0, 1500) } } }).catch(() => undefined);
