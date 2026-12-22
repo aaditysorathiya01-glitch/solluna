@@ -9,7 +9,7 @@ import { PipelineService } from '../chat/pipeline.service';
 import { ManagerAgentService } from '../chat/manager-agent.service';
 import { PortalBotService } from './portal-bot.service';
 import { FlipkartListingService } from './flipkart-listing.service';
-import { brandTerms, uniqueModelName, variantDescription, variantModelName } from './fk-listing-plan';
+import { brandTerms, variantDescription, variantModelName } from './fk-listing-plan';
 import { openTab } from './fk-listing-form';
 
 /**
@@ -29,11 +29,12 @@ export interface FkDraft {
 }
 interface FastInput {
   mp: 'FLIPKART'; fast: true; batch: string; sku: string; title: string; values: { vertical: string; brand: string }; sourceRequestId: string; sourceSku: string;
-  modelName?: string; descVariant?: string; fkRequestId?: string; draftUrl?: string; sentAt?: string; seconds?: number; net?: string[]; by: string;
+  modelName?: string; descVariant?: string; fkRequestId?: string; draftUrl?: string; sentAt?: string; dry?: boolean; seconds?: number; net?: string[]; by: string;
 }
 const IN_PROGRESS = 'https://seller.flipkart.com/index.html#dashboard/listingsInProgress';
 const DONE_STATE = 'LISTING_CREATION_COMPLETED';
 const val = (a: Attrs | undefined, k: string) => a?.[k]?.[0]?.value ?? '';
+const wordsOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const tidy = (s: string) => s.toUpperCase().replace(/\s+/g, '');
 /** "KOTONS XXL 40X1 -2" and "KOTONS XXL 40X1 - 5" → base "KOTONS XXL 40X1", number 2 / 5. */
 export const skuParts = (sku: string) => { const m = /^(.*?)\s*-\s*(\d+)$/.exec(sku.trim()); return m ? { base: m[1].replace(/\s+/g, ' ').trim().toUpperCase(), n: Number(m[2]) } : { base: sku.replace(/\s+/g, ' ').trim().toUpperCase(), n: 0 }; };
@@ -85,12 +86,13 @@ export class FlipkartFastListingService implements OnModuleInit {
     setTimeout(() => { void this.resume().catch((e) => this.log.warn(`resume: ${(e as Error).message}`)); }, 25_000).unref();
   }
 
-  async startAsStaff(user: AuthUser, b: { organizationId?: string; sourceSku?: string; count?: number }) {
+  /** dry: the drafts are made and checked but not sent to QC (a later real batch uses the same drafts). */
+  async startAsStaff(user: AuthUser, b: { organizationId?: string; sourceSku?: string; count?: number; dry?: boolean }) {
     if (!b.organizationId) throw new BadRequestException('organizationId is required');
-    return this.start(user.id, b.organizationId, String(b.sourceSku ?? ''), Number(b.count) || 1);
+    return this.start(user.id, b.organizationId, String(b.sourceSku ?? ''), Number(b.count) || 1, b.dry === true);
   }
 
-  private async start(staffId: string, orgId: string, sourceSku: string, count: number) {
+  private async start(staffId: string, orgId: string, sourceSku: string, count: number, dry = false) {
     if (!this.bot.configured) throw new BadRequestException('The portal bot is not set up on this server');
     if (!sourceSku.trim()) throw new BadRequestException('Give the SKU of the Flipkart listing to copy');
     if (this.busy.has(orgId)) throw new BadRequestException('Copies are already being made for this client; wait for the result');
@@ -100,7 +102,7 @@ export class FlipkartFastListingService implements OnModuleInit {
     if (today + n > max) throw new BadRequestException(`Daily limit: ${max} copies in 24 hours, ${today} already sent`);
     const staff = await this.db.user.findUnique({ where: { id: staffId } });
     if (!staff || staff.type === 'CUSTOMER') throw new BadRequestException('Only SOLLUNA staff can start copies');
-    const batch = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_FAST_BATCH', status: 'RUNNING', input: { sourceSku: sourceSku.trim(), count: n, by: staffId } } });
+    const batch = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_FAST_BATCH', status: 'RUNNING', input: { sourceSku: sourceSku.trim(), count: n, by: staffId, dry } } });
     await this.audit.log({ actor: { id: staff.id, type: staff.type, staffRole: staff.staffRole, organizationId: orgId, email: staff.email, name: staff.name }, action: 'portal_bot.fast_copies_requested', entity: 'PortalRun', entityId: batch.id, organizationId: orgId, after: { sourceSku, count: n } });
     void this.work(orgId).catch((e) => this.log.error(e));
     return { id: batch.id, count: n };
@@ -135,7 +137,7 @@ export class FlipkartFastListingService implements OnModuleInit {
 
   private async session(batch: PortalRun): Promise<{ more: boolean; error: string | null }> {
     const orgId = batch.organizationId;
-    const b = batch.input as { sourceSku: string; count: number; by: string };
+    const b = batch.input as { sourceSku: string; count: number; by: string; dry?: boolean };
     const opened = await this.bot.openPage('ops-flipkart', orgId, { keepAssets: true });
     const page = opened.holder.page;
     const started = Date.now();
@@ -149,12 +151,17 @@ export class FlipkartFastListingService implements OnModuleInit {
       const names = [...new Set([...list.map((d) => val(d.catalogRequestEntity?.catalogAttributes, 'model_name')), ...(await this.usedNames(orgId))].filter(Boolean))];
       const brand = val(src.catalogRequestEntity.catalogAttributes, 'brand');
       const brands = [brand, ...(await brandTerms({ title: `${brand} ${val(src.catalogRequestEntity.catalogAttributes, 'model_name')}`, brand, description: val(src.catalogRequestEntity.catalogAttributes, 'description') }).catch(() => [] as string[]))].filter(Boolean);
-      let failures = 0;
+      let failures = 0; let bumps = 0;
       for (const r of runs) {
         const now = await this.db.portalRun.findUniqueOrThrow({ where: { id: r.id } });
         if (!['RUNNING', 'SUBMITTING'].includes(now.status)) continue;
         if (Date.now() - started > 10 * 60_000) return { more: true, error: null };
         const ok = await this.one(page, csrf, now, src, names, brands, list);
+        if (!ok && await this.skuTaken(r.id) && ++bumps <= 5) {
+          list.push({ ...src, requestId: '', state: 'USED', skuId: (r.input as unknown as FastInput).sku });
+          runs.push(...await this.createRuns(batch, src, [...list, ...runs.map((x) => ({ ...src, requestId: '', state: 'USED', skuId: (x.input as unknown as FastInput).sku }))], { ...b, count: 1 }));
+          continue;
+        }
         failures = ok ? 0 : failures + 1;
         if (failures >= 2) return { more: false, error: 'Two copies in a row failed, so the rest was stopped' };
         await page.waitForTimeout(5000); // a person's pace between listings
@@ -164,7 +171,7 @@ export class FlipkartFastListingService implements OnModuleInit {
   }
 
   /** Plan quota, product and request rows for each copy, before anything is done on Flipkart. */
-  private async createRuns(batch: PortalRun, src: FkDraft, list: FkDraft[], b: { count: number; by: string }) {
+  private async createRuns(batch: PortalRun, src: FkDraft, list: FkDraft[], b: { count: number; by: string; dry?: boolean }) {
     const orgId = batch.organizationId;
     const staff = await this.db.user.findUniqueOrThrow({ where: { id: b.by } });
     const actor: AuthUser = { id: staff.id, type: staff.type, staffRole: staff.staffRole, organizationId: orgId, email: staff.email, name: staff.name };
@@ -189,7 +196,7 @@ export class FlipkartFastListingService implements OnModuleInit {
       const req = await this.db.serviceRequest.findUnique({ where: { id: requestId }, select: { details: true } });
       await this.db.serviceRequest.update({ where: { id: requestId }, data: { title: rowTitle, details: { ...((req?.details as object) ?? {}), copyOf: src.skuId, sku } as Prisma.InputJsonValue } });
       if (!(await this.db.catalogForm.findFirst({ where: { organizationId: orgId, requestId } }))) await this.db.catalogForm.create({ data: { organizationId: orgId, marketplace: 'FLIPKART', kind: 'NEW_LISTING', title: rowTitle, requestId, createdById: b.by, data: { sellerSku: sku, brand, vertical: src.vertical.replace(/_/g, ' '), productTitle: title, productDescription: val(cat, 'description'), mrp: Number(val(li, 'mrp')), sellingPrice: Number(val(li, 'flipkart_selling_price')), copyOf: src.skuId } as Prisma.InputJsonValue } });
-      const input: FastInput = { mp: 'FLIPKART', fast: true, batch: batch.id, sku, title, values: { vertical: src.vertical, brand }, sourceRequestId: src.requestId, sourceSku: src.skuId!, by: b.by };
+      const input: FastInput = { mp: 'FLIPKART', fast: true, batch: batch.id, sku, title, values: { vertical: src.vertical, brand }, sourceRequestId: src.requestId, sourceSku: src.skuId!, by: b.by, ...(b.dry ? { dry: true } : {}) };
       out.push(await this.db.portalRun.create({ data: { organizationId: orgId, requestId, kind: 'FLIPKART_NEW_LISTING', status: 'RUNNING', input: input as unknown as Prisma.InputJsonValue } }));
     }
     return out;
@@ -205,6 +212,8 @@ export class FlipkartFastListingService implements OnModuleInit {
     const all = [...list.filter((d) => d.state !== 'DRAFT').map((d) => d.skuId), ...lines.map((x) => x.sku), ...items.map((x) => x.sku), ...sent.map((x) => (x.input as { sku?: string } | null)?.sku)].filter((x): x is string => Boolean(x));
     return Math.max(0, ...all.map(skuParts).filter((p) => tidy(p.base) === tidy(base)).map((p) => p.n));
   }
+
+  private async skuTaken(runId: string) { return /already used/i.test((await this.db.portalRun.findUnique({ where: { id: runId }, select: { error: true } }))?.error ?? ''); }
 
   private async usedNames(orgId: string) {
     const rows = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_NEW_LISTING' }, select: { input: true }, orderBy: { createdAt: 'desc' }, take: 300 });
@@ -228,11 +237,23 @@ export class FlipkartFastListingService implements OnModuleInit {
       const baseName = val(cat, 'model_name'); const baseDesc = val(cat, 'description');
       const feats = [baseDesc, ...['key_features', 'other_features'].map((k) => (cat[k] ?? []).map((x) => x.value).join(', '))].filter(Boolean).join('\n');
       const count = val(cat, 'number_of_contents_in_sales_package');
+      // A name of its own or no listing: up to three tries, never the source's name, a used one or a cut one.
+      const newName = async () => {
+        const seen = new Set(names.map(wordsOf)); const tried: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          const v = await variantModelName(baseName, [...tried, ...names], input.title, `${count ? `Pieces in this pack: ${count}\n` : ''}${feats}`, brands);
+          await this.listing.logCost(orgId, run.id, v.usage, 'model name');
+          const name = v.name.replace(/\s+/g, ' ').trim();
+          if (name.length >= 20 && name.length <= 100 && !seen.has(wordsOf(name))) return name;
+          tried.push(name);
+        }
+        throw new Error(`No new model name found (tried: ${tried.join(' | ')})`);
+      };
       const [nm, ds] = await Promise.all([
-        input.modelName ? null : variantModelName(baseName, names, input.title, `${count ? `Pieces in this pack: ${count}\n` : ''}${feats}`, brands),
+        input.modelName ? null : newName(),
         input.descVariant || !baseDesc ? null : variantDescription(baseDesc, list.map((d) => val(d.catalogRequestEntity?.catalogAttributes, 'description')).filter((x) => x && x !== baseDesc).slice(0, 4)),
       ]);
-      if (nm) { input.modelName = uniqueModelName(nm.name, names, input.sku); await this.listing.logCost(orgId, run.id, nm.usage, 'model name'); }
+      if (nm) input.modelName = nm;
       if (ds?.text) { input.descVariant = ds.text; await this.listing.logCost(orgId, run.id, ds.usage, 'description'); }
       names.push(input.modelName!);
       await save(); lap('texts');
@@ -264,6 +285,11 @@ export class FlipkartFastListingService implements OnModuleInit {
       filled.push({ field: 'Copied from', value: src.skuId! }, { field: 'Seller SKU ID', value: input.sku }, { field: 'Model Name', value: input.modelName! }, { field: 'Description', value: (input.descVariant ?? baseDesc).slice(0, 1500) }, { field: 'Details kept by Flipkart', value: `${Object.keys(c.cat).length + Object.keys(c.list).length} fields, ${Object.keys(c.images).length} photos` });
       lap('saved');
       if (await stopped()) return true;
+      if (input.dry) {
+        filled.push({ field: 'Seconds', value: JSON.stringify(times) });
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'PREVIEW', error: 'Test: saved as a draft, not sent to QC', input: input as unknown as Prisma.InputJsonValue, filled: filled as unknown as Prisma.InputJsonValue } });
+        return true;
+      }
 
       // 3. Send to QC on the page itself, and believe only Flipkart's own state afterwards.
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'SUBMITTING' } });
@@ -328,7 +354,8 @@ export class FlipkartFastListingService implements OnModuleInit {
     const secs = ok.map((r) => (r.input as unknown as FastInput).seconds).filter((x): x is number => Boolean(x));
     const sku = (r: PortalRun) => (r.input as unknown as FastInput).sku;
     await this.db.portalRun.update({ where: { id: batch.id }, data: { status: ok.length ? 'DONE' : 'FAILED', error } });
-    const b = batch.input as { sourceSku: string; count: number };
+    const b = batch.input as { sourceSku: string; count: number; dry?: boolean };
+    if (b.dry) { await this.db.portalRun.update({ where: { id: batch.id }, data: { status: error ? 'FAILED' : 'DONE', error } }); return; }
     const body = [`Flipkart copies of ${b.sourceSku}: ${ok.length} of ${b.count} sent to QC${secs.length ? ` (about ${Math.round(secs.reduce((a, x) => a + x, 0) / secs.length)} seconds each)` : ''}.`,
       ...ok.map((r) => `✓ ${sku(r)}: ${(r.input as unknown as FastInput).modelName}`), ...bad.map((r) => `✗ ${sku(r)}: ${r.error}`), ...(error ? [`Stopped: ${error}`] : [])].join('\n');
     await this.db.ownerMessage.create({ data: { organizationId: batch.organizationId, sender: 'MANAGER', kind: 'alert', body: body.slice(0, 6000) } });

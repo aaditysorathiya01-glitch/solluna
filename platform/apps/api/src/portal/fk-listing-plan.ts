@@ -171,7 +171,9 @@ export function question(r: FkRow, why: string): Question {
 
 /** Owner, 14 Dec 2026: every new listing gets its own model name, the same name made slightly different. */
 export function uniqueModelName(name: string, used: string[], sku: string) {
-  const clean = name.replace(/\s+/g, ' ').trim().slice(0, 60);
+  // Never cut inside a word (22 Dec 2026: a 72-character name went out ending in "Maxi Cottony, Le").
+  const full = name.replace(/\s+/g, ' ').trim();
+  const clean = full.length <= 100 ? full : full.slice(0, 101).replace(/\s+\S*$/, '').replace(/[\s,;|-]+$/, '');
   const taken = new Set(used.map((u) => u.toLowerCase().trim()));
   if (!taken.has(clean.toLowerCase())) return clean;
   const tag = sku.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase();
