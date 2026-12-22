@@ -22,6 +22,36 @@ import { OTHER_TYPES, claimChoices, type SpfIssue } from './spf-texts';
  * 6 PM IST. A rejected claim is left as it is (owner). SPF_BOT=off stops the bot, SPF_DAILY_MAX limits claims per client per day.
  */
 const SPF_URL = 'https://seller.flipkart.com/index.html#dashboard/payments/spf';
+const GRAPHQL = 'https://seller.flipkart.com/napi/graphql';
+// Seller Hub's own two requests of the SPF page (learned 22 Dec 2026 with the claim held back).
+const SEARCH_QUERY = `query Payments_SPF_WEB_getOrderSearch($query: String!) {
+  getOrderSearch(query: $query) {
+    return_item_list {
+      sku title order_item_id order_id return_id claim_type status claim_eligible
+      claim_details { claim_id incident_id claim_status claim_amount claim_status_reason __typename }
+      tracking_id shipment_status eligible_quantity total_quantity quantity completed_date type reason sub_reason claim_eligible_reason shipment_expectation __typename
+    }
+    has_more next_page __typename
+  }
+}`;
+const CLAIM_MUTATION = `mutation Payments_SPF_WEB_createclaimV2($order_id: String!, $order_item_id: String!, $return_id: String!, $product_type: String, $issue_type: String, $shipment_expectation: String, $description: String, $attachments: [ClaimAttachment], $quantity_affected: Float) {
+  createClaimV2(
+    order_id: $order_id
+    order_item_id: $order_item_id
+    return_id: $return_id
+    product_type: $product_type
+    issue_type: $issue_type
+    shipment_expectation: $shipment_expectation
+    description: $description
+    attachments: $attachments
+    quantity_affected: $quantity_affected
+  ) {
+    claim_id
+    incident_id
+    state
+    __typename
+  }
+}`;
 const OPEN = ['CONFIRMING', 'PROCESSING', 'SELLER_PENDING'];
 const MAX_TRIES = 3;
 const MAX_IMAGE = 1_500_000;
@@ -38,12 +68,15 @@ const CreateInput = z.object({
   photoDocumentIds: z.array(z.string().min(1).max(60)).min(3, 'Add at least 3 product photos').max(5, 'Add at most 5 product photos'),
 });
 
-export interface FkReturn { order_item_id: string; order_id: string; return_id: string; tracking_id: string; claim_eligible: boolean; claim_eligible_reason: string | null; eligible_quantity: number | null; claim_details: { claim_id?: string; incident_id?: string; claim_status?: string } | null }
+export interface FkReturn { order_item_id: string; order_id: string; return_id: string; tracking_id: string; claim_eligible: boolean; claim_eligible_reason: string | null; shipment_expectation?: string | null; eligible_quantity: number | null; claim_details: { claim_id?: string; incident_id?: string; claim_status?: string } | null }
 export interface FkClaim { claim_id: string; incident_id: string | null; status: string; order_id: string; order_item_id: string; return_id: string | null; tracking_id: string | null; sku: string | null; product_details: string | null; approved_amount: number | null; reason_code_display: string | null; seller_requested_quantity: number | null; created_at: string | null; updated_at: string | null }
 type File = { name: string; mimeType: string; buffer: Buffer };
 /** Check often, stop as soon as it is true: no fixed waits (owner, 22 Dec 2026: a claim in 30 s, at most 1 minute). */
 const until = async (ok: () => boolean | Promise<boolean>, ms: number, step = 150) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await ok()) return true; await new Promise((r) => setTimeout(r, step)); } return ok(); };
+/** The headers Seller Hub's own page puts on its requests (its request token and location), read from that page. */
+const pageHeaders = (h: Record<string, string>) => Object.fromEntries(Object.entries(h).filter(([k]) => /^(content-type|accept|fk-.*|x-.*)$/.test(k)));
 type Ask = { url: string; headers: Record<string, string>; body: string };
+type RaiseFacts = { organizationId: string; orderId: string; orderItemId: string; returnId: string; tracking: string; issue: SpfIssue; otherType: string | null; note: string | null; pieces: number; units: number; packQty: number; labelDocId: string | null; photoIds: unknown };
 /** Flipkart will not take this claim: trying again cannot help. */
 class Final extends Error {}
 
@@ -57,6 +90,7 @@ export class SpfService implements OnModuleInit {
   private readonly busy = new Set<string>();
   private refreshing = false;
   private readonly booted = new Date();
+  private readonly headers = new WeakMap<Page, Record<string, string>>();
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly access: AccessService, private readonly ent: EntitlementsService,
     private readonly storage: StorageService, private readonly dispatch: DispatcherService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService,
@@ -201,6 +235,8 @@ export class SpfService implements OnModuleInit {
     const t0 = Date.now();
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     this.log.log(`spf browser open ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    const page = opened.holder.page;
+    page.on('request', (q) => { if (q.url().includes('/napi/graphql') && q.headers()['fk-csrf-token']) this.headers.set(page, pageHeaders(q.headers())); });
     try {
       await this.bot.flipkartAt(opened.holder.page, orgId, SPF_URL);
       this.log.log(`spf signed in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
@@ -324,7 +360,7 @@ export class SpfService implements OnModuleInit {
     const on = (r: Response) => {
       if (!r.url().includes('/napi/graphql') || !(r.request().postData() ?? '').includes('getOrderSearch')) return;
       const q = r.request();
-      ask = { url: q.url(), body: q.postData() ?? '', headers: Object.fromEntries(Object.entries(q.headers()).filter(([k]) => /^(content-type|accept|fk-.*|x-.*)$/.test(k))) };
+      ask = { url: q.url(), body: q.postData() ?? '', headers: pageHeaders(q.headers()) };
       void r.json().then((j) => { list = (j?.data?.getOrderSearch?.return_item_list ?? []) as FkReturn[]; }, () => undefined);
     };
     page.on('response', on);
@@ -368,7 +404,90 @@ export class SpfService implements OnModuleInit {
     if (!shown.includes(option)) throw new Error(`"${option}" was not selected (the form shows "${shown.slice(0, 80)}")`);
   }
 
-  private async raise(page: Page, c: { organizationId: string; orderId: string; orderItemId: string; returnId: string; tracking: string; issue: SpfIssue; otherType: string | null; note: string | null; pieces: number; units: number; packQty: number; labelDocId: string | null; photoIds: unknown }, submit: boolean, runId: string, claimRow?: string, first = true): Promise<{ claimId?: string; incidentId?: string; already?: boolean }> {
+  /**
+   * The quick way (owner, 22 Dec 2026: 30 seconds, at most a minute). Seller Hub's SPF page finds the return, sends each photo and raises
+   * the claim with one request each; the bot makes the same requests from inside that page instead of clicking through the form.
+   * Anything that goes wrong before the claim request falls back to the form; after it nothing is ever sent again.
+   */
+  private async raise(page: Page, c: RaiseFacts, submit: boolean, runId: string, claimRow?: string, first = true): Promise<{ claimId?: string; incidentId?: string; already?: boolean }> {
+    if (process.env.SPF_DIRECT === 'off') return this.raiseOnPage(page, c, submit, runId, claimRow, first);
+    const filled: { field: string; value: string }[] = [];
+    const t0 = Date.now(); const laps: string[] = []; const lap = (k: string) => { laps.push(`${k} ${((Date.now() - t0) / 1000).toFixed(1)}`); };
+    const save = (data: Prisma.PortalRunUpdateInput) => this.db.portalRun.update({ where: { id: runId }, data: { ...data, filled: [...filled, { field: 'Seconds', value: laps.join(' · ') }] as unknown as Prisma.InputJsonValue } }).catch((e: Error) => { this.log.warn(`spf run ${runId} not saved: ${e.message.slice(-200)}`); return undefined; });
+    let sent = false;
+    const watchdog = setTimeout(() => { this.log.warn(`spf ${c.orderId}: no answer after ${laps.at(-1) ?? 'start'}, closing`); void page.context().browser()?.close().catch(() => undefined); }, 120_000);
+    try {
+      const files = Promise.all([this.image(c.organizationId, c.labelDocId ?? '', 'shipping-label'), ...((c.photoIds as string[]) ?? []).map((id, i) => this.image(c.organizationId, id, `evidence-${i + 1}`))]);
+      files.catch(() => undefined); // awaited below
+      if (!(await until(() => this.headers.has(page), 20_000))) throw new Error('The SPF page made no request yet');
+      const headers = this.headers.get(page)!;
+      const ask: Ask = { url: GRAPHQL, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ operationName: 'Payments_SPF_WEB_getOrderSearch', variables: { query: c.tracking || c.orderId }, query: SEARCH_QUERY }) };
+      const mine = (r: FkReturn) => r.order_item_id === c.orderItemId && (!c.returnId || !r.return_id || r.return_id === c.returnId);
+      const found = (await this.again(page, ask)).find(mine);
+      lap('found');
+      if (!found) throw new Error(`Flipkart did not find the return ${c.tracking || c.orderId}`);
+      if (found.claim_details?.claim_id) {
+        await save({ status: 'DONE', listingRef: `SPF claim ${found.claim_details.claim_id} (already there)` });
+        return { claimId: found.claim_details.claim_id, incidentId: found.claim_details.incident_id, already: true };
+      }
+      if (!found.claim_eligible) throw new Final(`Flipkart says this return is not eligible for an SPF claim${found.claim_eligible_reason ? `: ${found.claim_eligible_reason}` : ''}`);
+      if (!found.return_id || !found.shipment_expectation) throw new Error('The return is missing a detail the claim needs');
+      const pick = claimChoices(c, Math.max(1, found.eligible_quantity ?? 1));
+      filled.push({ field: 'Issue area', value: pick.area }, { field: 'Issue type', value: pick.type }, { field: 'Quantity affected', value: String(pick.qty) }, { field: 'Issue description', value: pick.text });
+
+      const photos = await files;
+      const { 'content-type': _json, ...plain } = headers; // the browser writes the upload's own content type
+      const urls = await page.evaluate(async (a) => Promise.all(a.photos.map(async (f) => {
+        const bytes = Uint8Array.from(atob(f.data), (x) => x.charCodeAt(0));
+        const form = new FormData();
+        form.append('file', new File([bytes], f.name, { type: f.type }));
+        const r = await fetch('/napi/payments-rest/uploadSpfClaimFile', { method: 'POST', credentials: 'include', headers: a.headers, body: form });
+        const t = await r.text();
+        try { return r.ok ? String(JSON.parse(t).url ?? '') : ''; } catch { return ''; }
+      })), { headers: plain, photos: photos.map((f) => ({ name: f.name, type: f.mimeType, data: f.buffer.toString('base64') })) });
+      lap('photos');
+      if (urls.length !== photos.length || urls.some((u) => !u.startsWith('/attachments/')) || new Set(urls).size !== urls.length) throw new Error('Flipkart did not take every photo');
+      filled.push({ field: 'Shipping label', value: `${Math.round(photos[0].buffer.length / 1024)} KB` }, { field: 'Evidence', value: photos.slice(1).map((p) => `${Math.round(p.buffer.length / 1024)} KB`).join(', ') });
+      const variables = {
+        order_id: found.order_id, order_item_id: found.order_item_id, return_id: found.return_id, shipment_expectation: found.shipment_expectation, quantity_affected: pick.qty,
+        product_type: pick.area, issue_type: pick.type, description: pick.text, attachments: photos.map((f, i) => ({ name: i === 0 ? 'shipping-label' : f.name, path: urls[i] })),
+      };
+      if (!submit) {
+        filled.push({ field: 'Claim request', value: JSON.stringify(variables) });
+        await save({ status: 'DONE', listingRef: 'Dry run: stopped before the claim request' });
+        return {};
+      }
+
+      if (claimRow) await this.db.spfClaim.update({ where: { id: claimRow }, data: { submittedAt: new Date() } }); // recorded first: a crash can never send it twice
+      sent = true;
+      const answer = await page.evaluate(async (a) => { const r = await fetch(a.url, { method: 'POST', credentials: 'include', headers: a.headers, body: a.body }); return `${r.status} ${(await r.text()).slice(0, 1500)}`; },
+        { url: GRAPHQL, headers: { ...headers, 'content-type': 'application/json', operation: 'mutation', 'operation-name': 'Payments_SPF_WEB_createclaimV2' }, body: JSON.stringify({ operationName: 'Payments_SPF_WEB_createclaimV2', variables, query: CLAIM_MUTATION }) });
+      lap('sent');
+      filled.push({ field: 'Flipkart answer', value: answer });
+      await this.audit.log({ action: 'spf.claim_submitted', entity: 'SpfClaim', entityId: claimRow ?? runId, organizationId: c.organizationId, after: { orderId: c.orderId, type: pick.type, qty: pick.qty } });
+      // The proof is Flipkart's own record: the return now carries a claim ID.
+      for (const end = Date.now() + 40_000; Date.now() < end;) {
+        const now = (await this.again(page, ask).catch(() => [])).find(mine);
+        if (now?.claim_details?.claim_id) {
+          lap('claim ID');
+          await save({ status: 'SUBMITTED', listingRef: `SPF claim ${now.claim_details.claim_id}` });
+          return { claimId: now.claim_details.claim_id, incidentId: now.claim_details.incident_id };
+        }
+        await page.waitForTimeout(1000);
+      }
+      await save({ status: 'FAILED', error: `Claim sent, no claim ID seen yet. Flipkart answered: ${answer.slice(0, 300)}` });
+      return {};
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 700);
+      if (sent || e instanceof Final || page.isClosed()) { await save({ status: 'FAILED', error: msg }); throw e; }
+      this.log.warn(`spf ${c.orderId}: quick way stopped (${msg}), using the form`);
+      clearTimeout(watchdog);
+      return this.raiseOnPage(page, c, submit, runId, claimRow, first);
+    } finally { clearTimeout(watchdog); }
+  }
+
+  /** The form filled box by box, as a person does: used when the quick way cannot start. */
+  private async raiseOnPage(page: Page, c: RaiseFacts, submit: boolean, runId: string, claimRow?: string, first = true): Promise<{ claimId?: string; incidentId?: string; already?: boolean }> {
     const shots: { step: string; png: string }[] = [];
     const filled: { field: string; value: string }[] = [];
     const t0 = Date.now(); const laps: string[] = []; const lap = (k: string) => { laps.push(`${k} ${((Date.now() - t0) / 1000).toFixed(1)}`); this.log.log(`spf ${c.orderId}: ${laps.at(-1)}`); };
@@ -428,7 +547,6 @@ export class SpfService implements OnModuleInit {
         if (!(await until(() => sending.open.size === 0, 30_000))) throw new Error('The photos were still uploading to Flipkart after 30 seconds');
       } finally { sending.stop(); }
       lap('photos');
-      if (!submit) filled.push({ field: 'Upload requests', value: sending.log.join('\n').slice(0, 9000) });
       filled.push({ field: 'Shipping label', value: `${Math.round(label.buffer.length / 1024)} KB` }, { field: 'Evidence', value: photos.map((p) => `${Math.round(p.buffer.length / 1024)} KB`).join(', ') });
       const send = page.locator('[data-testid="received-return-submit-btn"]');
       await send.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined);
@@ -442,19 +560,6 @@ export class SpfService implements OnModuleInit {
       const drawer = ready && submit ? { text: '', html: '' } : await readDrawer();
       if (!ready) { filled.push({ field: 'Form', value: drawer.html }); throw new Error(`Flipkart kept Submit Claim disabled: ${drawer.text.replace(/\s+/g, ' ').slice(-300)}`); }
       if (!submit) {
-        // Learn the page's own claim request: every request that is not a plain read is stopped in the browser, nothing reaches Flipkart.
-        const held: string[] = [];
-        await page.route('**/*', async (rt) => {
-          const q = rt.request();
-          if (q.method() === 'GET') return rt.fallback();
-          held.push(`${q.method()} ${q.url()}\n${JSON.stringify(Object.fromEntries(Object.entries(q.headers()).filter(([k]) => k !== 'cookie' && k !== 'user-agent')))}\n${(q.postData() ?? '').slice(0, 7000)}`);
-          return rt.abort();
-        });
-        await send.click({ timeout: 10_000 });
-        await until(() => held.some((h) => /claim/i.test(h)), 6000);
-        await page.waitForTimeout(1500);
-        filled.push({ field: 'Held requests', value: held.filter((h) => !/batch-events/.test(h)).join('\n----\n').slice(0, 20_000) }, { field: 'Search request', value: JSON.stringify(ask) });
-        await snap('Submit held back');
         await save({ status: 'DONE', listingRef: 'Dry run: stopped before Submit Claim' }); return {}; }
 
       let answer = '';
@@ -519,8 +624,8 @@ export class SpfService implements OnModuleInit {
   /** Photo uploads still on their way to Flipkart: Submit waits for all of them. */
   private sending(page: Page) {
     const open = new Set<Request>(); const log: string[] = []; const t0 = Date.now();
-    const start = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url()) && log.length < 3) log.push(`${JSON.stringify(q.headers())} BODY ${(q.postDataBuffer()?.toString('latin1') ?? 'none').replace(/[^\x20-\x7e\r\n]/g, '.').slice(0, 900)}`); if (q.method() !== 'GET' && !/batch-events|metrics|analytics|google|moengage/i.test(q.url())) { open.add(q); log.push(`${Date.now() - t0} > ${q.method()} ${q.url().slice(0, 160)}`); } };
-    const end = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url())) void q.response().then((x) => x?.text()).then((t) => { log.push(`ANSWER ${(t ?? '').slice(0, 600)}`); }, () => undefined); if (open.delete(q)) log.push(`${Date.now() - t0} < ${q.url().slice(0, 100)}${q.failure() ? ` FAILED ${q.failure()?.errorText}` : ''}`); };
+    const start = (q: Request) => { if (q.method() !== 'GET' && !/batch-events|metrics|analytics|google|moengage/i.test(q.url())) { open.add(q); log.push(`${Date.now() - t0} > ${q.method()} ${q.url().slice(0, 160)}`); } };
+    const end = (q: Request) => { if (open.delete(q)) log.push(`${Date.now() - t0} < ${q.url().slice(0, 100)}${q.failure() ? ` FAILED ${q.failure()?.errorText}` : ''}`); };
     page.on('request', start); page.on('requestfinished', end); page.on('requestfailed', end);
     return { open, log, stop: () => { page.off('request', start); page.off('requestfinished', end); page.off('requestfailed', end); } };
   }
