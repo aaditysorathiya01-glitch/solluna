@@ -241,7 +241,7 @@ function ClaimForm({ ret, orgId, url, otherTypes, onClose, onDone }: { ret: Ret;
         <Photos label="Shipping label photo" hint="The label on the return packet, clearly readable." max={1} files={label} onChange={setLabel} />
         <Photos label="Product photos" hint="3 to 5 clear photos that show the problem. Large photos are made smaller automatically." max={5} files={photos} onChange={setPhotos} />
         <label className="block text-sm font-medium">{issue === 'OTHER' ? 'Describe the issue' : 'Anything to add? (optional)'}
-          <textarea className="input mt-1" rows={2} maxLength={600} value={note} onChange={(e) => setNote(e.target.value)} />
+          <textarea className="input mt-1" rows={2} maxLength={issue === 'OTHER' ? 600 : 180} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
         {error && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-900">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-3">

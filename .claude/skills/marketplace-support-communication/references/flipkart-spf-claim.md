@@ -21,13 +21,17 @@ Deadline: see step 5 of the platform pipeline in `../SKILL.md` (work to 7 days f
 4. Check the packet found: tracking ID, "Return Delivered On" and order ID must match our return. Select the affected product; it shows how many units are eligible (e.g. "2/2 Eligible"). Not found or not eligible → stop and report it.
 5. **Proceed to Raise Claim**.
 6. **Upload Shipping Label**: the client's label photo.
-7. **Issue Area of Affected Item**. Flipkart lists Main Product, Packaging, Accessory, Freebie, Combo product. We use two:
-   - Order had a single product → **Main Product**
-   - Order had multiple products / units → **Combo product**
-   Decide from our own order data (SKU pack size and quantity), not by asking the client.
-8. Choose the issue: **Fake**, **Damaged**, or **Missing one of my products** (offered only for Combo product).
-9. Set the affected quantity.
-10. **Issue Description**: the matching text below.
+7. **Issue Area of Affected Item**: one piece in the return → **Main Product**; more than one piece (also 2 units of the same product, or a "X 2" pack) → **Combo product** (owner). From our own order data, never asked.
+8. **Issue Type** (Flipkart's exact options, read 22 Dec 2026):
+
+   | Client says | Main Product | Combo, one piece | Combo, more pieces |
+   |---|---|---|---|
+   | Fake | I received a fake Product | I received a fake product | More than one products from combo were fake |
+   | Damaged | I received a damaged product | One of my products from combo was damage | More than one products from combo were damaged |
+   | Something is missing | not offered | One of the products from combo was missing | More than one products from combo were missing |
+   | Other | the client picks: wrong product, used product, seal broken, product missing (empty packet), component missing, tag missing, not working (electronics) | same, under Main Product | same |
+9. **Quantity Affected**: in order quantity, never more than eligible.
+10. **Issue Description**: the matching text below, at most 1000 characters.
 11. **Evidence of Issue**: the client's 3 to 5 photos.
 12. **Submit**, then record the claim ID and status Flipkart shows. No confirmation from Flipkart = not submitted.
 
@@ -80,6 +84,10 @@ Kindly provide reimbursement for the missing units and resolve this issue at the
 Thank you.
 ```
 
-## Status
-- No bot raises SPF claims yet; the team does it by hand. The website part (how the client gives label, photos and reason) is to be explained by the owner next.
-- Not confirmed yet: the exact names of the issue options and the fields after step 7 (only the Issue Area list was seen), what to do when a claim is rejected.
+## On SOLLUNA (live 22 Dec 2026)
+- Client: Returns & SPF → **SPF claim** next to a return → Fake / Damaged / Something is missing / Other, pieces, label photo, 3 to 5 product photos. Photos are compressed automatically.
+- That submission is the approval. The bot raises the claim at once for any return the client picks, courier (RTO) or customer (owner). One claim per return; Submit is never pressed twice.
+- Raised = Flipkart shows a claim ID. Results are read at 10 AM and 6 PM IST and shown under "SPF claim results", together with claims raised by hand on Seller Hub.
+- **Rejected: leave it** (owner). No second claim, no ticket.
+- "Awaiting your Response" on Flipkart: the owner gets an alert; the bot does not answer these yet.
+- Code: `platform/apps/api/src/spf/`, `platform/apps/web/components/Returns.tsx`.

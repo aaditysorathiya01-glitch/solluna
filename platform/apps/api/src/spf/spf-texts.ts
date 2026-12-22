@@ -48,6 +48,8 @@ Kindly provide reimbursement for the missing units and resolve this issue at the
 Thank you.`,
 };
 
+const MAX_DESCRIPTION = 1000;
+
 export interface ClaimFacts { issue: SpfIssue; otherType?: string | null; note?: string | null; pieces: number; units: number; packQty: number }
 
 /** More than one piece in the return = Combo product, one piece = Main Product (owner). OTHER types exist under Main Product only. */
@@ -61,9 +63,12 @@ export function claimChoices(c: ClaimFacts, eligible: number): { area: string; t
         MISSING: many ? 'More than one products from combo were missing' : 'One of the products from combo was missing' }[c.issue];
   if (!type) throw new Error('"Something is missing" needs an order with more than one piece');
   const own = (c.note ?? '').trim();
-  const text = c.issue === 'OTHER'
+  const write = (own: string) => c.issue === 'OTHER'
     ? `Dear Seller Support Team,\n\nI have received a return for the mentioned order with this issue: ${type}.\n\n${own}\n\nI request you to investigate this case and provide appropriate compensation/reimbursement as per Flipkart's seller protection policy. I have attached photographs for your reference.\n\nThank you.`
-    : own ? SPF_TEXT[c.issue].replace(/\n\nThank you\.$/, `\n\nDetails: ${own}\n\nThank you.`) : SPF_TEXT[c.issue];
+    : own ? SPF_TEXT[c.issue].replace(/\n\nThank you\.$/, () => `\n\nDetails: ${own}\n\nThank you.`) : SPF_TEXT[c.issue];
+  // Flipkart takes 1000 characters: only the client's own note is ever shortened.
+  const over = write(own).length - MAX_DESCRIPTION;
+  const text = write(over > 0 ? own.slice(0, Math.max(0, own.length - over)).trim() : own);
   // Flipkart counts order quantity, the client counts pieces (a "X 3" pack is quantity 1 with 3 pieces).
   const qty = Math.max(1, Math.min(eligible, Math.ceil(c.pieces / Math.max(1, c.packQty))));
   return { area: combo ? 'Combo product' : 'Main Product', type, qty, text };

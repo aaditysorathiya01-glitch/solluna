@@ -385,10 +385,10 @@ export class SpfService implements OnModuleInit {
       filled.push({ field: 'Quantity affected', value: String(pick.qty) }, { field: 'Issue description', value: pick.text });
 
       await this.upload(page, labelInput, [label], 'shipping label');
-      await this.upload(page, page.locator('input[type="file"][id^="received-return"]:not(#received-return-shipping-label-uploader)').first(), photos, 'evidence');
+      await this.upload(page, page.locator('#received-return-evidence-uploader'), photos, 'evidence');
       filled.push({ field: 'Shipping label', value: `${Math.round(label.buffer.length / 1024)} KB` }, { field: 'Evidence', value: photos.map((p) => `${Math.round(p.buffer.length / 1024)} KB`).join(', ') });
       await snap('Filled');
-      const send = page.locator('button:has-text("Submit Claim")').last();
+      const send = page.locator('[data-testid="received-return-submit-btn"]');
       await send.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined);
       await snap('Filled, end of the form');
       const drawer = await page.evaluate(() => {
