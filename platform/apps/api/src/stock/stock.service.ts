@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
  * Stock (owner, 11 Dec 2026). Items come from the client's order files (P&L SKU → item mapping). The client enters the
  * opening stock once. Every day the bot balances it:
  *  • 1 PM IST: Flipkart Orders → To Dispatch, every order item there is taken out (once per order item).
- *  • 4 PM IST: Flipkart Returns → Important for today → Handed Over, every returned item is added back (once per return).
+ *  • 4 PM and 9 PM IST: Flipkart Returns → Important for today → Handed Over, every returned item is added back (once per return).
  * The browser only reads these two pages; nothing is clicked that changes an order or a return.
  */
 const ORDERS_URL = 'https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22pendingToDispatch%22%7D';
@@ -424,9 +424,9 @@ export class StockService implements OnModuleInit {
   private async tick(now = new Date()) {
     if (this.busy || !this.bot.configured) return;
     const h = istNow(now).getUTCHours();
-    const what = h === 13 ? 'orders' : h === 16 ? 'returns' : null;
+    const what = h === 13 ? 'orders' : h === 16 || h === 21 ? 'returns' : null; // 9 PM too: many returns are handed over after 4 PM (owner, 22 Dec 2026)
     if (!what) return;
-    const slot = `${istDay(now)}-${what}`;
+    const slot = `${istDay(now)}-${what}${h === 21 ? '-21' : ''}`;
     const orgs = await this.db.stockItem.findMany({ where: { openingSetAt: { not: null } }, distinct: ['organizationId'], select: { organizationId: true } });
     this.busy = true;
     try {

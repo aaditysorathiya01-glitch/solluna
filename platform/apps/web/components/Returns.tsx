@@ -31,14 +31,14 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl">Returns &amp; SPF</h1>
-          <p className="mt-1 max-w-2xl text-sm text-ink-3">Every Flipkart return handed over to you, checked daily at 4 PM. Flipkart can take a few hours to list a return, so a late one appears the next day.</p>
+          <p className="mt-1 max-w-2xl text-sm text-ink-3">Every Flipkart return handed over to you, checked daily at 4 PM and 9 PM. A return handed over later than that appears the next day.</p>
         </div>
         <p className="text-xs text-ink-3">Returns checked: {data.checkedAt ? new Date(data.checkedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: IST }) : 'not yet'}</p>
       </div>
 
       {data.returns.length > 0 && <input className="input max-w-sm" type="search" aria-label="Search returns" placeholder="Search item, SKU, order ID or tracking ID" value={q} onChange={(e) => setQ(e.target.value)} />}
 
-      {data.returns.length === 0 ? <Empty>No returns yet. They appear here after the daily 4 PM check.</Empty> : rows.length === 0 ? <Empty>No return matches this search.</Empty> : (
+      {data.returns.length === 0 ? <Empty>No returns yet. They appear here after the daily 4 PM and 9 PM checks.</Empty> : rows.length === 0 ? <Empty>No return matches this search.</Empty> : (
         <div className="space-y-4">
           {[...days.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([day, rs]) => {
             const items = new Map<string, { returns: number; units: number }>();

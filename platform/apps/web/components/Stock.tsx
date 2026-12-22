@@ -17,7 +17,7 @@ const REASONS: Record<'in' | 'out', [Reason, string][]> = {
 const KIND: Record<Move['kind'], string> = { ORDER_OUT: 'Flipkart order', RETURN_IN: 'Return received', ADJUST: 'Adjustment' };
 const when = (s: string) => new Date(s).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
-/** Client stock (owner, 11 Dec 2026): opening stock once, then Flipkart orders out at 1 PM and returns in at 4 PM daily. */
+/** Client stock (owner, 11 Dec 2026): opening stock once, then Flipkart orders out at 1 PM and returns in at 4 PM and 9 PM daily. */
 export function StockArea({ orgId }: { orgId?: string }) {
   const base = orgId ? `/ops/clients/${orgId}/stock` : '/stock';
   const { data, error, reload } = useApi<StockView>(base);
@@ -53,7 +53,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl">Stock</h1>
-          <p className="mt-1 max-w-2xl text-sm text-ink-3">Updated every day from Flipkart: orders ready to dispatch are taken out at 1 PM, and returns handed over to you are added back at 4 PM.</p>
+          <p className="mt-1 max-w-2xl text-sm text-ink-3">Updated every day from Flipkart: orders ready to dispatch are taken out at 1 PM, and returns handed over to you are added back at 4 PM and 9 PM.</p>
         </div>
         <div className="text-right text-xs text-ink-3">
           <p>Orders checked: {lastOrders ? when(lastOrders.at) : 'not yet'}</p>
