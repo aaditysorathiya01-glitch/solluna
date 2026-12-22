@@ -33,6 +33,17 @@ const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
 export interface ReturnInfo { orderId: string; tracking: string; returnId: string; type: string; reason: string; subReason: string; title: string; qty: number }
 export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string; at?: string; ret?: ReturnInfo }
 type Kind = 'ORDER_OUT' | 'RETURN_IN';
+type What = 'orders' | 'returns' | 'cancelled';
+const CANCEL_URL = 'https://seller.flipkart.com/index.html#dashboard/cancelled_orders';
+export interface CancelLine extends StockLine { status: string; reason: string }
+/** Orders → Cancellations: one line per cancelled order item, newest first. */
+export function parseCancelled(json: unknown): CancelLine[] {
+  const items = (json as { items?: { orderItems?: Record<string, unknown>[] }[] } | null)?.items ?? [];
+  return items.flatMap((x) => x.orderItems ?? []).filter((r) => r.orderItemId && r.sku).map((r) => ({
+    ref: String(r.orderItemId), sku: String(r.sku), qty: Number(r.quantity ?? 1) || 1, orderId: String(r.orderId ?? ''), at: `cancelled=${String(r.cancellationDate ?? '')}`,
+    status: String(r.status ?? ''), reason: String(r.cancelSubReason || r.cancelReason || ''),
+  }));
+}
 
 /**
  * Flipkart's "Order ID" shipment list: each shipment has shipmentOrderItems (order item ID + quantity) and, next to them,
@@ -443,17 +454,23 @@ export class StockService implements OnModuleInit {
   /** Staff: run now. `dry` reads Flipkart and returns the lines without changing stock. */
   async runNow(user: AuthUser, orgId: string, input: unknown) {
     await this.orgFor(user, orgId);
-    const d = parse(z.object({ what: z.enum(['orders', 'returns']), dry: z.boolean().default(false), tile: z.enum(['pendingToDispatch', 'pendingToAccept', 'pendingToPack']).optional() }), input);
+    const d = parse(z.object({ what: z.enum(['orders', 'returns', 'cancelled']), dry: z.boolean().default(false), tile: z.enum(['pendingToDispatch', 'pendingToAccept', 'pendingToPack']).optional() }), input);
     if (!this.bot.configured) throw new BadRequestException('Portal bot is not configured');
     return this.run(orgId, d.what, `manual-${Date.now()}`, d.dry, d.dry ? d.tile : undefined);
   }
 
-  private async run(orgId: string, what: 'orders' | 'returns', slot: string, dry = false, tile = 'pendingToDispatch') {
+  private async run(orgId: string, what: What, slot: string, dry = false, tile = 'pendingToDispatch') {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND_RUN, status: 'RUNNING', input: { what, slot, dry } } });
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);
+      if (what === 'cancelled') {
+        const { lines, info } = await this.readCancelled(page);
+        const applied = dry ? 0 : await this.applyCancelled(orgId, lines);
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, info }, filled: lines.slice(0, 500) as unknown as Prisma.InputJsonValue } });
+        return { found: lines.length, applied, lines };
+      }
       const lines = what === 'orders' ? await this.readOrders(page, tile) : await this.readReturns(page);
       const applied = dry ? 0 : await this.apply(orgId, what === 'orders' ? 'ORDER_OUT' : 'RETURN_IN', lines);
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
@@ -517,6 +534,21 @@ export class StockService implements OnModuleInit {
     if (!lines.length) { const t = JSON.stringify(lists[0]); const i = t.indexOf('shipmentOrderItems'); throw new Error(`Flipkart shows ${count} order(s) to dispatch, but no order items with a SKU were found: ${t.slice(i, i + 1200)}`); }
     return lines;
   }
+
+  /** Orders → Cancellations (read only). The page's own list request, with more orders per page. */
+  private async readCancelled(page: Page): Promise<{ lines: CancelLine[]; info: string }> {
+    const got: { url: string; json: unknown }[] = [];
+    await page.route('**/napi/cancelled_orders/fetchV2**', (route: Route) => route.continue({ url: route.request().url().replace(/page_size=\d+/, 'page_size=100') }));
+    page.on('response', (r) => { if (r.url().includes('/napi/cancelled_orders/fetchV2')) void r.json().then((json) => { got.push({ url: r.url(), json }); }, () => undefined); });
+    await page.goto('about:blank').catch(() => undefined);
+    await page.goto(CANCEL_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    for (let i = 0; i < 80 && !got.length; i++) await page.waitForTimeout(500);
+    if (!got.length) throw new Error('Flipkart cancelled orders page did not load its list');
+    const { items: _items, ...rest } = (got[0].json ?? {}) as Record<string, unknown>;
+    return { lines: parseCancelled(got[0].json), info: `${decodeURIComponent(got[0].url)} ${JSON.stringify(rest).slice(0, 1500)}` };
+  }
+
+  private async applyCancelled(_orgId: string, _lines: CancelLine[]) { return 0; }
 
   /** Returns → Important for today → Handed Over (state=delivered), eKart non-large and large (read only). */
   private async readReturns(page: Page): Promise<StockLine[]> {
