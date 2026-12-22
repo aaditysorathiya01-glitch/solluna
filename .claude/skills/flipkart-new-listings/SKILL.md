@@ -623,3 +623,13 @@ At task end, report:
 - Client actions and SOLLUNA next actions.
 
 A listing is complete only when the catalog product and seller listing have been verified at the appropriate status in Seller Hub. An FSN alone is not proof that the seller's product is available for sale.
+
+## Fast copies of a listing already on Flipkart
+
+Use when the owner asks for several more listings of a product that already has an accepted Flipkart listing (for example "KOTONS XXL 40X1 jaisi 20 listing banao").
+
+1. Tool: `copy_flipkart_listing` with the source SKU and the count (max 50). If the pack or size is not clear, ask which SKU first.
+2. Each copy keeps the source's details, price, stock and photos. Only the SKU (next number), model name and description are new.
+3. The bot reads every draft back before Send to QC. A copy Flipkart does not keep completely is not sent.
+4. If Flipkart says the product is a duplicate, report the FSN to the owner. Do not reword and resend.
+5. Sent to QC is not live. Results are read at 10 AM and 6 PM IST; tell the client a listing is live only after that.
