@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { BarcodeScanner } from './BarcodeScanner';
+import { PhotoCamera } from './PhotoCamera';
 import { compressPhoto, uploadFile } from './Chat';
 import { Empty, Flash, dt, errText, human, useApi, type FlashMsg } from './ui';
 
@@ -24,6 +25,7 @@ const CLAIM: Record<string, [string, string]> = {
   PROCESSING: ['Processing at Flipkart', 'bg-moon/10 text-moon'], SELLER_PENDING: ['Flipkart needs details', 'bg-amber-50 text-amber-800'],
   APPROVED: ['Approved', 'bg-emerald-50 text-emerald-800'], REJECTED: ['Not approved', 'bg-red-50 text-red-800'], CLOSED: ['Closed', 'bg-ink/5 text-ink-2'], FAILED: ['Not raised', 'bg-red-50 text-red-800'],
 };
+const CameraIcon = () => <svg aria-hidden width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8h3l1.6-2.5h6.8L17 8h3a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 4 8Z" /><circle cx="12" cy="13" r="3.4" /></svg>;
 const ClaimChip = ({ s }: { s: string }) => <span className={`chip whitespace-nowrap ${CLAIM[s]?.[1] ?? 'bg-ink/5 text-ink-2'}`}>{CLAIM[s]?.[0] ?? human(s)}</span>;
 const working = (c: Claim) => ['QUEUED', 'RUNNING', 'CONFIRMING'].includes(c.status);
 const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -78,7 +80,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
         <div className="flex max-w-md items-center gap-2">
           <input className="input min-w-0 flex-1" type="search" aria-label="Search returns" placeholder="Search item, SKU, order ID or tracking ID" value={q} onChange={(e) => setQ(e.target.value)} />
           <button type="button" className="btn-ghost shrink-0 px-3" aria-label="Scan tracking barcode" title="Scan tracking barcode" onClick={() => setScanning(true)}>
-            <svg aria-hidden width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8h3l1.6-2.5h6.8L17 8h3a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 4 8Z" /><circle cx="12" cy="13" r="3.4" /></svg>
+            <CameraIcon />
           </button>
         </div>
       )}
@@ -170,6 +172,7 @@ function ClaimResults({ claims }: { claims: Claim[] | null }) {
 
 function Photos({ label, hint, max, files, onChange }: { label: string; hint: string; max: number; files: File[]; onChange: (f: File[]) => void }) {
   const [urls, setUrls] = useState<string[]>([]);
+  const [camera, setCamera] = useState(false);
   useEffect(() => { const u = files.map((f) => URL.createObjectURL(f)); setUrls(u); return () => u.forEach((x) => URL.revokeObjectURL(x)); }, [files]);
   return (
     <div>
@@ -184,11 +187,15 @@ function Photos({ label, hint, max, files, onChange }: { label: string; hint: st
           </div>
         ))}
         {files.length < max && (
+          <button type="button" aria-label={`Take ${label.toLowerCase()} with camera`} onClick={() => setCamera(true)} className="flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-lg border border-ink bg-ink text-center text-xs font-semibold text-white"><CameraIcon />Camera</button>
+        )}
+        {files.length < max && (
           <label className="flex h-20 w-20 cursor-pointer items-center justify-center rounded-lg border border-dashed border-ink/30 text-center text-xs text-ink-2 focus-within:ring-2 focus-within:ring-sun">
-            Add photo<input type="file" accept="image/jpeg,image/png,image/webp" multiple={max > 1} className="sr-only" onChange={(e) => { const add = Array.from(e.target.files ?? []); e.target.value = ''; onChange([...files, ...add].slice(0, max)); }} />
+            Gallery<input type="file" accept="image/jpeg,image/png,image/webp" multiple={max > 1} className="sr-only" onChange={(e) => { const add = Array.from(e.target.files ?? []); e.target.value = ''; onChange([...files, ...add].slice(0, max)); }} />
           </label>
         )}
       </div>
+      {camera && <PhotoCamera title={label} room={max - files.length} onPhoto={(f) => onChange([...files, f].slice(0, max))} onClose={() => setCamera(false)} />}
     </div>
   );
 }

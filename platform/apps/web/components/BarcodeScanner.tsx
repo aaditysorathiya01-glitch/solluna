@@ -11,12 +11,12 @@ export function knownCode(text: string, known: string[]): string | null {
   return known.find((k) => compactCode(k) === t) ?? known.find((k) => compactCode(k).length >= 10 && t.includes(compactCode(k))) ?? null;
 }
 
-const cameraError = (e: unknown) => {
+export const cameraError = (e: unknown, instead = 'Type the tracking ID instead.') => {
   const n = (e as { name?: string } | null)?.name;
-  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Camera permission is off. Allow the camera for this website in your browser settings, then open the scanner again.';
-  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No camera was found on this device. Type the tracking ID instead.';
-  if (n === 'NotReadableError') return 'The camera is being used by another app. Close it and open the scanner again.';
-  return 'The scanner could not start. Type the tracking ID instead.';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Camera permission is off. Allow the camera for this website in your browser settings, then try again.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return `No camera was found on this device. ${instead}`;
+  if (n === 'NotReadableError') return 'The camera is being used by another app. Close it and try again.';
+  return `The camera could not start. ${instead}`;
 };
 
 /**
