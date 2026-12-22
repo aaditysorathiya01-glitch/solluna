@@ -504,6 +504,22 @@ export class PortalBotService {
     throw new Error('Flipkart sign-in: the page did not open after the OTP');
   }
 
+  /** Straight to one Seller Hub page: when already signed in as this client's seller the home page is skipped (saves about 8 s). */
+  async flipkartAt(page: Page, orgId: string, url: string) {
+    await page.goto(url, { waitUntil: 'commit', timeout: 45_000 });
+    const seller = page.locator('#trigger-single-select').first();
+    const login = page.locator('button:has-text("Login"), input[name=username]').first();
+    await seller.or(login).first().waitFor({ timeout: 25_000 }).catch(() => undefined);
+    if (page.url().includes('#dashboard') && !page.url().includes('referral_url') && await seller.isVisible().catch(() => false)) {
+      let current = '';
+      for (let i = 0; i < 20 && !current; i++) { current = (await seller.innerText({ timeout: 1000 }).catch(() => '')).trim(); if (!current) await page.waitForTimeout(200); }
+      if (current && matchSeller(await this.flipkartSellerNames(orgId), [current])) return;
+    }
+    await this.flipkartLogin(page, orgId);
+    await page.goto('about:blank').catch(() => undefined);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  }
+
   private async currentFlipkartSeller(page: Page) {
     return ((await page.locator('#trigger-single-select').first().innerText({ timeout: 15_000 }).catch(() => '')) ?? '').trim();
   }
