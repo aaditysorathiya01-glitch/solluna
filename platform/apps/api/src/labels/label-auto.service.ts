@@ -37,6 +37,24 @@ const SettingSchema = z.object({
 const MAX_CHECKS = 8;
 const istNow = () => new Date(Date.now() + 330 * 60_000);
 const istDay = () => istNow().toISOString().slice(0, 10);
+export interface PackageIssue { orderId: string; text: string; pkg: { length: string; breadth: string; height: string; weight: string } | null }
+
+/** Check Issues text → per order, the size and dead weight Flipkart says are correct (null when it does not say). */
+export function parsePackageIssues(text: string, orderIds: string[]): PackageIssue[] {
+  const out = new Map<string, PackageIssue>();
+  for (const part of text.split(/(?=\bOD\d{12,})/)) {
+    const orderId = /^OD\d{12,}/.exec(part)?.[0];
+    if (!orderId || !orderIds.includes(orderId) || !/error|incorrect|correct /i.test(part)) continue;
+    const t = part.slice(orderId.length).replace(/\s+/g, ' ').trim();
+    const dim = /L:\s*([\d.]+)\s*cm,?\s*B:\s*([\d.]+)\s*cm,?\s*H:\s*([\d.]+)\s*cm/i.exec(t);
+    const kg = /dead\s*weight is\s*([\d.]+)\s*kg/i.exec(t);
+    const ok = dim && kg && [dim[1], dim[2], dim[3], kg[1]].every((v) => Number(v) > 0);
+    const start = t.search(/error/i);
+    out.set(orderId, { orderId, text: (start >= 0 ? t.slice(start) : t).slice(0, 400), pkg: ok ? { length: dim[1], breadth: dim[2], height: dim[3], weight: kg[1] } : null });
+  }
+  return [...out.values()];
+}
+
 type Step = 'ACCEPT' | 'PRINT' | 'RTD' | 'CHECK' | 'CROP' | 'DONE';
 interface LogLine { at: string; step: string; note: string }
 
@@ -199,6 +217,10 @@ export class LabelAutoService implements OnModuleInit {
         // Owner, 15 Dec 2026: "Missing Package Details" → fill 13 × 13 × 13 cm, 0.4 kg and save, then accept as usual.
         const fixed = await this.fillMissingPackages(page, note).catch((e) => { note('ACCEPT', `Package details not filled: ${(e as Error).message.split('\n')[0].slice(0, 150)}`); return 0; });
         if (fixed) await shot(`Package details filled on ${fixed} order(s)`);
+        // Owner, 22 Dec 2026: Flipkart refused an order because of its size / weight → Check Issues names the right values; enter those and accept.
+        const issues = await this.fixRejected(page, lines.map((l) => l.orderId).filter((x): x is string => Boolean(x)), note, run.dry, run.organizationId)
+          .catch((e) => { note('ACCEPT', `Check Issues not handled: ${(e as Error).message.split('\n')[0].slice(0, 200)}`); return 0; });
+        if (issues) await shot(`Flipkart's size and weight entered on ${issues} order(s)`);
         // Orders Flipkart still will not let us accept: their checkbox is disabled. Leave them for the owner and go on.
         const enabled = await page.locator('tbody input[type="checkbox"]:not(:disabled)').count().catch(() => 1);
         if (!enabled) {
@@ -216,7 +238,8 @@ export class LabelAutoService implements OnModuleInit {
         note('ACCEPT', `Accepted ${lines.length} order item(s)`);
         // Owner, 20 Dec 2026: new orders keep arriving all morning. Confirm To Accept once, then go on to printing;
         // orders that arrive later are accepted on the next daily run instead of holding today's labels back.
-        if (run.checks >= 1) { await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); }
+        // Orders corrected from Check Issues get one more look, so a second refusal is seen before printing.
+        if (run.checks >= 2 || (run.checks >= 1 && !issues)) { await save({ step: 'PRINT', status: 'WAITING', checks: 0, nextAt: new Date() }); }
         else await later('ACCEPT', run.checks + 1); // reopen once to confirm To Accept is empty
         await this.audit.log({ action: 'labels.bot_accept', entity: 'LabelAutoRun', entityId: id, organizationId: run.organizationId, after: { orderItems: lines.map((l) => l.ref) } });
         await this.db.labelAutoRun.update({ where: { id }, data: { accepted: run.accepted + lines.length } });
@@ -418,6 +441,60 @@ export class LabelAutoService implements OnModuleInit {
       if (!ok) throw new Error('Flipkart still shows Missing Package Details after Edit and the issue form');
       done++;
       note('ACCEPT', `Package details filled: ${p.length}×${p.breadth}×${p.height} cm, ${p.weight} kg`);
+    }
+    return done;
+  }
+
+  /**
+   * "N order couldn't be accepted previously" → Check Issues lists each order with Flipkart's correct size and weight.
+   * For orders still in To Accept: Edit → those values → Save Details. Values Flipkart does not state are never guessed.
+   */
+  private async fixRejected(page: Page, orderIds: string[], note: (step: Step, msg: string) => void, dry: boolean, orgId: string): Promise<number> {
+    const open = page.getByRole('button', { name: /^\s*check issues\s*$/i }).first();
+    if (!(await open.isVisible({ timeout: 3000 }).catch(() => false))) return 0;
+    await open.click({ timeout: 10_000 });
+    let found: PackageIssue[] = [];
+    for (let k = 0; k < 10; k++) {
+      await page.waitForTimeout(1000);
+      found = parsePackageIssues(await page.evaluate(() => document.body.innerText), orderIds);
+      if (found.length) break;
+    }
+    await page.locator('#error-drawer-button').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 5000 }).catch(() => undefined);
+    await page.waitForTimeout(1000);
+    let done = 0;
+    for (const f of found) {
+      const d = f.pkg;
+      const row = page.locator(`tr:has-text("${f.orderId}"), [role="row"]:has-text("${f.orderId}")`).last();
+      const has = (await row.count()) ? (await row.innerText().catch(() => '')).replace(/\s+/g, '') : '';
+      if (!d || has.includes(`${d.length}-${d.breadth}-${d.height}cm${d.weight}kg`)) {
+        note('ACCEPT', `${f.orderId}: Flipkart issue: ${f.text.slice(0, 200)}`);
+        await this.alert(orgId, `Daily labels: Flipkart did not accept order ${f.orderId}: "${f.text.slice(0, 300)}". ${d ? 'The size and weight Flipkart asked for are already entered.' : 'It does not name a size and weight, so the bot changed nothing.'} Please check it on Seller Hub.`);
+        continue;
+      }
+      if (dry) { note('ACCEPT', `DRY: would enter ${d.length}×${d.breadth}×${d.height} cm, ${d.weight} kg on ${f.orderId}`); continue; }
+      try {
+        if (!(await row.count())) throw new Error('order row not found');
+        await row.getByText(/^\s*edit\s*$/i).first().click({ timeout: 10_000 });
+        const save = page.getByRole('button', { name: /^\s*save details\s*$/i }).last();
+        await save.waitFor({ timeout: 10_000 });
+        for (const [label, v] of [['Length', d.length], ['Breadth', d.breadth], ['Height', d.height], ['Weight', d.weight]] as const) {
+          // The box under "Length (in cm)", "Weight (in kg)" …
+          const box = page.locator(`xpath=(//*[starts-with(normalize-space(text()),"${label} (in")])[last()]/following::input[1]`);
+          await box.fill(v, { timeout: 8000 });
+          if ((await box.inputValue()) !== v) throw new Error(`${label} did not take ${v}`);
+        }
+        await save.click({ timeout: 10_000 });
+        await save.waitFor({ state: 'hidden', timeout: 15_000 });
+        await page.waitForTimeout(2500);
+        done++;
+        note('ACCEPT', `${f.orderId}: Flipkart's size and weight entered: ${d.length}×${d.breadth}×${d.height} cm, ${d.weight} kg`);
+        await this.audit.log({ action: 'labels.bot_package_fix', entity: 'LabelAutoRun', organizationId: orgId, after: { orderId: f.orderId, ...d } });
+      } catch (e) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        const why = (e as Error).message.split('\n')[0].slice(0, 150);
+        note('ACCEPT', `${f.orderId}: could not enter Flipkart's size and weight: ${why}`);
+        await this.alert(orgId, `Daily labels: order ${f.orderId} needs ${d.length}×${d.breadth}×${d.height} cm, ${d.weight} kg (Flipkart, Check Issues), but the bot could not enter it (${why}). Please enter it on Seller Hub.`);
+      }
     }
     return done;
   }

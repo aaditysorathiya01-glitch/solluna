@@ -472,21 +472,26 @@ export class PortalBotService {
 
   /** New Flipkart sign-in form: the code goes in one box or in one box per digit; some versions submit by themselves. */
   private async flipkartOtpForm(page: Page, started: Date, picker: ReturnType<Page['locator']>) {
-    const otp = page.locator('input[autocomplete="one-time-code"], input[maxlength="1"], input[placeholder*="OTP" i], input[name*="otp" i], input[type=tel]').filter({ visible: true });
+    // "Enter OTP sent to o*s@…" → one box per digit → "Continue to login" (seen 22 Dec 2026).
+    const otp = page.locator('xpath=//*[contains(text(),"Enter OTP")]/following::input[1]').first();
     let seen = false;
     for (let k = 0; k < 25 && !seen; k++) {
       if (await picker.isVisible().catch(() => false) || page.url().includes('#dashboard')) return;
-      seen = await otp.first().isVisible().catch(() => false);
+      seen = await otp.isVisible().catch(() => false);
       if (!seen) await page.waitForTimeout(1000);
     }
     if (!seen) throw new Error('Flipkart sign-in: no OTP box after Continue');
     const code = await this.mail.waitForOtp('FLIPKART', started);
     if (!code) throw new Error('Flipkart asked for an OTP but none reached the ops mailbox in 2 minutes');
-    if (await otp.count() >= code.length) for (let i = 0; i < code.length; i++) await otp.nth(i).fill(code[i]);
-    else await otp.first().fill(code);
-    await page.waitForTimeout(2000);
-    const go = page.getByRole('button', { name: /^\s*(verify|verify otp|login|log in|submit|continue|access)\s*$/i }).filter({ visible: true }).last();
-    if (!page.url().includes('#dashboard') && !(await picker.isVisible().catch(() => false)) && await go.isEnabled({ timeout: 2000 }).catch(() => false)) await go.click({ timeout: 10_000 }).catch(() => undefined);
+    await otp.click({ timeout: 10_000 });
+    await page.keyboard.type(code, { delay: 150 }); // the boxes move on by themselves
+    const go = page.getByRole('button', { name: /^\s*continue to login\s*$/i }).first();
+    for (let k = 0; k < 45; k++) {
+      if (await picker.isVisible().catch(() => false) || page.url().includes('#dashboard')) return;
+      if (k % 10 === 1 && await go.isEnabled({ timeout: 1000 }).catch(() => false)) await go.click({ timeout: 5000 }).catch(() => undefined);
+      await page.waitForTimeout(1000);
+    }
+    throw new Error('Flipkart sign-in: the page did not open after the OTP');
   }
 
   private async currentFlipkartSeller(page: Page) {
