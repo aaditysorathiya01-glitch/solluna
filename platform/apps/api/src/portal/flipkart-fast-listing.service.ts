@@ -120,7 +120,7 @@ export class FlipkartFastListingService {
       });
       const saved = page.waitForResponse((r) => r.url().includes('createProductV2/updatePartial'), { timeout: 45_000 }).catch(() => null);
       await fillRow(page, skuRow, b.sku);
-      await page.keyboard.press('Tab').catch(() => undefined);
+      await openTab(page, 'tab_product_images').catch(() => undefined); // Flipkart saves when the tab changes
       const ans = await saved; lap('saved');
       if (!ans || !swapped) throw new Error('The page did not save the draft');
       await page.waitForTimeout(2500);
