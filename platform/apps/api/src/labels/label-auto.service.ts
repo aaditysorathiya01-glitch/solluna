@@ -105,9 +105,11 @@ export class LabelAutoService implements OnModuleInit {
     await this.access.assertOrg(user, orgId);
     const day = istDay();
     await this.db.labelAutoRun.deleteMany({ where: { organizationId: orgId, day, dry: true } });
+    // A finished run asked for again starts from To Accept (labels already printed are never printed again).
+    const past = await this.db.labelAutoRun.findUnique({ where: { organizationId_day_dry: { organizationId: orgId, day, dry: false } }, select: { step: true } });
     const row = dry
       ? await this.db.labelAutoRun.create({ data: { organizationId: orgId, day, dry: true } })
-      : await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: orgId, day, dry: false } }, create: { organizationId: orgId, day }, update: { status: 'WAITING', nextAt: new Date(), error: null, checks: 0, ...(reprint ? { step: 'PRINT', pdfKeys: [] } : {}) } });
+      : await this.db.labelAutoRun.upsert({ where: { organizationId_day_dry: { organizationId: orgId, day, dry: false } }, create: { organizationId: orgId, day }, update: { status: 'WAITING', nextAt: new Date(), error: null, checks: 0, ...(reprint ? { step: 'PRINT', pdfKeys: [] } : past?.step === 'DONE' ? { step: 'ACCEPT' } : {}) } });
     await this.audit.log({ actor: user, action: 'labels.auto_run_now', entity: 'LabelAutoRun', entityId: row.id, organizationId: orgId, after: { dry, reprint } });
     setImmediate(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)));
     return { id: row.id };
@@ -450,7 +452,7 @@ export class LabelAutoService implements OnModuleInit {
    * For orders still in To Accept: Edit → those values → Save Details. Values Flipkart does not state are never guessed.
    */
   private async fixRejected(page: Page, orderIds: string[], note: (step: Step, msg: string) => void, dry: boolean, orgId: string): Promise<number> {
-    const open = page.getByRole('button', { name: /^\s*check issues\s*$/i }).first();
+    const open = page.locator('button:has-text("Check Issues")').first() /* its accessible name also holds the icon's title */;
     if (!(await open.isVisible({ timeout: 3000 }).catch(() => false))) return 0;
     await open.click({ timeout: 10_000 });
     let found: PackageIssue[] = [];
@@ -474,12 +476,11 @@ export class LabelAutoService implements OnModuleInit {
       if (dry) { note('ACCEPT', `DRY: would enter ${d.length}×${d.breadth}×${d.height} cm, ${d.weight} kg on ${f.orderId}`); continue; }
       try {
         if (!(await row.count())) throw new Error('order row not found');
-        await row.getByText(/^\s*edit\s*$/i).first().click({ timeout: 10_000 });
-        const save = page.getByRole('button', { name: /^\s*save details\s*$/i }).last();
+        await row.locator('button:has-text("Edit")').first().click({ timeout: 10_000 });
+        const save = page.locator('button:has-text("Save Details")').last();
         await save.waitFor({ timeout: 10_000 });
         for (const [label, v] of [['Length', d.length], ['Breadth', d.breadth], ['Height', d.height], ['Weight', d.weight]] as const) {
-          // The box under "Length (in cm)", "Weight (in kg)" …
-          const box = page.locator(`xpath=(//*[starts-with(normalize-space(text()),"${label} (in")])[last()]/following::input[1]`);
+          const box = page.getByPlaceholder(`Enter ${label.toLowerCase()}`).last(); // "Enter length" … (22 Dec 2026)
           await box.fill(v, { timeout: 8000 });
           if ((await box.inputValue()) !== v) throw new Error(`${label} did not take ${v}`);
         }
