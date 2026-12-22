@@ -222,7 +222,7 @@ function ClaimForm({ ret, orgId, url, otherTypes, onClose, onDone }: { ret: Ret;
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 sm:items-center sm:p-4" onClick={() => { if (!busy) onClose(); }}>
+    <div className="fixed inset-0 z-50 !mt-0 flex items-end justify-center bg-ink/40 sm:items-center sm:p-4" onClick={() => { if (!busy) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-label="SPF claim" className="card max-h-[92vh] w-full max-w-lg space-y-4 overflow-y-auto p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div><h2 className="font-display text-2xl">SPF claim</h2><p className="text-sm text-ink-2">{ret.item} · {plural(ret.units, 'piece')}</p><p className="text-xs text-ink-3">{ret.orderId} · {ret.tracking}</p></div>

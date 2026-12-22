@@ -80,7 +80,7 @@ export function BarcodeScanner({ known, onFound, onClose }: { known: string[]; o
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-3" onClick={onClose}>
+    <div className="fixed inset-0 !mt-0 z-50 flex items-center justify-center bg-ink/70 p-3" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Scan tracking barcode" className="card w-full max-w-lg space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-display text-xl">Scan tracking barcode</h2>
