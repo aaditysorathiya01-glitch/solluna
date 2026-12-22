@@ -493,7 +493,9 @@ export class StockService implements OnModuleInit {
   private async readReturns(page: Page): Promise<StockLine[]> {
     const lists: unknown[] = [];
     let errors = 0;
-    const from = istDay(new Date(Date.now() - 86_400_000)); // yesterday too: returns handed over after 4 PM count the next day
+    // The last 5 days, not only today: Flipkart moves packages to Handed Over hours later, and a missed day is caught up.
+    // Each return counts once (unique ref), and those that came before the opening stock are not counted.
+    const from = istDay(new Date(Date.now() - 5 * 86_400_000));
     await page.route('**/napi/graphql**', async (route: Route) => {
       const req = route.request();
       const body = req.postData() ?? '';
