@@ -145,8 +145,8 @@ export class FlipkartMappingService implements OnModuleInit {
   }
 
   /** Recent runs for Admin → Portal bot (screenshots only in the single-run view). */
-  async list() {
-    const runs = await this.db.portalRun.findMany({ orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, organizationId: true, requestId: true, kind: true, status: true, input: true, missing: true, error: true, listingRef: true, createdAt: true, updatedAt: true } });
+  async list(f: { organizationId?: string; kind?: string } = {}) {
+    const runs = await this.db.portalRun.findMany({ where: { ...(f.organizationId ? { organizationId: String(f.organizationId) } : {}), ...(f.kind ? { kind: String(f.kind) } : {}) }, orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, organizationId: true, requestId: true, kind: true, status: true, input: true, missing: true, error: true, listingRef: true, createdAt: true, updatedAt: true } });
     const orgs = await this.db.organization.findMany({ where: { id: { in: [...new Set(runs.map((r) => r.organizationId))] } }, select: { id: true, legalName: true, brandName: true } });
     return runs.map((r) => ({ ...r, client: orgs.find((o) => o.id === r.organizationId)?.brandName ?? orgs.find((o) => o.id === r.organizationId)?.legalName ?? r.organizationId }));
   }

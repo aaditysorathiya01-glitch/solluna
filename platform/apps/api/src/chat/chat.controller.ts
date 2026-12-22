@@ -121,7 +121,7 @@ export class AdminClientsController {
   @Post('portal-bot/amazon-case-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') amazonCaseTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<AmazonTicketService['test']>[1]) { return this.amzTicket.test(u, b); }
   @Post('portal-bot/ticket-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') ticketTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartTicketService['test']>[1]) { return this.fkTicket.test(u, b); }
   @Post('portal-bot/brand-approval-test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') brandTest(@CurrentUser() u: AuthUser, @Body() b: Parameters<FlipkartBrandApprovalService['test']>[1]) { return this.fkBrand.test(u, b); }
-  @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs() { return this.fkMap.list(); }
+  @Get('portal-bot/runs') @StaffOnly('SUPER_ADMIN') runs(@Query('organizationId') organizationId?: string, @Query('kind') kind?: string) { return this.fkMap.list({ organizationId, kind }); }
   @Get('portal-bot/runs/:id') @StaffOnly('SUPER_ADMIN') run(@Param('id') id: string) { return this.fkMap.get(id); }
   @Post('portal-bot/mapping/:requestId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') prepareMapping(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string, @Query('review') review?: string) { return this.fkMap.prepare(u, requestId, review === '1'); }
   @Post('portal-bot/runs/:id/sent-by-hand') @HttpCode(200) @StaffOnly('SUPER_ADMIN') sentByHand(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkListing.sentByHand(u, id); }

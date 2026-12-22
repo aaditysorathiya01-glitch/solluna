@@ -238,8 +238,9 @@ export class PortalBotService {
       for (const s of d.steps) {
         if ('capture' in s) {
           const re = new RegExp(s.capture, 'i');
-          ctx.on('request', (q) => { if (re.test(q.url())) captured.push(`> ${q.method()} ${q.url().slice(0, 300)} ${(q.postData() ?? '').slice(0, 1500)}`); });
-          ctx.on('response', (r) => { if (re.test(r.url())) void r.text().then((t) => captured.push(`< ${r.status()} ${r.url().slice(0, 200)} ${t.slice(0, 1500)}`), () => captured.push(`< ${r.status()} ${r.url().slice(0, 200)} (no body)`)); });
+          const cap = (u: string) => (/napi\/(createProductV2|listing)\//.test(u) ? 40_000 : 1500); // listing drafts are long; everything else stays short
+          ctx.on('request', (q) => { if (re.test(q.url())) captured.push(`> ${q.method()} ${q.url().slice(0, 300)} ${(q.postData() ?? '').slice(0, cap(q.url()))}`); });
+          ctx.on('response', (r) => { if (re.test(r.url())) void r.text().then((t) => captured.push(`< ${r.status()} ${r.url().slice(0, 200)} ${t.slice(0, cap(r.url()))}`), () => captured.push(`< ${r.status()} ${r.url().slice(0, 200)} (no body)`)); });
           continue;
         }
         const label = JSON.stringify('fill' in s && ('secret' in s || 'otp' in s) ? { ...s, value: undefined } : s).slice(0, 200);
