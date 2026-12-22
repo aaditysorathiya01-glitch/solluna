@@ -98,8 +98,12 @@ export class FlipkartFastListingService {
       await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
       await page.waitForTimeout(3000); await this.bot.dismissPopups(page);
       draftUrl = page.url(); lap('draft open');
-      await openTab(page, 'tab_selling_info');
-      const skuRow = (await readRows(page, 'tab_selling_info')).find((r) => /^seller sku/i.test(r.label));
+      let skuRow: Awaited<ReturnType<typeof readRows>>[number] | undefined;
+      for (let i = 0; i < 15 && !skuRow; i++) { // the fields load after the tabs
+        await openTab(page, 'tab_selling_info').catch(() => undefined);
+        skuRow = (await readRows(page, 'tab_selling_info').catch(() => [])).find((r) => /^seller sku/i.test(r.label));
+        if (!skuRow) await page.waitForTimeout(2000);
+      }
       if (!skuRow) throw new Error('No Seller SKU field on the draft');
       const c = FlipkartFastListingService.copyOf(src, b.sku, b.modelName, b.description);
       let swapped = 0;
@@ -123,7 +127,8 @@ export class FlipkartFastListingService {
       await page.unroute('**/napi/createProductV2/updatePartial**').catch(() => undefined);
       await page.goto('about:blank'); await page.goto(draftUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
       await page.locator('button[id$="tab_selling_info"]').first().waitFor({ timeout: 45_000 });
-      await page.waitForTimeout(3000); await this.bot.dismissPopups(page); lap('reopened');
+      for (let i = 0; i < 15; i++) { await page.waitForTimeout(2000); if ((await readRows(page, 'tab_selling_info').catch(() => [])).length) break; await openTab(page, 'tab_selling_info').catch(() => undefined); }
+      await this.bot.dismissPopups(page); lap('reopened');
       for (const tab of FK_TABS) { await openTab(page, tab); for (const r of await readRows(page, tab)) filled.push({ field: `${r.label}${r.required ? '*' : ''}`, value: r.value ?? '' }); await snap(tab); }
       await openTab(page, 'tab_product_images').catch(() => undefined); await page.waitForTimeout(2500); await snap('Images'); lap('read back');
       filled.push({ field: 'Send to QC', value: await page.getByRole('button', { name: /send to qc/i }).first().isDisabled().then((x) => (x ? 'grey' : 'ready'), () => 'not found') });
