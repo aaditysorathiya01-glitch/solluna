@@ -6,6 +6,7 @@ import { FlipkartMappingService } from '../portal/flipkart-mapping.service';
 import { FlipkartReportsService } from '../portal/flipkart-reports.service';
 import { AmazonReportsService } from '../portal/amazon-reports.service';
 import { FlipkartListingService } from '../portal/flipkart-listing.service';
+import { FlipkartFastListingService } from '../portal/flipkart-fast-listing.service';
 import { TestClientPurgeService } from '../admin/test-client-purge.service';
 import { BadRequestException, Body, Controller, Get, HttpCode, MessageEvent, Param, Patch, Post, Query, Sse } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
@@ -93,7 +94,7 @@ export class OpsChatController {
 @Controller('admin')
 @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER')
 export class AdminClientsController {
-  constructor(private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService, private readonly amzTicket: AmazonTicketService, private readonly fkBrand: FlipkartBrandApprovalService) {}
+  constructor(private readonly fast: FlipkartFastListingService, private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService, private readonly amzTicket: AmazonTicketService, private readonly fkBrand: FlipkartBrandApprovalService) {}
 
   /** Portal bot probe (super admin): run a few steps in Seller Hub / Seller Central and get screenshots back. */
   @Post('portal-bot/probe') @HttpCode(200) @StaffOnly('SUPER_ADMIN') probe(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.bot.startProbe(u, body); }
@@ -128,6 +129,7 @@ export class AdminClientsController {
   @Post('portal-bot/runs/:id/approve') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async approveRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { const k = (await this.fkMap.get(id)).kind; if (k === 'FLIPKART_BRAND_APPROVAL') throw new BadRequestException('Brand approval runs are not approved here (dry runs never submit)'); return k === 'AMAZON_TICKET' ? this.amzTicket.approve(u, id) : k === 'FLIPKART_TICKET' ? this.fkTicket.approve(u, id) : k === 'FLIPKART_NEW_LISTING' ? this.fkListing.approve(u, id) : this.fkMap.approve(u, id); }
   @Post('portal-bot/runs/:id/confirm') @HttpCode(200) @StaffOnly('SUPER_ADMIN') confirmRun(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.confirm(u, id); }
   @Post('portal-bot/runs/:id/check-live') @HttpCode(200) @StaffOnly('SUPER_ADMIN') checkLive(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.fkMap.checkLive(u, [id]); }
+  @Post('portal-bot/fast-listing/try') @HttpCode(200) @StaffOnly('SUPER_ADMIN') fastTry(@CurrentUser() u: AuthUser, @Body() b: Record<string, string>) { return this.fast.tryCopy(u, b); }
   @Post('portal-bot/new-listing/:requestId/sku') @HttpCode(200) @StaffOnly('SUPER_ADMIN') listingSku(@CurrentUser() u: AuthUser, @Param('requestId') requestId: string, @Body() b: { sku?: string }) { return this.fkListing.setSku(u, requestId, String(b?.sku ?? '')); }
   @Post('portal-bot/new-listings/stop/:orgId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') stopListings(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string) { return this.fkListing.stopAll(u, orgId); }
   @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { const note = typeof body?.note === 'string' ? body.note : undefined; return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.reject(u, id, note) : this.fkMap.reject(u, id, note); }
