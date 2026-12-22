@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type PortalRun } from '@prisma/client';
 import Anthropic from '@anthropic-ai/sdk';
 import type { Page } from 'playwright-core';
 import { PrismaService } from '../common/prisma.service';
@@ -237,13 +237,17 @@ export class FlipkartListingService implements OnModuleInit {
     return [...new Set(runs.map((x) => (x.input as { modelName?: string } | null)?.modelName).filter((x): x is string => Boolean(x)))];
   }
 
+  /** Set by the fast copy service: reads all QC results of a client in one go; what it cannot settle goes the slow way. */
+  fastQc: ((runs: PortalRun[]) => Promise<Set<string>>) | null = null;
+
   /** Twice a day: read Flipkart's QC result for every listing the bot sent to QC. */
   private async qcTick() {
     const ist = new Date(Date.now() + 330 * 60_000);
     const hm = ist.getUTCHours() * 60 + ist.getUTCMinutes();
     if (!((hm >= 600 && hm < 610) || (hm >= 1080 && hm < 1090)) || !this.bot.configured) return;
-    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'SUBMITTED' }, take: 20 });
-    for (const run of runs) await this.checkQc(run.id).catch((e) => this.log.warn(`qc ${run.id}: ${(e as Error).message}`));
+    const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: 'SUBMITTED' }, take: 300 });
+    const settled = await this.fastQc?.(runs).catch((e) => { this.log.warn(`fast qc: ${(e as Error).message}`); return new Set<string>(); }) ?? new Set<string>();
+    for (const run of runs.filter((r) => !settled.has(r.id)).slice(0, 20)) await this.checkQc(run.id).catch((e) => this.log.warn(`qc ${run.id}: ${(e as Error).message}`));
   }
 
   /** Open Listings → Add New Listings (listings in progress), find the SKU and read its QC state. Read only. */
@@ -380,6 +384,7 @@ export class FlipkartListingService implements OnModuleInit {
     if (!this.bot.configured) return;
     const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_NEW_LISTING', status: { in: ['RUNNING', 'SUBMITTING'] }, updatedAt: { lt: this.bootAt } }, orderBy: { createdAt: 'asc' } });
     for (const r of runs) {
+      if ((r.input as { fast?: boolean } | null)?.fast) continue; // copies are resumed by the fast copy service
       if (r.status === 'SUBMITTING') { void this.sendToQc(r.id, null).catch((e) => this.log.error(e)); continue; }
       const inp = (r.input ?? {}) as { draftUrl?: string };
       this.log.log(`resuming listing run ${r.id} after restart`);
@@ -766,7 +771,7 @@ export class FlipkartListingService implements OnModuleInit {
 
   private async saveState(id: string, input: RunState) { await this.db.portalRun.update({ where: { id }, data: { input: input as unknown as Prisma.InputJsonValue } }); }
 
-  private async logCost(orgId: string, runId: string, usage: { input_tokens: number; output_tokens: number }, note: string) {
+  async logCost(orgId: string, runId: string, usage: { input_tokens: number; output_tokens: number }, note: string) {
     const cost = usage.input_tokens * PRICE.input + usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: 'listing_details', runId } } }).catch(() => undefined);
   }
