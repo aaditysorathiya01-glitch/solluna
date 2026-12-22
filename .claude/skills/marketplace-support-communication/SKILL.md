@@ -14,6 +14,7 @@ The client manager runs this as `MARKETPLACE_SUPPORT` (`platform/apps/api/src/ch
    - Amazon India: Seller Central -> Home -> Help -> Get help and resources -> topic -> raise the case -> fill everything -> submit. Running cases: Case log.
 3. **Team:** records the marketplace reply: RESOLVED, NEEDS_INFO or CLOSED, with what they said.
 4. **Client:** manager explains the reply. If the marketplace needs more information, the manager collects it and the pipeline goes back to step 3 on the same ticket (the team replies there).
+5. **Flipkart SPF (damaged / wrong returns) deadline:** Flipkart's own SPF FAQ (undated) gives 14 days from the return to raise a claim and 7 days after a rejection to dispute it (https://cdn.pixelbin.io/v2/noisy-leaf-04a452/original/Marketplace-Content-University/MCU-Images/SPF/Flipkart-SPF-FAQs.pdf); a third-party guide reports the claim window cut to 7 days in Sep 2026 (https://www.goafreet.com/resources/platform-updates/flipkart/). Until Seller Hub confirms, treat **7 days from receiving the return** as the deadline: ask the client for unboxing photos/video, the return's tracking ID and order item ID the same day the return is received, and raise the claim at once (checked 22 Dec 2026).
 
 ## 1. Role
 
