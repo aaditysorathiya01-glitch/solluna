@@ -44,7 +44,8 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
   const anyWorking = claims.data?.claims.some(working) ?? false;
   const reloadClaims = claims.reload;
   // The bot raises a claim within minutes: keep its status fresh while it works.
-  useEffect(() => { if (!anyWorking) return; const t = setInterval(() => { void reloadClaims(); }, 15_000); return () => clearInterval(t); }, [anyWorking, reloadClaims]);
+  const anyOpen = claims.data?.claims.some((c) => c.status === 'PROCESSING') ?? false;
+  useEffect(() => { if (!anyWorking && !anyOpen) return; const t = setInterval(() => { void reloadClaims(); }, anyWorking ? 8_000 : 60_000); return () => clearInterval(t); }, [anyWorking, anyOpen, reloadClaims]);
 
   if (error) return <Empty>{error}</Empty>;
   if (!data) return <Empty>Loading returns…</Empty>;
@@ -165,7 +166,7 @@ function ClaimResults({ claims }: { claims: Claim[] | null }) {
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-ink-3">Results come from Flipkart and are checked every day at 10 AM and 6 PM.</p>
+      <p className="text-xs text-ink-3">Results come from Flipkart: checked 5 minutes after a claim is raised, then every day at 10 AM and 6 PM.</p>
     </div>
   );
 }

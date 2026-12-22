@@ -56,6 +56,7 @@ export class SpfService implements OnModuleInit {
   private readonly log = new Logger('SpfBot');
   private readonly busy = new Set<string>();
   private refreshing = false;
+  private readonly booted = new Date();
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly access: AccessService, private readonly ent: EntitlementsService,
     private readonly storage: StorageService, private readonly dispatch: DispatcherService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService,
@@ -157,7 +158,9 @@ export class SpfService implements OnModuleInit {
   private async tick(now = new Date()) {
     if (!this.bot.configured) return;
     // A server restart leaves a claim RUNNING: before Submit it is tried again; after Submit it is only looked up, never sent twice.
-    const stale = new Date(now.getTime() - 15 * 60_000);
+    // A claim untouched since before this server started belonged to the old one, which is gone 90 seconds later.
+    const up = now.getTime() - this.booted.getTime();
+    const stale = up > 90_000 && up < 15 * 60_000 ? this.booted : new Date(now.getTime() - 15 * 60_000);
     await this.db.spfClaim.updateMany({ where: { status: 'RUNNING', updatedAt: { lt: stale }, submittedAt: null }, data: { status: 'QUEUED' } });
     await this.db.spfClaim.updateMany({ where: { status: 'RUNNING', updatedAt: { lt: stale }, submittedAt: { not: null } }, data: { status: 'CONFIRMING' } });
     const due = await this.db.spfClaim.findMany({ where: { status: 'QUEUED', OR: [{ nextAt: null }, { nextAt: { lte: now } }] }, distinct: ['organizationId'], select: { organizationId: true } });
@@ -175,6 +178,10 @@ export class SpfService implements OnModuleInit {
     this.refreshing = true;
     try {
       const orgs = new Map<string, string>(confirming.map((x) => [x.organizationId, `confirm-${Date.now()}`]));
+      // Owner, 22 Dec 2026: 5 minutes after a claim is raised its result is read once; still processing → 10 AM and 6 PM.
+      const early = { status: 'PROCESSING', nextAt: { lte: now } };
+      for (const x of await this.db.spfClaim.findMany({ where: early, distinct: ['organizationId'], select: { organizationId: true } })) if (!orgs.has(x.organizationId)) orgs.set(x.organizationId, `after5-${now.getTime()}`);
+      await this.db.spfClaim.updateMany({ where: early, data: { nextAt: null } });
       if (h === 10 || h === 18) {
         const open = await this.db.spfClaim.findMany({ where: { status: { in: OPEN } }, distinct: ['organizationId'], select: { organizationId: true } });
         // Once a day every client with return tracking: claims raised by hand on Seller Hub are shown too.
@@ -191,9 +198,12 @@ export class SpfService implements OnModuleInit {
   }
 
   private async inBrowser<T>(orgId: string, fn: (page: Page) => Promise<T>): Promise<T> {
+    const t0 = Date.now();
     const opened = await this.bot.openPage('ops-flipkart', orgId);
+    this.log.log(`spf browser open ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     try {
       await this.bot.flipkartAt(opened.holder.page, orgId, SPF_URL);
+      this.log.log(`spf signed in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
       return await fn(opened.holder.page);
     } finally { await opened.close(); }
   }
@@ -236,7 +246,7 @@ export class SpfService implements OnModuleInit {
     try {
       const got = await this.raise(page, { ...c, issue: c.issue as SpfIssue }, true, run.id, c.id, first);
       if (got.claimId) {
-        await this.db.spfClaim.update({ where: { id: c.id }, data: { status: 'PROCESSING', claimId: got.claimId, incidentId: got.incidentId ?? null, submittedAt: got.already ? c.submittedAt : new Date(), checkedAt: new Date(), error: null } });
+        await this.db.spfClaim.update({ where: { id: c.id }, data: { status: 'PROCESSING', nextAt: new Date(Date.now() + 5 * 60_000), claimId: got.claimId, incidentId: got.incidentId ?? null, submittedAt: got.already ? c.submittedAt : new Date(), checkedAt: new Date(), error: null } });
         await this.dispatch.emit({ type: 'spf.update', organizationId: c.organizationId, title: `SPF claim raised · ${c.item || c.sku}`, body: `Order ${c.orderId}. Flipkart claim ID ${got.claimId}${got.already ? ' (this claim was already on Flipkart)' : ''}. The result will show in Returns & SPF.` });
       } else {
         await this.db.spfClaim.update({ where: { id: c.id }, data: { status: 'CONFIRMING' } });
@@ -361,7 +371,9 @@ export class SpfService implements OnModuleInit {
   private async raise(page: Page, c: { organizationId: string; orderId: string; orderItemId: string; returnId: string; tracking: string; issue: SpfIssue; otherType: string | null; note: string | null; pieces: number; units: number; packQty: number; labelDocId: string | null; photoIds: unknown }, submit: boolean, runId: string, claimRow?: string, first = true): Promise<{ claimId?: string; incidentId?: string; already?: boolean }> {
     const shots: { step: string; png: string }[] = [];
     const filled: { field: string; value: string }[] = [];
-    const t0 = Date.now(); const laps: string[] = []; const lap = (k: string) => { laps.push(`${k} ${((Date.now() - t0) / 1000).toFixed(1)}`); };
+    const t0 = Date.now(); const laps: string[] = []; const lap = (k: string) => { laps.push(`${k} ${((Date.now() - t0) / 1000).toFixed(1)}`); this.log.log(`spf ${c.orderId}: ${laps.at(-1)}`); };
+    // A browser that stops answering is closed after 3 minutes, so the claim is retried instead of hanging.
+    const watchdog = setTimeout(() => { this.log.warn(`spf ${c.orderId}: no progress after ${laps.at(-1) ?? 'start'}, closing`); void page.close().catch(() => undefined); void page.context().browser()?.close().catch(() => undefined); }, 180_000);
     const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
     const save = (data: Prisma.PortalRunUpdateInput) => this.db.portalRun.update({ where: { id: runId }, data: { ...data, filled: [...filled, { field: 'Seconds', value: laps.join(' · ') }] as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
     try {
@@ -475,10 +487,10 @@ export class SpfService implements OnModuleInit {
       await save({ status: 'FAILED', error: 'Submit Claim pressed, no claim ID seen yet' });
       return {};
     } catch (e) {
-      await snap('Stopped here');
+      if (!page.isClosed()) await snap('Stopped here');
       await save({ status: 'FAILED', error: (e as Error).message.slice(0, 1500) });
       throw e;
-    }
+    } finally { clearTimeout(watchdog); }
   }
 
   /** One file at a time; every upload must show in its box before the next. */
