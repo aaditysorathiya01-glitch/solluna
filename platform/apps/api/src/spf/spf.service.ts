@@ -102,7 +102,7 @@ export class SpfService implements OnModuleInit {
     const units = Math.max(1, Math.abs(move.units));
     if (d.pieces > units) throw new BadRequestException(`This return has ${units} piece${units > 1 ? 's' : ''}`);
     if (d.issue === 'MISSING' && units < 2) throw new BadRequestException('"Something is missing" is for orders with more than one piece. For an empty packet choose Other.');
-    if (d.issue === 'OTHER' && (!d.otherType || (d.note ?? '').length < 10)) throw new BadRequestException('For Other, choose the issue and describe it in a few words');
+    if (d.issue === 'OTHER' && !d.otherType) throw new BadRequestException('For Other, choose the issue from the list');
     const ids = [d.labelDocumentId, ...d.photoDocumentIds];
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each photo can be used once');
     const docs = await this.db.document.findMany({ where: { id: { in: ids }, organizationId: orgId, deletedAt: null }, select: { id: true, mimeType: true } });
@@ -375,7 +375,7 @@ export class SpfService implements OnModuleInit {
     // A browser that stops answering is closed after 3 minutes, so the claim is retried instead of hanging.
     const watchdog = setTimeout(() => { this.log.warn(`spf ${c.orderId}: no progress after ${laps.at(-1) ?? 'start'}, closing`); void page.close().catch(() => undefined); void page.context().browser()?.close().catch(() => undefined); }, 180_000);
     const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-    const save = (data: Prisma.PortalRunUpdateInput) => this.db.portalRun.update({ where: { id: runId }, data: { ...data, filled: [...filled, { field: 'Seconds', value: laps.join(' · ') }] as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+    const save = (data: Prisma.PortalRunUpdateInput) => this.db.portalRun.update({ where: { id: runId }, data: { ...data, filled: [...filled, { field: 'Seconds', value: laps.join(' · ') }] as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } }).catch((e: Error) => { this.log.warn(`spf run ${runId} not saved: ${e.message.slice(-200)}`); return undefined; });
     try {
       const loading = Promise.all([this.image(c.organizationId, c.labelDocId ?? '', 'shipping-label'), ...((c.photoIds as string[]) ?? []).map((id, i) => this.image(c.organizationId, id, `evidence-${i + 1}`))]);
       loading.catch(() => undefined); // awaited below
@@ -519,7 +519,7 @@ export class SpfService implements OnModuleInit {
   /** Photo uploads still on their way to Flipkart: Submit waits for all of them. */
   private sending(page: Page) {
     const open = new Set<Request>(); const log: string[] = []; const t0 = Date.now();
-    const start = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url()) && log.length < 3) log.push(`${JSON.stringify(q.headers())} BODY ${(q.postDataBuffer()?.toString('latin1') ?? 'none').slice(0, 900)}`); if (q.method() !== 'GET' && !/batch-events|metrics|analytics|google|moengage/i.test(q.url())) { open.add(q); log.push(`${Date.now() - t0} > ${q.method()} ${q.url().slice(0, 160)}`); } };
+    const start = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url()) && log.length < 3) log.push(`${JSON.stringify(q.headers())} BODY ${(q.postDataBuffer()?.toString('latin1') ?? 'none').replace(/[^\x20-\x7e\r\n]/g, '.').slice(0, 900)}`); if (q.method() !== 'GET' && !/batch-events|metrics|analytics|google|moengage/i.test(q.url())) { open.add(q); log.push(`${Date.now() - t0} > ${q.method()} ${q.url().slice(0, 160)}`); } };
     const end = (q: Request) => { if (/uploadSpfClaimFile/.test(q.url())) void q.response().then((x) => x?.text()).then((t) => { log.push(`ANSWER ${(t ?? '').slice(0, 600)}`); }, () => undefined); if (open.delete(q)) log.push(`${Date.now() - t0} < ${q.url().slice(0, 100)}${q.failure() ? ` FAILED ${q.failure()?.errorText}` : ''}`); };
     page.on('request', start); page.on('requestfinished', end); page.on('requestfailed', end);
     return { open, log, stop: () => { page.off('request', start); page.off('requestfinished', end); page.off('requestfailed', end); } };

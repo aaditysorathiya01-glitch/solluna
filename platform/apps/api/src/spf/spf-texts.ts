@@ -64,7 +64,7 @@ export function claimChoices(c: ClaimFacts, eligible: number): { area: string; t
   if (!type) throw new Error('"Something is missing" needs an order with more than one piece');
   const own = (c.note ?? '').trim();
   const write = (own: string) => c.issue === 'OTHER'
-    ? `Dear Seller Support Team,\n\nI have received a return for the mentioned order with this issue: ${type}.\n\n${own}\n\nI request you to investigate this case and provide appropriate compensation/reimbursement as per Flipkart's seller protection policy. I have attached photographs for your reference.\n\nThank you.`
+    ? `Dear Seller Support Team,\n\nI have received a return for the mentioned order with this issue: ${type}.\n\n${own ? `${own}\n\n` : ''}I request you to investigate this case and provide appropriate compensation/reimbursement as per Flipkart's seller protection policy. I have attached photographs for your reference.\n\nThank you.`
     : own ? SPF_TEXT[c.issue].replace(/\n\nThank you\.$/, () => `\n\nDetails: ${own}\n\nThank you.`) : SPF_TEXT[c.issue];
   // Flipkart takes 1000 characters: only the client's own note is ever shortened.
   const over = write(own).length - MAX_DESCRIPTION;

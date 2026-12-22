@@ -210,10 +210,11 @@ function ClaimForm({ ret, orgId, url, otherTypes, onClose, onDone }: { ret: Ret;
   const [photos, setPhotos] = useState<File[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const missing = !issue ? 'Choose what is wrong' : issue === 'OTHER' && !otherType ? 'Choose the issue' : issue === 'OTHER' && note.trim().length < 10 ? 'Describe the issue in a few words' : !label.length ? 'Add the shipping label photo' : photos.length < 3 ? `Add ${3 - photos.length} more product photo${photos.length === 2 ? '' : 's'}` : null;
+  const missing = !issue ? 'Choose what is wrong' : issue === 'OTHER' && !otherType ? 'Choose the issue from the list under Other' : !label.length ? 'Add the shipping label photo' : photos.length < 3 ? `Add ${3 - photos.length} more product photo${photos.length === 2 ? '' : 's'}` : null;
 
   async function send() {
-    if (missing || busy) return;
+    if (busy) return;
+    if (missing) { setError(`${missing} before sending.`); return; }
     setError(null);
     try {
       const all = [...label, ...photos];
@@ -247,7 +248,7 @@ function ClaimForm({ ret, orgId, url, otherTypes, onClose, onDone }: { ret: Ret;
           {ret.units < 2 && <p className="mt-1 text-xs text-ink-3">“Something is missing” is for orders with more than one piece. For an empty packet choose Other.</p>}
         </fieldset>
         {issue === 'OTHER' && (
-          <label className="block text-sm font-medium">Issue
+          <label className="block text-sm font-medium">Which issue? <span className="text-red-700">(required)</span>
             <select className="input mt-1" value={otherType} onChange={(e) => setOtherType(e.target.value)}><option value="">Choose…</option>{otherTypes.map((t) => <option key={t} value={t}>{t}</option>)}</select>
           </label>
         )}
@@ -258,13 +259,13 @@ function ClaimForm({ ret, orgId, url, otherTypes, onClose, onDone }: { ret: Ret;
         )}
         <Photos label="Shipping label photo" hint="The label on the return packet, clearly readable." max={1} files={label} onChange={setLabel} />
         <Photos label="Product photos" hint="3 to 5 clear photos that show the problem. Large photos are made smaller automatically." max={5} files={photos} onChange={setPhotos} />
-        <label className="block text-sm font-medium">{issue === 'OTHER' ? 'Describe the issue' : 'Anything to add? (optional)'}
+        <label className="block text-sm font-medium">{issue === 'OTHER' ? 'Describe the issue (optional, but it helps the claim)' : 'Anything to add? (optional)'}
           <textarea className="input mt-1" rows={2} maxLength={issue === 'OTHER' ? 600 : 180} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
         {error && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-900">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-ink-3">{busy ?? missing ?? 'SOLLUNA raises this claim on Flipkart as soon as you send it.'}</p>
-          <button className="btn-primary" disabled={missing !== null || busy !== null} onClick={send}>{busy ? 'Please wait…' : 'Send SPF claim'}</button>
+          <button className="btn-primary" disabled={busy !== null} onClick={send}>{busy ? 'Please wait…' : 'Send SPF claim'}</button>
         </div>
       </div>
     </div>
