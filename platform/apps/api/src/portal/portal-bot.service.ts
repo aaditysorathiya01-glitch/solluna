@@ -447,12 +447,15 @@ export class PortalBotService {
       await row.click({ timeout: 10_000 }).catch(() => row.evaluate((e) => (e as HTMLElement).click()));
       // The chosen row opens its own 2-step login: Send OTP → code from the ops mailbox → Access (learned 10 Dec 2026).
       const sendOtp = page.getByRole('button', { name: /^\s*send otp\s*$/i }).first();
-      await sendOtp.waitFor({ timeout: 10_000 });
-      const otpFrom = new Date();
-      await sendOtp.click({ timeout: 10_000 });
-      const code = await this.mail.waitForOtp('FLIPKART', otpFrom);
-      if (!code) throw new Error('Flipkart sent no OTP to the ops mailbox in 2 minutes (seller picker)');
-      for (let i = 0; i < code.length; i++) await boxes.nth(i).fill(code[i]);
+      // Signed in with an OTP already: Flipkart does not ask for a second one, only Access (22 Dec 2026).
+      const second = await sendOtp.waitFor({ timeout: otpForm ? 5000 : 10_000 }).then(() => true, () => false);
+      if (second) {
+        const otpFrom = new Date();
+        await sendOtp.click({ timeout: 10_000 });
+        const code = await this.mail.waitForOtp('FLIPKART', otpFrom);
+        if (!code) throw new Error('Flipkart sent no OTP to the ops mailbox in 2 minutes (seller picker)');
+        for (let i = 0; i < code.length; i++) await boxes.nth(i).fill(code[i]);
+      }
       await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).some((b) => /^\s*access\s*$/i.test(b.innerText) && !b.disabled), undefined, { timeout: 15_000 });
       await page.getByRole('button', { name: /^\s*access\s*$/i }).first().click({ timeout: 10_000 });
       await page.waitForURL(/#dashboard/, { timeout: 45_000 });
@@ -481,8 +484,12 @@ export class PortalBotService {
       if (!seen) await page.waitForTimeout(1000);
     }
     if (!seen) throw new Error('Flipkart sign-in: no OTP box after Continue');
-    const code = await this.mail.waitForOtp('FLIPKART', started);
-    if (!code) throw new Error('Flipkart asked for an OTP but none reached the ops mailbox in 2 minutes');
+    let code = await this.mail.waitForOtp('FLIPKART', started, 60_000);
+    if (!code) { // owner, 22 Dec 2026: no code in a minute → Resend OTP, once
+      await page.getByText(/^\s*resend otp\s*$/i).first().click({ timeout: 10_000 }).catch(() => undefined);
+      code = await this.mail.waitForOtp('FLIPKART', started, 120_000);
+    }
+    if (!code) throw new Error('Flipkart asked for an OTP but none reached the ops mailbox, also after Resend OTP');
     await otp.click({ timeout: 10_000 });
     await page.keyboard.type(code, { delay: 150 }); // the boxes move on by themselves
     const go = page.getByRole('button', { name: /^\s*continue to login\s*$/i }).first();
