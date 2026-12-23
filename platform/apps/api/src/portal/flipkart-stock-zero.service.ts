@@ -172,10 +172,14 @@ export class FlipkartStockZeroService implements OnModuleInit {
     for (let i = 0; i < 40 && !ask.body; i++) await page.waitForTimeout(250);
     if (!ask.url || !ask.body) throw new Error('Flipkart did not load the listings');
     const out = new Map<string, Listing>();
-    let total = 1;
-    for (let n = 0; out.size < total && n < 100; n++) {
-      const b = JSON.parse(ask.body) as { search_text: string; search_filters: { internal_state?: string }; column: { pagination: { batch_no: number; batch_size: number } } };
-      b.search_text = ''; b.search_filters = { internal_state: 'ACTIVE' }; b.column.pagination = { batch_no: n, batch_size: 20 };
+    let total = Infinity;
+    // Listings with the same rank can move between pages while reading (212 of 213 on 23 Dec 2026): read again in the
+    // other order and with other page sizes until every one is there.
+    for (const [sort, size] of [['DESC', 20], ['ASC', 20], ['DESC', 15], ['ASC', 15], ['DESC', 11]] as const) {
+    if (out.size >= total) break;
+    for (let n = 0; out.size < total && n < 200; n++) {
+      const b = JSON.parse(ask.body) as { search_text: string; search_filters: { internal_state?: string }; column: { sort?: { column_name: string; sort_by: string }; pagination: { batch_no: number; batch_size: number } } };
+      b.search_text = ''; b.search_filters = { internal_state: 'ACTIVE' }; b.column.pagination = { batch_no: n, batch_size: size }; if (b.column.sort) b.column.sort.sort_by = sort;
       const r = await page.evaluate(async (q) => { const x = await fetch(q.url, { method: 'POST', headers: q.headers, body: q.body, credentials: 'include' }); return { status: x.status, text: await x.text() }; }, { url: ask.url, headers: ask.headers ?? {}, body: JSON.stringify(b) });
       if (r.status !== 200) throw new Error(`Flipkart's listing list answered ${r.status}`);
       const j = JSON.parse(r.text) as { count?: number; listing_data_response?: { sku_id: string; listing_id: string; service_profile?: string; internal_state?: string }[] };
@@ -183,6 +187,8 @@ export class FlipkartStockZeroService implements OnModuleInit {
       const rows = j.listing_data_response ?? [];
       if (!rows.length) break;
       for (const x of rows) if (x.internal_state === 'ACTIVE') out.set(x.listing_id, { sku: x.sku_id, listingId: x.listing_id, profile: x.service_profile ?? '' });
+      if (rows.length < size) break;
+    }
     }
     // A short list would leave SKUs on sale without anyone knowing.
     if (out.size < total) throw new Error(`only ${out.size} of ${total} active listings could be read`);
