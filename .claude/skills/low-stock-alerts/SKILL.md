@@ -345,3 +345,14 @@ An inventory alert task is complete only when:
 6. The alert is closed only after the risk is resolved or the client decision is documented.
 
 Never invent inventory, count unconfirmed inbound stock as sellable, or place replenishment orders without authorization.
+
+## Set an item to 0 on Flipkart (owner, 23 Dec 2026)
+
+When the client says "500ML 0 kar do" (or "500ML band karo", "500ML ka stock khatam"):
+
+1. Match the item name exactly as in the Stock tab. If it is not clear, ask which item. A clear message is the approval.
+2. Use `flipkart_stock_zero` once per item. The bot finds every active Flipkart SKU of that item, multi packs ("500ML X 3 - 1") included, and sets each one to 0 (My Listings → Active → Stock → Update Stock → 0 → Apply).
+3. Say only that it has started. Say it is done only after the result arrives: the bot reads the stock on Flipkart again.
+4. SKUs that could not be set are named to the client and alerted to the owner.
+
+Only 0 can be set. Filling stock again or any other quantity goes to the team. Flipkart warehouse (FBF) stock and the units in hand on the SOLLUNA Stock tab are not changed. Orders already placed must still be sent.
