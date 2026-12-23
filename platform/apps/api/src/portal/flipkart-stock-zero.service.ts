@@ -1,7 +1,7 @@
-import { BadRequestException, Body, Controller, HttpCode, Injectable, Logger, OnModuleInit, Param, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, HttpCode, Injectable, Logger, NotFoundException, OnModuleInit, Param, Post } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Page } from 'playwright-core';
-import { CurrentUser, StaffOnly } from '../auth/decorators';
+import { CurrentUser, CustomerOnly, StaffOnly } from '../auth/decorators';
 import type { AuthUser } from '../auth/auth.types';
 import { AccessService } from '../common/access.service';
 import { AuditService } from '../common/audit.service';
@@ -10,6 +10,8 @@ import { ManagerAgentService } from '../chat/manager-agent.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { EntitlementsService } from '../features/entitlements.service';
 import { skuKey, suggestItem } from '../reports/flipkart-orders-pl';
+import { StockService } from '../stock/stock.service';
+import { SELL_LATER_DAYS } from '../stock/stock-days';
 import { PortalBotService } from './portal-bot.service';
 
 /**
@@ -38,10 +40,11 @@ export class FlipkartStockZeroService implements OnModuleInit {
   private readonly busy = new Set<string>();
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService,
-    private readonly pipelines: PipelineService, private readonly ent: EntitlementsService, private readonly access: AccessService,
+    private readonly pipelines: PipelineService, private readonly ent: EntitlementsService, private readonly access: AccessService, private readonly stock: StockService,
   ) {}
 
   onModuleInit() {
+    this.stock.flipkartLevels = (orgId, page) => this.levels(orgId, page);
     this.agent.ownerActions.set('flipkart_stock_zero', async (orgId, input) => {
       const i = input as { item?: string; from?: From };
       return this.start(orgId, String(i.item ?? ''), i.from === 'CLIENT' ? 'CLIENT' : 'OWNER', null).catch((e: Error) => `Not started: ${e.message}`);
@@ -56,6 +59,71 @@ export class FlipkartStockZeroService implements OnModuleInit {
   async startAsStaff(user: AuthUser, orgId: string, b: { item?: string; dry?: boolean }) {
     await this.access.assertOrg(user, orgId);
     return { result: await this.start(orgId, String(b?.item ?? ''), 'STAFF', user.id, b?.dry !== false) };
+  }
+
+  // ───────── Almost out, still on sale (owner, 23 Dec 2026) ─────────
+  /** Dashboard button: the client confirmed there, so it starts at once. */
+  async fromDashboard(user: AuthUser, id: string) {
+    const it = await this.mine(user, id);
+    const result = await this.start(it.organizationId, it.item, 'CLIENT', user.id);
+    if (result.startsWith('Not started')) throw new BadRequestException('This could not be started. Please tell your manager in chat.');
+    return { ok: true };
+  }
+  /** "New stock is coming": the warning rests for 2 days, but comes back at once if the item runs out. */
+  async later(user: AuthUser, id: string) {
+    const it = await this.mine(user, id);
+    const until = new Date(Date.now() + SELL_LATER_DAYS * 86_400_000);
+    await this.db.stockItem.update({ where: { id: it.id }, data: { sellLaterUntil: until, sellLaterBalance: it.balance } });
+    await this.audit.log({ actor: user, action: 'stock.sell_later', entity: 'StockItem', entityId: it.id, organizationId: it.organizationId, after: { item: it.item, balance: it.balance, until } });
+    return { ok: true };
+  }
+  private async mine(user: AuthUser, id: string) {
+    const it = await this.db.stockItem.findFirst({ where: { id, organizationId: user.organizationId! } });
+    if (!it) throw new NotFoundException('Item not found');
+    return it;
+  }
+
+  /** Flipkart's stock of every item, read in the stock check's browser (read only), then one chat message a day when it matters. */
+  private async levels(orgId: string, page: Page, tell = true) {
+    const asks = this.listen(page);
+    await page.goto('about:blank').catch(() => undefined);
+    await page.goto(LISTINGS, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    const all = (await this.active(page, asks)).filter((l) => !l.profile || l.profile === 'NON_FBF');
+    const counts = await this.counts(page, asks, all);
+    const saved = await this.savedItems(orgId);
+    const by = new Map<string, { units: number; live: number; unknown: number }>();
+    for (const l of all) {
+      const k = skuKey(saved.get(skuKey(l.sku)) ?? suggestItem(l.sku).item), r = by.get(k) ?? { units: 0, live: 0, unknown: 0 }, c = counts.get(l.listingId);
+      if (!c) r.unknown++; else { r.units += c.units; if (c.units > 0) r.live++; }
+      by.set(k, r);
+    }
+    const at = new Date();
+    for (const i of await this.db.stockItem.findMany({ where: { organizationId: orgId }, select: { id: true, item: true } })) {
+      const r = by.get(skuKey(i.item)) ?? { units: 0, live: 0, unknown: 0 };
+      if (!r.units && r.unknown) continue; // Flipkart did not show it: keep the last figure with its own time
+      await this.db.stockItem.update({ where: { id: i.id }, data: { fkUnits: r.units, fkSkus: r.live, fkAt: at } });
+    }
+    if (tell) await this.tellAlmostOut(orgId);
+  }
+
+  /** Staff: read Flipkart's stock now, without a message to the client. */
+  async levelsNow(user: AuthUser, orgId: string) {
+    await this.access.assertOrg(user, orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    try { await this.bot.flipkartLogin(opened.holder.page, orgId); await this.levels(orgId, opened.holder.page, false); } finally { await opened.close(); }
+    return { almostOut: await this.stock.almostOut(orgId), items: await this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' }, select: { item: true, balance: true, fkUnits: true, fkSkus: true } }) };
+  }
+
+  private async tellAlmostOut(orgId: string) {
+    const list = (await this.stock.almostOut(orgId)).filter((i) => !i.busy);
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    if (!list.length || (await this.db.stockSetting.findUnique({ where: { organizationId: orgId } }))?.sellAlertDay === day) return;
+    await this.db.stockSetting.upsert({ where: { organizationId: orgId }, create: { organizationId: orgId, sellAlertDay: day }, update: { sellAlertDay: day } });
+    const info = `Stock check: ${list.length === 1 ? 'this item is' : 'these items are'} almost finished but still on sale on Flipkart: ${list.slice(0, 10).map((i) => `${i.item} (${i.balance} left, ${i.balance <= 0 ? 'finished' : i.days < 1 ? 'less than a day' : `about ${i.days} day${i.days === 1 ? '' : 's'}`}, on sale in ${i.fkSkus} SKU${i.fkSkus === 1 ? '' : 's'})`).join('; ')}${list.length > 10 ? `; and ${list.length - 10} more on the Dashboard` : ''}. Tell the client in one short message, items as a list. An order that cannot be sent gets cancelled and hurts the account. If no new stock is coming they can reply e.g. "${list[0].item} 0 kar do", or use the button on the Dashboard. Do NOT set anything to 0 now: the client has not asked.`;
+    for (const l of this.pipelines.clientTurnListeners) await l(orgId, info).catch(() => undefined);
+  }
+  private async savedItems(orgId: string) {
+    return new Map((await this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true } })).map((r) => [r.sku, r.item]));
   }
 
   /** Returns what the manager may say. The work goes on in the background; the result is posted when Flipkart shows it. */
@@ -112,7 +180,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
       await this.bot.flipkartAt(page, orgId, LISTINGS);
       await page.locator(ROW).first().waitFor({ timeout: 60_000 });
       const all = await this.active(page, asks);
-      const saved = new Map((await this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true } })).map((r) => [r.sku, r.item]));
+      const saved = await this.savedItems(orgId);
       const mine = listingsOf(input.item, all, (sku) => saved.get(skuKey(sku)) ?? suggestItem(sku).item);
       if (!mine.length) { await save({ status: 'DONE' }); await this.tell(orgId, input, `No active Flipkart listing of ${input.item} was found, so nothing was changed.`); return; }
       const fbf = mine.filter((l) => l.profile && l.profile !== 'NON_FBF'), todo = mine.filter((l) => !fbf.includes(l));
@@ -150,6 +218,11 @@ export class FlipkartStockZeroService implements OnModuleInit {
           input.failed[l.sku] = u === undefined ? 'set to 0, but Flipkart did not show the stock again' : `Flipkart still shows ${u} units`;
           input.done = input.done!.filter((x) => x !== l.sku);
         }
+      }
+      if (!input.dry) {
+        // The dashboard warning goes away as soon as Flipkart shows 0.
+        const c2 = [...(await this.counts(page, asks, todo).catch(() => new Map<string, { units: number; places: number }>())).values()];
+        if (c2.length === todo.length) await this.db.stockItem.updateMany({ where: { organizationId: orgId, item: input.item }, data: { fkUnits: c2.reduce((a, x) => a + x.units, 0), fkSkus: c2.filter((x) => x.units > 0).length, fkAt: new Date() } });
       }
       const left = todo.filter((l) => !input.done!.includes(l.sku) && !input.already!.includes(l.sku) && !input.failed![l.sku]);
       for (const l of left) input.failed[l.sku] = 'not reached';
@@ -291,10 +364,19 @@ export class FlipkartStockZeroService implements OnModuleInit {
   }
 }
 
+@Controller('stock/items/:id')
+@CustomerOnly()
+export class FlipkartStockZeroController {
+  constructor(private readonly s: FlipkartStockZeroService) {}
+  @Post('flipkart-zero') @HttpCode(200) zero(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.s.fromDashboard(u, id); }
+  @Post('flipkart-later') @HttpCode(200) later(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.s.later(u, id); }
+}
+
 @Controller('ops/clients/:orgId/flipkart-stock-zero')
 @StaffOnly()
 export class OpsFlipkartStockZeroController {
   constructor(private readonly s: FlipkartStockZeroService) {}
+  @Post('levels') @HttpCode(200) levels(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.levelsNow(u, o); }
   /** Staff test: { item, dry } — dry unless dry is false. */
   @Post() @HttpCode(200) run(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: { item?: string; dry?: boolean }) { return this.s.startAsStaff(u, o, b); }
 }

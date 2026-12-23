@@ -1397,6 +1397,11 @@ model StockItem {
   tipClosedAt      DateTime? // the recommended alert was closed by the client (owner, 23 Dec 2026)
   tipClosedValue   Int?
   tipClosedBalance Int?
+  fkUnits          Int? // stock shown on Flipkart for all active SKUs of the item (seller-held, not FBF), saved by the stock checks
+  fkSkus           Int? // how many of those SKUs are above 0
+  fkAt             DateTime?
+  sellLaterUntil   DateTime? // "New stock is coming" on the dashboard warning (owner, 23 Dec 2026)
+  sellLaterBalance Int?
   lastMoveAt     DateTime?
   createdAt      DateTime  @default(now())
 
@@ -1407,6 +1412,7 @@ model StockItem {
 model StockSetting {
   organizationId String   @id
   leadDays       Int      @default(7)
+  sellAlertDay   String? // IST day of the last "almost out, still on sale" chat message
   updatedAt      DateTime @updatedAt
 }
 

@@ -31,3 +31,30 @@ export function showTip(s: TipState): boolean {
   const three = (s.monthly / 30) * 3;
   return closed.balance > three && s.balance <= three; // was already below: once more when three days are left
 }
+
+/**
+ * "Almost out, still on sale on Flipkart" (owner, 23 Dec 2026): warned at 2 days of stock or less. The faster of two paces counts:
+ * the two-month average, or the orders of the last days (an item that took off this month runs out sooner than the average says).
+ */
+export const SELL_WARN_DAYS = 2;
+export const SELL_LATER_DAYS = 2;
+export interface SellState {
+  balance: number; monthly: number;
+  /** Units ordered in the last `days` days (at most 7). */
+  recent: { units: number; days: number };
+  fkUnits: number | null; fkAt: Date | null;
+  laterUntil: Date | null; laterBalance: number | null;
+}
+export function fastDaysLeft(balance: number, monthly: number, recent: { units: number; days: number }): number | null {
+  if (balance <= 0) return 0;
+  const perDay = Math.max(monthly / 30, recent.days >= 3 ? recent.units / recent.days : 0);
+  return perDay > 0 ? Math.floor(balance / perDay) : null;
+}
+export function sellWarning(s: SellState, now = new Date()): boolean {
+  // Flipkart's stock must be known and fresh; an old figure is not a reason to alarm the client.
+  if (!s.fkUnits || !s.fkAt || now.getTime() - s.fkAt.getTime() > 36 * 3_600_000) return false;
+  const left = fastDaysLeft(s.balance, s.monthly, s.recent);
+  if (left === null || left > SELL_WARN_DAYS) return false;
+  if (!s.laterUntil || s.laterUntil <= now) return true;
+  return s.balance <= 0 && (s.laterBalance ?? 0) > 0; // put off, but it ran out meanwhile
+}

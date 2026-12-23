@@ -1,5 +1,5 @@
 import { budgetPlan } from './stock-budget';
-import { daysLeft, MIN_LEAD_DAYS, recommendedAlert, showTip } from './stock-days';
+import { daysLeft, fastDaysLeft, MIN_LEAD_DAYS, recommendedAlert, sellWarning, showTip } from './stock-days';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -588,6 +588,29 @@ export class StockService implements OnModuleInit {
     await this.dispatch.emit({ type: 'stock.low', organizationId: orgId, title: `Low stock · ${low.length} item${low.length > 1 ? 's' : ''}`, body: `${list}${low.length > 12 ? ` and ${low.length - 12} more` : ''}. Reorder soon so Flipkart orders are not cancelled.` });
   }
 
+  /** Set by FlipkartStockZeroService: reads and saves Flipkart's stock per item in the open browser, then tells the client if needed. */
+  flipkartLevels?: (orgId: string, page: Page) => Promise<void>;
+
+  /** Items with about 2 days of stock or less that Flipkart still sells (dashboard warning and the manager's daily message). */
+  async almostOut(orgId: string) {
+    const since = new Date(Date.now() - 7 * 86_400_000);
+    const [items, pace, moves, first, running] = await Promise.all([
+      this.db.stockItem.findMany({ where: { organizationId: orgId, openingSetAt: { not: null }, fkUnits: { gt: 0 } } }), this.pace(orgId),
+      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { in: ['ORDER_OUT', 'CANCEL_IN'] }, counted: true, at: { gte: since } }, select: { item: true, units: true } }),
+      this.db.stockMove.findFirst({ where: { organizationId: orgId, kind: 'ORDER_OUT', counted: true }, orderBy: { at: 'asc' }, select: { at: true } }),
+      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_STOCK_ZERO', status: 'RUNNING' }, select: { input: true } }),
+    ]);
+    const days = first ? Math.min(7, Math.max(1, Math.ceil((Date.now() - first.at.getTime()) / 86_400_000))) : 0;
+    const out = new Map<string, number>();
+    for (const m of moves) out.set(m.item, (out.get(m.item) ?? 0) - m.units);
+    const busy = new Set(running.map((r) => r.input as { item?: string; dry?: boolean }).filter((i) => !i.dry).map((i) => i.item));
+    return items.flatMap((i) => {
+      const monthly = pace.monthly.get(i.item) ?? 0, recent = { units: Math.max(0, out.get(i.item) ?? 0), days };
+      if (!sellWarning({ balance: i.balance, monthly, recent, fkUnits: i.fkUnits, fkAt: i.fkAt, laterUntil: i.sellLaterUntil, laterBalance: i.sellLaterBalance })) return [];
+      return [{ id: i.id, item: i.item, balance: i.balance, days: fastDaysLeft(i.balance, monthly, recent) ?? 0, fkUnits: i.fkUnits!, fkSkus: i.fkSkus ?? 0, fkAt: i.fkAt!, busy: busy.has(i.item) }];
+    }).sort((a, b) => a.days - b.days || a.balance - b.balance);
+  }
+
   // ───────── Bot ─────────
 
   private async tick(now = new Date()) {
@@ -647,6 +670,12 @@ export class StockService implements OnModuleInit {
       }
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(cancelled !== undefined ? { cancelled } : {}) }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
       if (!dry) await this.alertLow(orgId);
+      // Same browser and login: Flipkart's own stock per item. A problem here never undoes the stock update.
+      if (!dry && this.flipkartLevels) await this.flipkartLevels(orgId, page).catch(async (e: Error) => {
+        const msg = e.message.split('\n')[0].slice(0, 300);
+        this.log.warn(`flipkart levels ${orgId}: ${msg}`);
+        await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart's stock per SKU could not be read (${msg}), so the "almost out, still on sale" warning was not refreshed. The stock update itself is done. It is read again at the next stock check.` } }).catch(() => undefined);
+      });
       return { found: lines.length, applied, lines };
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 1600);

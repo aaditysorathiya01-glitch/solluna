@@ -1,13 +1,16 @@
 'use client';
-import { useState } from 'react';
-import { d, dt, useApi } from './ui';
+import { useEffect, useState } from 'react';
+import { api } from '../lib/api';
+import { d, dt, errText, useApi } from './ui';
 
 /** Client dashboard (owner, 23 Dec 2026). Plan and rules: docs/plans/CLIENT_DASHBOARD.md. */
 export type HomeTab = 'chat' | 'listings' | 'labels' | 'stock' | 'returns' | 'reports' | 'notifications' | 'accounts' | 'billing';
 interface Todo { key: string; urgent: boolean; title: string; detail: string; tab: HomeTab; action: string }
 interface Month { period: string; label: string; marketplaces: string[]; orders: number; sale: number; payout: number; purchase: number; profit: number; missingCost: string[]; status: 'FINAL' | 'ESTIMATED' | 'TEMPORARY' }
 interface Day { day: string; orders: number; returns: number }
+interface Sell { id: string; item: string; balance: number; days: number; fkUnits: number; fkSkus: number; fkAt: string; busy: boolean }
 interface HomeData {
+  sell?: Sell[];
   todos: Todo[];
   labels: { enabled: boolean; time: string; markRtd: boolean; today: { state: 'RUNNING' | 'DONE' | 'DELAYED'; accepted: number; labeled: number; rtd: number } | null } | null;
   money: { months: Month[]; upcoming: { label: string; due: boolean } | null } | null;
@@ -32,6 +35,8 @@ type Go = ((t: HomeTab) => void) | undefined;
 
 export function Home({ orgId, name, manager, onGo }: { orgId?: string; name?: string; manager?: HomeManager | null; onGo?: (t: HomeTab) => void }) {
   const { data, error, reload } = useApi<HomeData>(orgId ? `/ops/clients/${orgId}/home` : '/home');
+  const working = Boolean(data?.sell?.some((s) => s.busy));
+  useEffect(() => { if (!working) return; const t = setInterval(() => void reload(), 20_000); return () => clearInterval(t); }, [working, reload]);
   return (
     <div className="space-y-6" data-testid="home">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -43,7 +48,7 @@ export function Home({ orgId, name, manager, onGo }: { orgId?: string; name?: st
       </div>
       {error && !data && <div className="card flex flex-wrap items-center justify-between gap-3 p-5 text-sm" role="alert"><span>Your dashboard could not load. {error}</span><button className="btn-ghost py-1.5 text-xs" onClick={reload}>Try again</button></div>}
       {!data && !error && <Skeleton />}
-      {data && <Blocks data={data} manager={manager ?? null} go={onGo} />}
+      {data && <Blocks data={data} manager={manager ?? null} go={onGo} reload={reload} />}
     </div>
   );
 }
@@ -57,11 +62,12 @@ function Skeleton() {
   );
 }
 
-function Blocks({ data, manager, go }: { data: HomeData; manager: HomeManager | null; go: Go }) {
+function Blocks({ data, manager, go, reload }: { data: HomeData; manager: HomeManager | null; go: Go; reload: () => Promise<void> }) {
   const { labels, money, activity, stock, spf, tickets, listings, updates } = data;
   return (
     <>
-      <Todos todos={data.todos} go={go} />
+      {data.sell && data.sell.length > 0 && <AlmostOut items={data.sell} act={Boolean(go)} reload={reload} />}
+      {(data.todos.length > 0 || !data.sell?.length) && <Todos todos={data.todos} go={go} />}
       <div className="grid items-start gap-4 lg:grid-cols-5">
         {/* On a phone the two columns fold into one list: labels, money, orders, stock, claims. */}
         <div className="contents min-w-0 lg:col-span-3 lg:block lg:space-y-4">
@@ -115,6 +121,50 @@ function Head({ title, action, go, tab }: { title: string; action: string; go: G
 function Line({ title, value, sub, go, tab }: { title: string; value: string; sub: string; go: Go; tab: HomeTab }) {
   const body = <><span className="flex flex-wrap items-baseline justify-between gap-x-3"><span className="text-sm text-ink-2">{title}</span><span className="text-sm font-semibold">{value}</span></span><span className="mt-0.5 block text-xs text-ink-3">{sub}</span></>;
   return go ? <button className="block w-full px-5 py-3.5 text-left first:rounded-t-2xl last:rounded-b-2xl hover:bg-ivory" onClick={() => go(tab)}>{body}</button> : <div className="px-5 py-3.5">{body}</div>;
+}
+
+/** About 2 days of stock or less, but Flipkart still sells it. Nothing changes on Flipkart until the client confirms here. */
+function AlmostOut({ items, act, reload }: { items: Sell[]; act: boolean; reload: () => Promise<void> }) {
+  const [ask, setAsk] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const run = async (id: string, what: 'flipkart-zero' | 'flipkart-later') => {
+    setBusy(true); setErr(null);
+    try { await api(`/stock/items/${id}/${what}`, { method: 'POST' }); setAsk(null); await reload(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <section className="card overflow-hidden ring-1 ring-red-300" aria-label="Almost out, still on sale" data-testid="almost-out">
+      <div className="bg-red-50 px-5 py-3 text-red-900">
+        <h2 className="font-display text-xl">Almost out, but still on sale on Flipkart</h2>
+        <p className="mt-0.5 text-xs">An order you cannot send gets cancelled and hurts your account. Flipkart stock checked {dt(items[0].fkAt)}.</p>
+      </div>
+      <ul className="divide-y divide-ink/5">
+        {items.map((i) => (
+          <li key={i.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-5 py-3" data-item={i.item}>
+            <div className="min-w-0">
+              <p className="break-words text-sm font-semibold">{i.item}</p>
+              <p className="mt-0.5 text-xs text-ink-3"><span className="font-semibold text-red-700">{i.balance <= 0 ? 'Finished' : `${i.balance} left, ${i.days < 1 ? 'less than a day' : `about ${i.days} day${i.days === 1 ? '' : 's'}`}`}</span> · on sale in {i.fkSkus} SKU{i.fkSkus === 1 ? '' : 's'} on Flipkart</p>
+            </div>
+            {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Setting to 0 on Flipkart…</p> : act && (ask === i.id ? (
+              <div className="w-full rounded-xl bg-ivory p-3 text-sm">
+                <p>Set every Flipkart SKU of {i.item} to 0, multi packs included? Customers cannot order it until its stock is filled again on Seller Hub.</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button className="btn-primary px-4 py-1.5 text-xs" disabled={busy} onClick={() => void run(i.id, 'flipkart-zero')}>{busy ? 'Starting…' : 'Yes, set to 0'}</button>
+                  <button className="btn-ghost px-4 py-1.5 text-xs" disabled={busy} onClick={() => setAsk(null)}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <button className="btn-primary px-4 py-1.5 text-xs" disabled={busy} onClick={() => { setErr(null); setAsk(i.id); }}>Set to 0 on Flipkart</button>
+                <button className="btn-ghost px-4 py-1.5 text-xs" disabled={busy} title="Hides this for 2 days, unless the item runs out" onClick={() => void run(i.id, 'flipkart-later')}>New stock is coming</button>
+              </div>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {err && <p className="px-5 pb-3 text-xs text-red-700" role="alert">{err}</p>}
+    </section>
+  );
 }
 
 function Todos({ todos, go }: { todos: Todo[]; go: Go }) {

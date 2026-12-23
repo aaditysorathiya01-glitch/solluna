@@ -38,18 +38,19 @@ export class HomeService {
     await this.access.assertOrg(user, orgId);
     // One block that cannot be read must not take the whole page down.
     const safe = <T>(name: string, p: Promise<T>): Promise<T | null> => p.catch((e: Error) => { this.log.warn(`home ${name} ${orgId}: ${e.message}`); return null; });
-    const [ctx, stock, spf, labels, health, tickets, months, approvals, info, accounts, activity, updates] = await Promise.all([
+    const [ctx, stock, spf, labels, health, tickets, months, approvals, info, accounts, activity, updates, almostOut] = await Promise.all([
       this.ent.context(orgId), safe('stock', this.stock.view(user, orgId)), safe('spf', this.spf.list(user, orgId)), safe('labels', this.labels.get(user, orgId)),
       safe('health', this.health.view(user, orgId)), safe('tickets', this.tickets.listForClient(orgId)), safe('money', this.pl.monthly(orgId, 6)),
       this.db.approval.findMany({ where: { organizationId: orgId, status: 'REQUESTED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, select: { id: true, task: { select: { title: true } } } }),
       this.listingQuestions(orgId),
       this.db.marketplaceAccount.findMany({ where: { organizationId: orgId }, select: { marketplace: true, status: true, hasAccount: true } }),
-      safe('activity', this.activity(orgId)), safe('updates', this.updates(user, orgId)),
+      safe('activity', this.activity(orgId)), safe('updates', this.updates(user, orgId)), safe('sell', this.stock.almostOut(orgId)),
     ]);
     const sub = ctx.subscription ? await this.db.subscription.findFirst({ where: { id: ctx.subscription.id }, select: { status: true, currentPeriodEnd: true, cancelAtPeriodEnd: true, plan: { select: { name: true } } } }) : null;
 
     const tracked = stock?.items.filter((i) => i.openingSetAt !== null) ?? [];
     const low = tracked.filter((i) => i.low).sort((a, b) => a.balance - b.balance).map((i) => ({ item: i.item, balance: i.balance, lowAt: i.lowAt }));
+    const sell = stock?.included ? almostOut ?? [] : [];
     const priced = tracked.filter((i) => i.rate !== null);
     const claims = spf?.claims ?? [];
     const count = (...s: string[]) => claims.filter((c) => s.includes(c.status)).length;
@@ -71,7 +72,9 @@ export class HomeService {
     const waiting = accounts.filter((a) => a.hasAccount && a.status !== 'CONNECTED');
     if (!accounts.length) add({ key: 'accounts', urgent: true, title: 'Add your seller account', detail: 'Give SOLLUNA access so work on Amazon and Flipkart can start.', tab: 'accounts', action: 'Add' });
     else if (waiting.length) add({ key: 'accounts', urgent: false, title: `${waiting.map((a) => mpName(a.marketplace)).join(' and ')} access is not confirmed yet`, detail: 'Check that you added SOLLUNA as a user.', tab: 'accounts', action: 'Check' });
-    if (low.length) add({ key: 'low-stock', urgent: low.some((i) => i.balance <= 0), title: `${plural(low.length, 'item')} running low`, detail: list(low.map((i) => `${i.item} (${i.balance} left)`)), tab: 'stock', action: 'See stock' });
+    // Items in the "still on sale" card are not listed a second time.
+    const rest = low.filter((i) => !sell.some((x) => x.item === i.item));
+    if (rest.length) add({ key: 'low-stock', urgent: rest.some((i) => i.balance <= 0), title: `${plural(rest.length, `${sell.length ? 'other ' : ''}item`)} running low`, detail: list(rest.map((i) => `${i.item} (${i.balance} left)`)), tab: 'stock', action: 'See stock' });
     if (stock?.included && !tracked.length) add({ key: 'opening', urgent: false, title: 'Enter your opening stock once', detail: 'After that, orders and returns update your stock every day.', tab: 'stock', action: 'Enter stock' });
     if (last?.missingCost.length) add({ key: 'cost', urgent: false, title: `Purchase price missing for ${plural(last.missingCost.length, 'item')}`, detail: `${list(last.missingCost)}. Without it, ${last.label} profit is only an estimate.`, tab: 'reports', action: 'Add price' });
 
@@ -82,6 +85,7 @@ export class HomeService {
     const upcoming = last?.period === prevKey && last.status !== 'TEMPORARY' ? null : { label: prev.toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }), due: Number(today.slice(8)) >= 20 };
 
     return {
+      sell,
       todos: todos.sort((a, b) => Number(b.urgent) - Number(a.urgent)),
       labels: labels?.included ? {
         enabled: labels.setting.enabled, time: labels.setting.time, markRtd: labels.setting.markRtd,

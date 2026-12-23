@@ -1,0 +1,6 @@
+ALTER TABLE "StockItem" ADD COLUMN "fkUnits" INTEGER;
+ALTER TABLE "StockItem" ADD COLUMN "fkSkus" INTEGER;
+ALTER TABLE "StockItem" ADD COLUMN "fkAt" TIMESTAMP(3);
+ALTER TABLE "StockItem" ADD COLUMN "sellLaterUntil" TIMESTAMP(3);
+ALTER TABLE "StockItem" ADD COLUMN "sellLaterBalance" INTEGER;
+ALTER TABLE "StockSetting" ADD COLUMN "sellAlertDay" TEXT;

@@ -68,7 +68,8 @@ const DIGEST_SYSTEM = 'You keep the running notes for one client of SOLLUNA (Ama
 const MAX_TURNS = 6;
 
 const MEMORY_KEY = z.string().trim().min(1).max(60).regex(/^[a-z0-9_.-]+$/i);
-type Bound = { orgId: string; runId: string };
+/** clientAsked: the client's own message is waiting for this turn's reply (not only a system note). */
+type Bound = { orgId: string; runId: string; clientAsked?: boolean };
 /** Client-chat tools the manager may also run from the owner chat (owner, 11 Dec 2026: every taught skill for every manager). */
 const OWNER_WORK_TOOLS = ['set_seller_account', 'start_pipeline', 'pipeline_save', 'pipeline_next', 'get_ca_files'];
 
@@ -235,7 +236,7 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
     const open = isOpen();
     const dueAt = open ? new Date(Date.now() + REPLY_DELAY_SEC * 1000) : new Date(nextOpen().getTime() + REPLY_DELAY_SEC * 1000);
     if (!open && !update) await this.closedNote(orgId);
-    const note = update ? `update:${update}`.slice(0, 300) : undefined;
+    const note = update ? `update:${update}`.slice(0, 2500) : undefined;
     // The client's own message wins: a reply already queued for them sees the newest pipeline step in the facts anyway.
     if (queued) await this.db.agentRun.update({ where: { id: queued.id }, data: update ? {} : { dueAt, note: null } });
     else await this.db.agentRun.create({ data: { organizationId: orgId, dueAt, note } });
@@ -287,7 +288,8 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       if (human) return this.finish(runId, 'SKIPPED', 'team member active in chat');
 
       const started = Date.now();
-      const bound: Bound = { orgId, runId };
+      const answered = await this.db.message.findFirst({ where: { conversationId: conv.id, senderType: 'STAFF', isInternalNote: false }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+      const bound: Bound = { orgId, runId, clientAsked: !update || Boolean(lastClient && (!answered || lastClient.createdAt > answered.createdAt)) };
       const pipelineText = await this.pipelines.contextFor(orgId);
       const extra = (await Promise.all(this.factProviders.map((p) => p(orgId).catch(() => null)))).filter(Boolean).join('\n');
       const context = `${await this.clientFacts(orgId)}${extra ? `\n${extra}` : ''}${pipelineText ? `\n\n${pipelineText}` : ''}`;
@@ -571,6 +573,7 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
     }
     if (name === 'flipkart_stock_zero') {
       // The client's own request is the approval (owner, 23 Dec 2026). Only 0 can be set.
+      if (!b.clientAsked) return 'Not started: the client has not asked for this. Only tell them; they can reply or use the Dashboard button.';
       const d = z.object({ item: z.string().trim().min(1).max(120) }).parse(input);
       const job = this.ownerActions.get('flipkart_stock_zero');
       return job ? job(b.orgId, { item: d.item, from: 'CLIENT' }) : 'This is not available right now; use escalate_to_team.';
