@@ -186,7 +186,7 @@ const mps = (m: Month) => m.marketplaces.map((x) => (x === 'AMAZON' ? 'Amazon' :
 function Money({ money, go }: { money: NonNullable<HomeData['money']>; go: Go }) {
   const { months, upcoming } = money;
   const m = months[months.length - 1];
-  const next = upcoming && <p className="text-xs text-ink-3">{upcoming.label}: {upcoming.due ? 'the final report is being prepared.' : 'the final report comes after the 20th, when the marketplaces settle the month.'}</p>;
+  const next = upcoming && !(m?.status === 'TEMPORARY' && m.label === upcoming.label) && <p className="text-xs text-ink-3">{upcoming.label}: {upcoming.due ? 'the final report is being prepared.' : 'the final report comes after the 20th, when the marketplaces settle the month.'}</p>;
   if (!m) return <section className="card space-y-2 p-5" aria-label="Sale and profit"><h2 className="font-display text-xl">Sale and profit</h2><p className="text-sm text-ink-3">Your profit for each month appears here after the 20th of the next month, when the marketplaces have settled its orders.</p></section>;
   const before = months[months.length - 2];
   // Compared only when both months are final and cover the same marketplaces.
@@ -201,7 +201,7 @@ function Money({ money, go }: { money: NonNullable<HomeData['money']>; go: Go })
         <div><dt className="text-xs text-ink-3">Sale</dt><dd className="font-display text-xl sm:mt-2">{rs(m.sale)}</dd></div>
         <div><dt className="text-xs text-ink-3">After fees and returns</dt><dd className="font-display text-xl sm:mt-2">{rs(m.payout)}</dd></div>
       </dl>
-      {m.status !== 'FINAL' && <p className="mt-3 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-900">{m.status === 'TEMPORARY' ? 'From Flipkart’s early report. The final figures come on the 20th.' : m.missingCost.length ? `Purchase price is missing for ${m.missingCost.length} item${m.missingCost.length === 1 ? '' : 's'}, so the real profit is lower.` : 'Some purchase prices or settlements are not confirmed yet.'}</p>}
+      {m.status !== 'FINAL' && <p className="mt-3 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-900">{m.status === 'TEMPORARY' ? `From Flipkart’s early report. ${upcoming?.due ? 'The final report is being prepared.' : 'The final figures come after the 20th.'}` : m.missingCost.length ? `Purchase price is missing for ${m.missingCost.length} item${m.missingCost.length === 1 ? '' : 's'}, so the real profit is lower.` : 'Some purchase prices or settlements are not confirmed yet.'}</p>}
       {months.length > 1 && <ProfitChart months={months} />}
       {next && <div className="mt-3">{next}</div>}
     </section>
@@ -213,6 +213,8 @@ function ProfitChart({ months }: { months: Month[] }) {
   const top = Math.max(0, ...months.map((m) => m.profit)), bottom = Math.min(0, ...months.map((m) => m.profit));
   const H = 110, span = top - bottom || 1, up = (top / span) * H, down = H - up;
   const s = on === null ? null : months[on];
+  // Lighter bars only mean something next to final ones.
+  const unsure = months.filter((m) => m.status !== 'FINAL').length, mixed = unsure > 0 && unsure < months.length;
   return (
     <figure className="mt-5">
       <figcaption className="flex min-h-[2rem] flex-wrap items-end justify-between gap-x-3 text-xs text-ink-3"><span className="font-semibold text-ink-2">Profit by month</span><span aria-live="polite">{s ? `${s.label}: ${rs(s.profit)} profit on ${rs(s.sale)} sale` : ''}</span></figcaption>
@@ -221,15 +223,15 @@ function ProfitChart({ months }: { months: Month[] }) {
           const h = Math.max(2, (Math.abs(m.profit) / span) * H), neg = m.profit < 0;
           return (
             <button key={m.period} type="button" className={`min-w-0 flex-1 rounded-lg pb-1 ${on === i ? 'bg-ivory' : ''}`} onMouseEnter={() => setOn(i)} onFocus={() => setOn(i)} onClick={() => setOn(i)} aria-label={`${m.label}: ${rs(m.profit)} profit, ${STATUS[m.status][0].toLowerCase()}`}>
-              <span className="flex flex-col items-center justify-end" style={{ height: up + 18 }}>{!neg && <><span className="text-[11px] tabular-nums text-ink-2">{short(m.profit)}</span><span className="w-6 rounded-t" style={{ height: h, background: BLUE, opacity: m.status === 'FINAL' ? 1 : 0.5 }} /></>}</span>
+              <span className="flex flex-col items-center justify-end" style={{ height: up + 18 }}>{!neg && <><span className="text-[11px] tabular-nums text-ink-2">{short(m.profit)}</span><span className="w-6 rounded-t" style={{ height: h, background: BLUE, opacity: mixed && m.status !== 'FINAL' ? 0.5 : 1 }} /></>}</span>
               <span className="block h-px bg-ink/20" />
-              {bottom < 0 && <span className="flex flex-col items-center" style={{ height: down + 18 }}>{neg && <><span className="w-6 rounded-b" style={{ height: h, background: BLUE, opacity: m.status === 'FINAL' ? 1 : 0.5 }} /><span className="text-[11px] tabular-nums text-ink-2">{short(m.profit)}</span></>}</span>}
+              {bottom < 0 && <span className="flex flex-col items-center" style={{ height: down + 18 }}>{neg && <><span className="w-6 rounded-b" style={{ height: h, background: BLUE, opacity: mixed && m.status !== 'FINAL' ? 0.5 : 1 }} /><span className="text-[11px] tabular-nums text-ink-2">{short(m.profit)}</span></>}</span>}
               <span className="mt-1 block text-[11px] text-ink-3">{m.label.slice(0, 3)}</span>
             </button>
           );
         })}
       </div>
-      {months.some((m) => m.status !== 'FINAL') && <p className="mt-1 text-[11px] text-ink-3">Lighter bars are estimates.</p>}
+      {unsure > 0 && <p className="mt-1 text-[11px] text-ink-3">{mixed ? 'Lighter bars are estimates.' : 'All of these are estimates until every purchase price is confirmed.'}</p>}
     </figure>
   );
 }

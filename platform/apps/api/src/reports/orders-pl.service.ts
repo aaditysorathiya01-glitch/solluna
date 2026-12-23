@@ -225,6 +225,22 @@ export class OrdersPlService implements OnModuleInit {
    * so both see what the client sees. A month with a missing or unconfirmed purchase price is ESTIMATED, never final.
    */
   async monthly(orgId: string, count: number) {
+    // The order lines are heavy to read: the totals are kept until a report, a purchase price or an item name changes.
+    const [reports, prices, names] = await Promise.all([
+      this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE', publishedAt: { not: null } }, select: { id: true }, orderBy: { id: 'asc' } }),
+      this.db.productCost.findMany({ where: { organizationId: orgId }, select: { id: true, costPaise: true, effectiveFrom: true }, orderBy: { id: 'asc' } }),
+      this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true, packQty: true }, orderBy: { sku: 'asc' } }),
+    ]);
+    const key = JSON.stringify([new Date().toISOString().slice(0, 7), count, reports, prices, names]);
+    const kept = this.monthlyKept.get(orgId);
+    if (kept?.key === key) return kept.value;
+    const value = await this.monthlyNow(orgId, count);
+    this.monthlyKept.set(orgId, { key, value });
+    return value;
+  }
+  private readonly monthlyKept = new Map<string, { key: string; value: Awaited<ReturnType<OrdersPlService['monthlyNow']>> }>();
+
+  private async monthlyNow(orgId: string, count: number) {
     const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE', publishedAt: { not: null }, periodMonth: { gte: periodDate(plWindow().first) } }, orderBy: { createdAt: 'desc' }, select: { id: true, marketplace: true, periodMonth: true, meta: true } });
     const latest = new Map<string, (typeof rows)[number]>();
     for (const r of rows) { const k = `${r.marketplace}:${r.periodMonth.toISOString()}`; if (!latest.has(k)) latest.set(k, r); }
