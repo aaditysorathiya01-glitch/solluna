@@ -337,7 +337,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
     const cell = r.locator('td').nth(3);
     await cell.getByText(/\b(\d+|NA) units?\b/).first().hover({ timeout: 10_000 });
     const box = page.locator('#input-field-stock:visible').first();
-    await cell.locator('svg').first().click({ timeout: 10_000, force: true });
+    await cell.locator('svg').first().click({ timeout: 4000, force: true }).catch(() => undefined);
     if (!(await box.waitFor({ timeout: 4000 }).then(() => true, () => false))) await cell.getByText(/\b(\d+|NA) units?\b/).first().click({ timeout: 10_000 });
     await box.waitFor({ timeout: 8000 });
     // The box opens with this row's stock in it: proof that it belongs to this SKU.
@@ -351,7 +351,9 @@ export class FlipkartStockZeroService implements OnModuleInit {
     if (dry) { await page.keyboard.press('Escape'); return was; }
     if (await apply.isDisabled()) throw new Error('Apply is not available for this SKU');
     await apply.click({ timeout: 8000 });
-    for (let i = 0; i < 48; i++) { await page.waitForTimeout(250); if (/(?:^|\s)0 units?\b/.test((await cell.innerText().catch(() => '')).replace(/\s+/g, ' '))) break; }
+    // The box answers "Value updated successfully. It will be reflected shortly."; the table keeps the old figure (seen 23 Dec 2026).
+    // Without that answer the counts read at the end decide.
+    await page.getByText(/updated successfully/i).first().waitFor({ timeout: 12_000 }).catch(() => undefined);
     return was;
   }
 
