@@ -286,7 +286,10 @@ export class FlipkartStockZeroService implements OnModuleInit {
       const body = JSON.stringify(ls.slice(n, n + 20).map((l) => ({ listing_id: l.listingId, service_profile: l.profile || 'NON_FBF' })));
       const r = await page.evaluate(async (q) => { const x = await fetch(q.url, { method: 'POST', headers: q.headers, body: q.body, credentials: 'include' }); return { status: x.status, text: await x.text() }; }, { url: ask.url!.replace(/listingsDataForStates.*$/, 'listingsStockCount'), headers: ask.headers ?? {}, body });
       if (r.status !== 200) throw new Error(`Flipkart's stock list answered ${r.status}`);
-      for (const [id, v] of Object.entries(JSON.parse(r.text) as Record<string, Record<string, { quantity?: number }[]>>)) {
+      const got = JSON.parse(r.text) as Record<string, Record<string, { quantity?: number }[]>>;
+      const odd = ls.slice(n, n + 20).filter((l) => !Object.values(got[l.listingId] ?? {}).flat().some((x) => typeof x?.quantity === 'number'));
+      if (odd.length) this.log.log(`no quantity: ${odd.slice(0, 6).map((l) => `${l.sku}=${JSON.stringify(got[l.listingId])?.slice(0, 160)}`).join(' | ')}`);
+      for (const [id, v] of Object.entries(got)) {
         const places = Object.values(v ?? {}).flat().filter((x) => typeof x?.quantity === 'number');
         if (places.length) out.set(id, { units: places.reduce((a, x) => a + x.quantity!, 0), places: places.length });
       }
