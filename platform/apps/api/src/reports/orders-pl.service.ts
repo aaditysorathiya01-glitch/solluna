@@ -220,6 +220,32 @@ export class OrdersPlService implements OnModuleInit {
     return rows.map((r) => ({ period: r.periodMonth.toISOString().slice(0, 7), published: Boolean(r.publishedAt) })).filter((r) => !seen.has(r.period) && seen.add(r.period)).map((r) => ({ ...r, label: monthName(r.period) }));
   }
 
+  /**
+   * Dashboard (owner, 23 Dec 2026): totals of the last published months, newest last. Published reports only, for staff too,
+   * so both see what the client sees. A month with a missing or unconfirmed purchase price is ESTIMATED, never final.
+   */
+  async monthly(orgId: string, count: number) {
+    const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE', publishedAt: { not: null }, periodMonth: { gte: periodDate(plWindow().first) } }, orderBy: { createdAt: 'desc' }, select: { id: true, marketplace: true, periodMonth: true, meta: true } });
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) { const k = `${r.marketplace}:${r.periodMonth.toISOString()}`; if (!latest.has(k)) latest.set(k, r); }
+    const months = [...new Set([...latest.values()].map((r) => r.periodMonth.toISOString().slice(0, 7)))].sort().slice(-count);
+    const out = [];
+    for (const period of months) {
+      const mine = [...latest.values()].filter((r) => r.periodMonth.toISOString().slice(0, 7) === period).sort((a, b) => a.marketplace.localeCompare(b.marketplace));
+      const stored = await this.db.ordersPl.findMany({ where: { id: { in: mine.map((r) => r.id) } }, select: { lines: true } });
+      const v = await this.compute(orgId, periodDate(period), stored.flatMap((r) => (r.lines ?? []) as unknown as StoredLine[]));
+      const meta = mine.map((r) => r.meta as { complete?: boolean; provisional?: unknown } | null);
+      const s = v.summary;
+      const unsure = s.missingCost.length > 0 || v.items.some((i) => i.netUnits > 0 && i.costConfirmed === false);
+      out.push({
+        period, label: monthName(period), marketplaces: mine.map((r) => r.marketplace), orders: s.funnel.overall.orders,
+        sale: s.settlement.sale, payout: s.settlement.total, purchase: s.profit.purchase, profit: s.profit.profit, missingCost: s.missingCost,
+        status: meta.some((m) => m?.provisional) ? 'TEMPORARY' as const : unsure || meta.some((m) => m?.complete === false) ? 'ESTIMATED' as const : 'FINAL' as const,
+      });
+    }
+    return out;
+  }
+
   async view(user: AuthUser, orgId: string, period: string, mp?: string) {
     const row = await this.row(user, orgId, period, mp === 'AMAZON' ? 'AMAZON' : 'FLIPKART');
     if (!row) return null;

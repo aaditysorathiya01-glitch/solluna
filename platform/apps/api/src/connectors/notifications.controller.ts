@@ -5,7 +5,8 @@ import type { AuthUser } from '../auth/auth.types';
 import { IN_APP_HIDDEN_TYPES } from './dispatcher.service';
 
 /** Hides older rows of what now lives only in Manager Chat / Listings & Mapping (owner, 24 Nov 2026). */
-const visible = (userId: string) => ({
+/** Notifications a client sees in the app (also used by the dashboard). */
+export const visible = (userId: string) => ({
   userId,
   type: { notIn: IN_APP_HIDDEN_TYPES },
   NOT: { AND: [{ type: { in: ['request.created', 'request.status_changed'] } }, { OR: [{ title: { contains: 'mapping', mode: 'insensitive' as const } }, { title: { contains: 'listing', mode: 'insensitive' as const } }] }] },

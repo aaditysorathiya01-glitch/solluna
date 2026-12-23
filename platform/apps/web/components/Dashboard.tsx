@@ -14,6 +14,7 @@ import { LabelCropper } from './LabelCropper';
 import { ReturnsArea } from './Returns';
 import { ListingHealth } from './ListingHealth';
 import { StockArea } from './Stock';
+import { Home } from './Home';
 import { Modal, SubTabs } from './ui';
 import { AccountSettings, type MeFull } from './Settings';
 
@@ -37,15 +38,15 @@ interface Plan { code: string; name: string; pricePaise: number; features: PlanF
 interface ChatSummary { managerPending: { assignBy: string } | null; managers: { id: string; name: string; staffRole: string }[]; messages: { id: string; body: string; senderType: string; createdAt: string; sender: { id: string; name: string } }[] }
 interface Notification { id: string; title: string; body: string; createdAt: string; readAt: string | null; link?: string | null }
 
-/** Client navigation: five work areas. Settings, plan & billing and documents live in the account menu (top right). */
-const TABS = ['chat', 'listings', 'labels', 'stock', 'returns', 'reports', 'notifications'] as const;
+/** Client navigation: the dashboard first (owner, 23 Dec 2026), then Manager Chat and the work areas. Settings, plan & billing and documents live in the account menu (top right). */
+const TABS = ['home', 'chat', 'listings', 'labels', 'stock', 'returns', 'reports', 'notifications'] as const;
 const MENU = ['accounts', 'settings', 'billing', 'documents'] as const;
 type Tab = (typeof TABS)[number] | (typeof MENU)[number];
 const ALL: readonly string[] = [...TABS, ...MENU];
 /** Older links (?tab=overview, catalog, approvals …) still land somewhere sensible. */
-const ALIAS: Record<string, Tab> = { overview: 'chat', services: 'chat', requests: 'notifications', approvals: 'notifications', tickets: 'notifications', inventory: 'stock', catalog: 'listings' };
-const TAB_LABEL: Record<Tab, string> = { chat: 'Manager Chat', listings: 'Listings & Mapping', labels: 'Labels', stock: 'Stock', returns: 'Returns & SPF', reports: 'Reports', notifications: 'Notifications', accounts: 'Seller accounts', settings: 'Settings', billing: 'Plan & billing', documents: 'Documents' };
-const toTab = (p: string | null): Tab => (p && ALL.includes(p) ? (p as Tab) : (p && ALIAS[p]) || 'chat');
+const ALIAS: Record<string, Tab> = { overview: 'home', dashboard: 'home', services: 'chat', requests: 'notifications', approvals: 'notifications', tickets: 'notifications', inventory: 'stock', catalog: 'listings' };
+const TAB_LABEL: Record<Tab, string> = { home: 'Dashboard', chat: 'Manager Chat', listings: 'Listings & Mapping', labels: 'Labels', stock: 'Stock', returns: 'Returns & SPF', reports: 'Reports', notifications: 'Notifications', accounts: 'Seller accounts', settings: 'Settings', billing: 'Plan & billing', documents: 'Documents' };
+const toTab = (p: string | null): Tab => (p && ALL.includes(p) ? (p as Tab) : (p && ALIAS[p]) || 'home');
 
 export { Status, human } from './ui';
 import { Status, human } from './ui';
@@ -98,12 +99,12 @@ export function Dashboard() {
   const visible: Tab[] = hasPlan ? [...TABS] : lapsed ? ['reports', 'notifications'] : [];
   const menu: Tab[] = hasPlan || lapsed ? [...MENU] : [];
   const reachable = [...visible, ...menu];
-  const current: Tab | null = reachable.includes(tab) ? tab : hasPlan ? 'chat' : null;
+  const current: Tab | null = reachable.includes(tab) ? tab : hasPlan ? 'home' : null;
   const go = (t: Tab) => { setTab(t); window.history.replaceState(null, '', `?tab=${t}`); if (t === 'notifications') refreshUnread(); };
   const header = (
     <header className="border-b border-ink/10 bg-white">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
-        <Logo href="/dashboard" onClick={() => go('chat')} />
+        <Logo href="/dashboard" onClick={() => go('home')} />
         <AccountMenu name={me.organization?.brandName ?? me.organization?.legalName ?? me.user.name} items={menu} labels={TAB_LABEL} onPick={go} onLogout={logout} />
       </div>
       {visible.length > 0 && (
@@ -142,6 +143,7 @@ export function Dashboard() {
   }
 
   const manager = chat?.managers[0] ?? null;
+  const lastReply = [...(chat?.messages ?? [])].reverse().find((m) => m.senderType === 'STAFF' && m.body.trim());
 
   return (
     <div className="min-h-screen">
@@ -149,6 +151,7 @@ export function Dashboard() {
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         {flashBox}
 
+        {current === 'home' && <Home name={me.user.name.split(' ')[0]} manager={manager && { name: manager.name, lastMessage: lastReply ? { body: lastReply.body, at: lastReply.createdAt } : null }} onGo={go} />}
         {current === 'chat' && (
           <div className="space-y-4">
             <section className="card flex flex-wrap items-center justify-between gap-4 p-5" aria-label="Your account manager">
