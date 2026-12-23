@@ -5,6 +5,7 @@ import { Empty, Flash, Status, SubTabs, d, errText, formBody, human, mpName, use
 import type { Listing, MarketplaceRow, Mapping } from './ClientCatalog';
 import { InventoryPanel, LabelsPanel, ThankYouPanel } from './Fulfilment';
 import { ReturnsArea } from './Returns';
+import { ListingHealth } from './ListingHealth';
 
 interface Onboarding { complete: boolean; steps: { key: string; label: string; done: boolean }[] }
 
@@ -39,7 +40,7 @@ export function OpsClients() {
           <SubTabs tabs={TABS} value={tab} onChange={setTab} />
           <Flash msg={flash} onClose={() => setFlash(null)} />
           {tab === 'setup' && <Setup key={current.id} orgId={current.id} onFlash={setFlash} />}
-          {tab === 'listings' && <OpsListings key={current.id} orgId={current.id} onFlash={setFlash} />}
+          {tab === 'listings' && <div key={current.id} className="space-y-4"><ListingHealth orgId={current.id} /><OpsListings orgId={current.id} onFlash={setFlash} /></div>}
           {tab === 'mapping' && <OpsMappings key={current.id} orgId={current.id} onFlash={setFlash} />}
           {tab === 'labels' && <div key={current.id} className="space-y-4"><LabelUpload orgId={current.id} onFlash={bump} /><LabelsPanel key={rev} orgId={current.id} /></div>}
           {tab === 'notes' && <ThankYouPanel key={current.id} orgId={current.id} staff />}

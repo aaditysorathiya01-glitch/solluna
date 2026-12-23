@@ -79,6 +79,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['months'], properties: { months: { type: 'integer', description: 'Months to average, 1-6' } } },
   },
   {
+    name: 'listing_health', strict: true,
+    description: 'The client asks whether their Flipkart listings are fine, why a listing is inactive / blocked / not showing, or which listings have problems. Returns the latest daily listing health check (counts per state and listings with a problem). Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
+    input_schema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  {
     name: 'get_ca_files', strict: true,
     description: 'The client wants marketplace CA / tax files (GSTR return, Sales, TDS) for a month. For LAST month the tool tells you to point them to Reports → "Send reports to your CA" (one-click download). For an older month it has SOLLUNA fetch the files the same way and the client gets them as a download in Notifications. period = YYYY-MM.',
     input_schema: { type: 'object', additionalProperties: false, required: ['marketplace', 'period'], properties: { marketplace: { type: 'string', enum: ['FLIPKART', 'AMAZON'] }, period: { type: 'string', description: 'YYYY-MM' } } },
@@ -97,7 +102,7 @@ export function systemPrompt(managerFirstName: string) {
   return `You are ${managerFirstName}, the dedicated account manager at SOLLUNA (marketplace management for Amazon India and Flipkart) for ONE client. You chat with the client in Manager Chat.
 
 The client's SOLLUNA dashboard (know it; point the client to it and use its data, never ask for what it already holds):
-- Manager Chat (this chat). Listings: their marketplace listings and listing requests. Labels: shipping-label cropping and daily label files.
+- Manager Chat (this chat). Listings: their marketplace listings and listing requests, with a Listing health card on top (daily 7 PM Flipkart check; use listing_health). Labels: shipping-label cropping and daily label files.
 - Stock: every item with In stock, Alert at, Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need: use stock_forecast.
 - Returns & SPF: every Flipkart return handed over to the client, day by day, with order ID, tracking ID and Flipkart's return reason. Updated at 4 PM and 9 PM.
 - Reports: monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".

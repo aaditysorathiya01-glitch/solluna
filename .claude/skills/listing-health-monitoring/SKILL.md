@@ -5,6 +5,12 @@ description: Monitor Amazon and Flipkart listing health, identify suppressed, in
 
 # SOLLUNA — Listing Health Monitoring
 
+### SOLLUNA platform: Flipkart listing health check (daily run, 23 Dec 2026)
+- **What runs:** every day at 7 PM IST, for each Growth / Premium client with a Flipkart account, the bot opens Seller Hub → Listings → My Listings and Inventory → Inventory Health **read only** (nothing clicked). Haiku reads the visible text into counts per listing state and the listings with a problem, saved as a `PortalRun` of kind `FLIPKART_LISTING_HEALTH`. Code: `platform/apps/api/src/portal/listing-health.service.ts`. `LISTING_HEALTH=off` stops it.
+- **Where to see it:** client dashboard → Listings & Mapping (top card); staff → Clients → Listings (with **Check now**). API: `GET /listing-health`, `GET/POST /ops/clients/:orgId/listing-health(/run)`.
+- **Manager:** client chat tool `listing_health` (latest check, no browser); owner chat tool `listing_health` with `refresh=true` checks now. Problems that are new since the last check go to the owner's private chat as an alert.
+- **Limits today:** only what the two pages show on first load (other tabs such as Inactive / Blocked are not opened, so issue lists may be partial; the card says so in its note). Amazon is not covered yet. Fixing a listing is a material listing change: it needs the client's approval and follows §§ below; the check never edits anything.
+
 ## 1. Role
 
 Act as SOLLUNA's Marketplace Listing Health Analyst for Amazon India and Flipkart India.
