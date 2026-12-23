@@ -118,8 +118,8 @@ export class ManagerAgentService implements OnModuleInit {
 
   /** Set by the portal bot's report service (avoids a module cycle): fetch / point to CA files for a month. */
   caFiles?: (orgId: string, mp: 'FLIPKART' | 'AMAZON', period: string) => Promise<string>;
-  stockForecast?: (orgId: string, months: number) => Promise<string>;
-  stockForecastFile?: (orgId: string, months: number, visibility: 'CLIENT' | 'INTERNAL') => Promise<{ id: string; fileName: string; mimeType: string } | null>;
+  stockForecast?: (orgId: string, months: number, budget?: number) => Promise<string>;
+  stockForecastFile?: (orgId: string, months: number, visibility: 'CLIENT' | 'INTERNAL', budget?: number) => Promise<{ id: string; fileName: string; mimeType: string } | null>;
 
   get enabled() { return Boolean(process.env.ANTHROPIC_API_KEY) && process.env.MANAGER_AGENT !== 'off'; }
 
@@ -559,13 +559,13 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
     }
     if (name === 'stock_forecast') {
       if (!this.stockForecast) return 'Stock estimate is not available right now; use escalate_to_team.';
-      const d = z.object({ months: z.number().int().min(1).max(6).optional() }).parse(input ?? {});
-      const text = await this.stockForecast(b.orgId, d.months ?? 1);
+      const d = z.object({ months: z.number().int().min(1).max(6).optional(), budget_inr: z.number().min(0).optional() }).parse(input ?? {});
+      const text = await this.stockForecast(b.orgId, d.months ?? 1, d.budget_inr);
       if (!/^Next month stock estimate/.test(text)) return text;
       const a = await this.db.managerAssignment.findFirst({ where: { organizationId: b.orgId, isPrimary: true, endedAt: null }, select: { managerId: true } });
       if (!a) return 'No manager assigned yet; the estimate was not sent.';
       // The full item-wise list goes to the client as it is (owner, 12 Dec 2026): the model never retypes or shortens it.
-      const file = await this.stockForecastFile?.(b.orgId, d.months ?? 1, 'CLIENT').catch(() => null);
+      const file = await this.stockForecastFile?.(b.orgId, d.months ?? 1, 'CLIENT', d.budget_inr).catch(() => null);
       await this.chat.typeAndPost(b.orgId, a.managerId, text, { byAgent: true, documentIds: file ? [file.id] : [] });
       return 'The full item-wise estimate (every item, rate, amount and total, plus an Excel file) was sent to the client. Do not repeat or summarise it and do not promise more messages; add at most one short line in the client\'s language.';
     }
@@ -725,7 +725,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'save_owner_rule', description: "Save or update one of the owner's standing instructions for this client. key = short snake_case topic, value = the instruction in plain English.", input_schema: { type: 'object', additionalProperties: false, required: ['key', 'value'], properties: { key: { type: 'string' }, value: { type: 'string' } } } },
       { name: 'remove_owner_rule', description: "Remove one of the owner's instructions for this client by its key.", input_schema: { type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string' } } } },
       { name: 'flipkart_keyword_research', description: "Flipkart keyword research for a topic (Search Trends): keywords with 1,000+ weekly searches, list + Excel in this owner chat (2–5 minutes).", input_schema: { type: 'object', additionalProperties: false, required: ['topic'], properties: { topic: { type: 'string' } } } },
-      { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
+      { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full. Set budget_inr whenever an amount to spend is mentioned (\"200000 hai mere paas\", \"2 lakh ka stock\"): the plan then uses the whole budget, best split over all items. If they say the list ignored their budget, call it again with budget_inr; never explain the old list.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, budget_inr: { type: 'number', description: 'Rupees to spend, when an amount was given' }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
       { name: 'spf_claims', description: "This client's Flipkart SPF claims (damaged / fake / missing returns): order, status, Flipkart claim ID, approved amount and any error. Read only; the client raises a claim in Returns & SPF.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'listing_health', description: "This client's Flipkart listing health (Growth+): counts per listing state and the listings with a problem (inactive, blocked, out of stock...) from the latest daily read-only check at 7 PM, plus what is new. refresh=true checks Flipkart now (2-3 minutes). Fixing a listing needs the client's approval.", input_schema: { type: 'object', additionalProperties: false, properties: { refresh: { type: 'boolean' } } } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
@@ -800,14 +800,14 @@ ${chatText || '(no messages yet)'}`;
           out = job ? await job(orgId, u.input) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: 'flipkart_reports', input: u.input as Prisma.InputJsonValue, result: out.slice(0, 200) } });
         } else if (u.name === 'stock_forecast') {
-          const text = this.stockForecast ? await this.stockForecast(orgId, Number(inp.months ?? 1)) : 'Stock estimate is not available.';
+          const text = this.stockForecast ? await this.stockForecast(orgId, Number(inp.months ?? 1), Number(inp.budget_inr) || undefined) : 'Stock estimate is not available.';
           if (/^Next month stock estimate/.test(text)) {
             const toClient = String(inp.send_to_client) === 'true';
             const mgr = toClient ? await this.db.managerAssignment.findFirst({ where: { organizationId: orgId, isPrimary: true, endedAt: null }, select: { managerId: true } }) : null;
             const months = Number(inp.months ?? 1);
-            const cf = mgr ? await this.stockForecastFile?.(orgId, months, 'CLIENT').catch(() => null) : null;
+            const cf = mgr ? await this.stockForecastFile?.(orgId, months, 'CLIENT', Number(inp.budget_inr) || undefined).catch(() => null) : null;
             if (mgr) await this.chat.typeAndPost(orgId, mgr.managerId, text, { byAgent: true, documentIds: cf ? [cf.id] : [] });
-            const own = await this.stockForecastFile?.(orgId, months, 'INTERNAL').catch(() => null);
+            const own = await this.stockForecastFile?.(orgId, months, 'INTERNAL', Number(inp.budget_inr) || undefined).catch(() => null);
             await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: mgr ? `Sent to the client:\n${text}` : text, attachments: own ? ([own] as unknown as Prisma.InputJsonValue) : undefined } });
             out = `The full item-wise estimate was posted in this chat${mgr ? ' and sent to the client exactly as shown' : ''}. Do not repeat it; add at most one short line.`;
           } else out = text;

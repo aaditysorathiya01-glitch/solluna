@@ -79,12 +79,12 @@ export class LabelAutoService implements OnModuleInit {
     await this.access.assertOrg(user, orgId);
     const [setting, runs] = await Promise.all([
       this.db.labelAutoSetting.findUnique({ where: { organizationId: orgId } }),
-      this.db.labelAutoRun.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 7, select: { id: true, day: true, step: true, status: true, dry: true, accepted: true, labeled: true, rtd: true, missing: true, error: true, updatedAt: true } }),
+      this.db.labelAutoRun.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: 'desc' }, take: 7, select: { id: true, day: true, step: true, status: true, dry: true, accepted: true, labeled: true, rtd: true, missing: true, cropJobIds: true, error: true, updatedAt: true } }),
     ]);
     return {
       included: await this.included(orgId),
       setting: setting ?? { enabled: false, time: '11:00', layout: 'A4_4UP', mode: 'AUTO', includeInvoices: false, markRtd: false, rtdConsentAt: null },
-      runs: runs.map((r) => ({ ...r, labeled: r.labeled.length, rtd: r.rtd.length, missing: r.missing.length })),
+      runs: runs.map(({ cropJobIds, ...r }) => ({ ...r, files: cropJobIds.length, labeled: r.labeled.length, rtd: r.rtd.length, missing: r.missing.length })),
     };
   }
 
@@ -201,6 +201,12 @@ export class LabelAutoService implements OnModuleInit {
 
     // CROP needs no browser.
     if (run.step === 'CROP') return this.crop(run.id, run.organizationId, run.pdfKeys, setting, log, save);
+
+    // 23 Dec 2026: Flipkart took over 20 minutes to show 32 RTD orders in To Dispatch and the client's file waited for that
+    // check. Printed labels are cropped first; the check goes on, and labels printed later get their own file.
+    if (run.step === 'CHECK' && !run.dry && run.pdfKeys.length > run.cropJobIds.length) {
+      await this.cropNew(run.id, run.organizationId, run.pdfKeys, setting, log, save).catch((e) => note('CROP', `Not cropped yet, trying again at the end: ${(e as Error).message.slice(0, 160)}`));
+    }
 
     // A cloud browser lives 15 minutes: reuse one only while it is younger than 10.
     let reused = this.browsers.get(run.organizationId);
@@ -365,17 +371,26 @@ export class LabelAutoService implements OnModuleInit {
     await save({ step: worked ? 'CHECK' : 'CROP', status: 'WAITING', checks: 0, nextAt: new Date(Date.now() + (worked ? nextWaitMs(0) : 0)) });
   }
 
-  private async crop(id: string, orgId: string, keys: string[], setting: { layout: string; mode: string; includeInvoices: boolean } | null, log: LogLine[], save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
+  /** Crop the label files that have no cropped file yet and tell the client. Returns how many. */
+  private async cropNew(id: string, orgId: string, keys: string[], setting: { layout: string; mode: string; includeInvoices: boolean } | null, log: LogLine[], save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>): Promise<number> {
     const day = istDay();
     const before = await this.db.labelAutoRun.findUniqueOrThrow({ where: { id }, select: { cropJobIds: true } });
     const done = before.cropJobIds.length;
     keys = keys.slice(done); // a recheck crops only the new label files
     const jobIds: string[] = [...before.cropJobIds];
-    for (const [i, key] of keys.entries()) jobIds.push(await this.crops.createFromBot(orgId, key, `flipkart-labels-${day}${done ? `-recheck${keys.length > 1 ? `-${i + 1}` : ''}` : keys.length > 1 ? `-${i + 1}` : ''}.pdf`, { mode: setting?.mode ?? 'AUTO', layout: setting?.layout ?? 'A4_4UP', includeInvoices: setting?.includeInvoices ?? false }));
-    log.push({ at: new Date().toISOString(), step: 'CROP', note: keys.length ? `Crop started for ${keys.length} file(s)` : 'No new labels today' });
-    await save({ step: 'DONE', status: 'DONE', cropJobIds: jobIds });
+    for (const [i, key] of keys.entries()) { jobIds.push(await this.crops.createFromBot(orgId, key, `flipkart-labels-${day}${done ? `-recheck${keys.length > 1 ? `-${i + 1}` : ''}` : keys.length > 1 ? `-${i + 1}` : ''}.pdf`, { mode: setting?.mode ?? 'AUTO', layout: setting?.layout ?? 'A4_4UP', includeInvoices: setting?.includeInvoices ?? false })); await save({ cropJobIds: jobIds }); }
+    if (!keys.length) return 0;
+    log.push({ at: new Date().toISOString(), step: 'CROP', note: `Crop started for ${keys.length} file(s)` });
+    await save({});
     const run = await this.db.labelAutoRun.findUniqueOrThrow({ where: { id } });
-    if (keys.length) await this.dispatch.emit({ type: 'labels.ready', organizationId: orgId, title: 'Today\'s Flipkart labels are ready', body: `${run.labeled.length} order item(s) labelled${run.rtd.length ? `, ${run.rtd.length} marked RTD` : ''}. Download the cropped PDF in Labels → Your cropped files.` });
+    await this.dispatch.emit({ type: 'labels.ready', organizationId: orgId, title: 'Today\'s Flipkart labels are ready', body: `${run.labeled.length} order item(s) labelled${run.rtd.length ? `, ${run.rtd.length} marked RTD` : ''}. Download the cropped PDF in Labels → Your cropped files.` });
+    return keys.length;
+  }
+
+  private async crop(id: string, orgId: string, keys: string[], setting: { layout: string; mode: string; includeInvoices: boolean } | null, log: LogLine[], save: (d: Partial<Prisma.LabelAutoRunUpdateInput>) => Promise<unknown>) {
+    await this.cropNew(id, orgId, keys, setting, log, save);
+    if (!keys.length) log.push({ at: new Date().toISOString(), step: 'CROP', note: 'No new labels today' });
+    await save({ step: 'DONE', status: 'DONE' });
   }
 
   private async dryStop(id: string, orgId: string, shots: { step: string; png: string }[], log: LogLine[]) {

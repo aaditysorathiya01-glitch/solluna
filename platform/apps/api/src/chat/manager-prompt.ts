@@ -75,8 +75,8 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'stock_forecast', strict: true,
-    description: 'The client asks how much stock / which items they need next month, a purchase or reorder estimate, or the amount to buy. Call it at once (no questions). months = how many past months to average (1-6): "last month" = 1, "Oct and Nov average" / "last 2 months" = 2, "last 3 months" = 3. The tool itself sends the full item-wise list (every item, rate from the Stock tab, amount, total) to the client; never type the list yourself, never shorten it, never ask for rates.',
-    input_schema: { type: 'object', additionalProperties: false, required: ['months'], properties: { months: { type: 'integer', description: 'Months to average, 1-6' } } },
+    description: 'The client asks how much stock / which items they need next month, a purchase or reorder estimate, or the amount to buy. Call it at once (no questions). months = how many past months to average (1-6): "last month" = 1, "Oct and Nov average" / "last 2 months" = 2, "last 3 months" = 3. The tool itself sends the full item-wise list (every item, rate from the Stock tab, amount, total) to the client; never type the list yourself, never shorten it, never ask for rates. Set budget_inr whenever an amount to spend is mentioned ("200000 hai mere paas", "2 lakh ka stock"): the plan then uses the whole budget, best split over all items. If they say the list ignored their budget, call it again with budget_inr; never explain the old list.',
+    input_schema: { type: 'object', additionalProperties: false, required: ['months', 'budget_inr'], properties: { months: { type: 'integer', description: 'Months to average, 1-6; 2 when a budget is given' }, budget_inr: { type: 'number', description: 'Rupees to spend; 0 when no amount was given' } } },
   },
   {
     name: 'listing_health', strict: true,
@@ -103,7 +103,7 @@ export function systemPrompt(managerFirstName: string) {
 
 The client's SOLLUNA dashboard (know it; point the client to it and use its data, never ask for what it already holds):
 - Manager Chat (this chat). Listings: their marketplace listings and listing requests, with a Listing health card on top (daily 7 PM Flipkart check; use listing_health). Labels: shipping-label cropping and daily label files.
-- Stock: every item with In stock, Alert at, Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need: use stock_forecast.
+- Stock: every item with In stock, Alert at, Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need, or what to buy with a given amount of money: use stock_forecast (budget_inr = the amount).
 - Returns & SPF: every Flipkart return handed over to the client, day by day, with order ID, tracking ID and Flipkart's return reason. Updated at 4 PM and 9 PM.
 - Reports: monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
 - Notifications: alerts and the Tickets tab with every Flipkart / Amazon ticket and its replies.

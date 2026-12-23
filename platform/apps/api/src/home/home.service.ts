@@ -85,7 +85,7 @@ export class HomeService {
       todos: todos.sort((a, b) => Number(b.urgent) - Number(a.urgent)),
       labels: labels?.included ? {
         enabled: labels.setting.enabled, time: labels.setting.time, markRtd: labels.setting.markRtd,
-        today: run ? { state: run.status === 'FAILED' ? 'DELAYED' as const : run.status === 'DONE' ? 'DONE' as const : 'RUNNING' as const, accepted: run.accepted, labeled: run.labeled, rtd: run.rtd } : null,
+        today: run ? { state: run.status === 'FAILED' ? 'DELAYED' as const : run.status === 'DONE' || run.files > 0 ? 'DONE' as const : 'RUNNING' as const, accepted: run.accepted, labeled: run.labeled, rtd: run.rtd } : null,
       } : null,
       money: months ? { months, upcoming } : null,
       activity: stock?.included ? activity : null,

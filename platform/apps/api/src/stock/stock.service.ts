@@ -1,3 +1,4 @@
+import { budgetPlan } from './stock-budget';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -130,9 +131,9 @@ export class StockService implements OnModuleInit {
       return `${lines.join('\n')}\nLast runs: ${r.join('; ') || 'none'}`;
     });
     this.agent.ownerActions.set('sales_history', (orgId) => this.salesHistory(orgId));
-    this.agent.ownerActions.set('stock_forecast', (orgId, input) => this.forecastText(orgId, Number((input as { months?: number })?.months ?? 1)));
-    this.agent.stockForecast = (orgId, months) => this.forecastText(orgId, months);
-    this.agent.stockForecastFile = (orgId, months, visibility) => this.forecastFile(orgId, months, visibility);
+    this.agent.ownerActions.set('stock_forecast', (orgId, input) => { const i = input as { months?: number; budget_inr?: number }; return this.forecastText(orgId, Number(i?.months ?? 1), i?.budget_inr); });
+    this.agent.stockForecast = (orgId, months, budget) => this.forecastText(orgId, months, budget);
+    this.agent.stockForecastFile = (orgId, months, visibility, budget) => this.forecastFile(orgId, months, visibility, budget);
     this.agent.ownerActions.set('stock_update_now', async (orgId, input) => {
       const what = (input as { what?: string })?.what === 'returns' ? 'returns' : 'orders';
       if (!(await this.included(orgId))) return 'Stock tracking is not in this client\'s plan.';
@@ -220,11 +221,61 @@ export class StockService implements OnModuleInit {
     const temporary = used.filter((r) => (r.meta as { provisional?: unknown } | null)?.provisional).map((r) => r.periodMonth.toISOString().slice(0, 7));
     return { periods: [...periods].reverse(), marketplaces: [...new Set(used.map((p) => p.marketplace))], rows: items, unmapped, temporary };
   }
+  /** What to buy with a fixed amount (owner, 23 Dec 2026): the last months' kept units plus the pace of the orders since stock tracking started. */
+  async budget(orgId: string, months: number, budget: number) {
+    const n = Math.min(Math.max(Math.round(months) || 2, 2), 6);
+    const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE' }, orderBy: { createdAt: 'desc' }, select: { marketplace: true, periodMonth: true, lines: true, meta: true } });
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) { const k = `${r.marketplace}:${r.periodMonth.toISOString()}`; if (!latest.has(k)) latest.set(k, r); }
+    const per = (r: (typeof rows)[number]) => r.periodMonth.toISOString().slice(0, 7);
+    const periods = [...new Set([...latest.values()].map(per))].sort().slice(-n);
+    if (!periods.length) return null;
+    const used = [...latest.values()].filter((r) => periods.includes(per(r)));
+    const map = await this.mapping(orgId);
+    const kept = new Map<string, number[]>(), all = new Map<string, number>();
+    for (const p of used) for (const l of ((p.lines as StoredLine[] | null) ?? [])) {
+      const m = map(l.sku), item = itemKey(m.item);
+      if (!item) continue;
+      const pcs = l.q * (m.packQty || 1);
+      if (l.st !== 'CANCELLED') all.set(item, (all.get(item) ?? 0) + pcs);
+      if (!l.del || ['RETURNED', 'CANCELLED', 'RETURN_REQUESTED'].includes(l.st)) continue;
+      const a = kept.get(item) ?? periods.map(() => 0);
+      a[periods.indexOf(per(p))] += pcs; kept.set(item, a);
+    }
+    const outs = await this.db.stockMove.findMany({ where: { organizationId: orgId, kind: 'ORDER_OUT', at: { gte: new Date(Date.now() - 30 * 86_400_000) } }, select: { item: true, units: true, at: true }, orderBy: { at: 'asc' } });
+    const tracked = outs.length ? Math.round((outs[outs.length - 1].at.getTime() - outs[0].at.getTime()) / 86_400_000) + 1 : 0;
+    const out = new Map<string, number>();
+    for (const o of outs) out.set(o.item, (out.get(o.item) ?? 0) - o.units);
+    const rates = await this.rates(orgId);
+    const stock = await this.db.stockItem.findMany({ where: { organizationId: orgId } });
+    const known = new Set(stock.map((s) => s.item));
+    const items = [...stock.map((s) => ({ item: s.item, inStock: s.openingSetAt ? s.balance : null })), ...[...kept.keys()].filter((i) => !known.has(i)).map((item) => ({ item, inStock: null }))].map((s) => {
+      const k = kept.get(s.item) ?? periods.map(() => 0), sent = all.get(s.item) ?? 0;
+      // Part of what is sent comes back; the P&L months say how much.
+      const share = sent ? k.reduce((a, b) => a + b, 0) / sent : 1;
+      return { ...s, months: k, recent: tracked >= 7 ? ((out.get(s.item) ?? 0) / tracked) * 30 * share : null, rate: rates.has(s.item) ? rates.get(s.item)!.paise / 100 : null };
+    });
+    return { periods, tracked, since: outs[0]?.at ?? null, budget, ...budgetPlan(items, budget) };
+  }
+
   /** The same estimate as an Excel file (owner, 12 Dec 2026: list-type data also goes as Excel). */
-  async forecastFile(orgId: string, months: number, visibility: 'CLIENT' | 'INTERNAL') {
+  async forecastFile(orgId: string, months: number, visibility: 'CLIENT' | 'INTERNAL', budget?: number) {
+    const mon = (p: string) => new Date(`${p}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    if (budget) {
+      const b = await this.budget(orgId, months, budget);
+      if (!b) return null;
+      const buy = b.rows.filter((r) => r.buy > 0);
+      const x = writeXlsx([{ name: 'Purchase plan', widths: [30, 16, 12, 12, 12, 14, 16], moneyCols: [4, 5], boldRows: [0, 2, buy.length + 3], rows: [
+        [`Purchase plan for a budget of Rs ${budget.toLocaleString('en-IN')} (${b.periods.map(mon).join(' + ')} sales${b.tracked >= 7 ? ' and current orders' : ''})`],
+        [],
+        ['Item', 'Sells per month', 'In stock', 'Buy', 'Rate (Rs)', 'Amount (Rs)', 'Lasts (days)'],
+        ...buy.map((r) => [r.item, r.monthly, r.inStock, r.buy, r.rate, Math.round(r.cost * 100) / 100, r.days]),
+        ['Total', '', '', '', '', Math.round(b.spent * 100) / 100, ''],
+      ] }]);
+      return this.saveSheet(orgId, x, `Purchase plan (Rs ${budget.toLocaleString('en-IN')})`, `purchase-plan-${budget}`, visibility);
+    }
     const f = await this.forecast(orgId, months);
     if (!f) return null;
-    const mon = (p: string) => new Date(`${p}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
     const shown = f.rows.filter((r) => r.need > 0 || (r.inStock ?? 0) > 0);
     const total = shown.reduce((a, r) => a + (r.cost ?? 0), 0);
     const basis = f.periods.map(mon).join(' + ');
@@ -236,14 +287,37 @@ export class StockService implements OnModuleInit {
       ...shown.map((r) => [r.item, r.avgSold, r.need, r.inStock ?? '', r.toBuy ?? '', r.rate ?? '', r.cost === null ? '' : Math.round(r.cost * 100) / 100]),
       ['Total', '', '', '', '', '', Math.round(total * 100) / 100],
     ] }]);
-    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
-    const fileName = `stock-estimate-${f.periods.join('_')}-${day}.xlsx`;
-    const doc = await this.db.$transaction(async (tx) => tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title: `Stock estimate (${basis})`, fileName, visibility, fileKey: await this.storage.put(xls, tx), sha256: createHash('sha256').update(xls).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: xls.length, uploadedById: 'portal-bot' } }));
+    return this.saveSheet(orgId, xls, `Stock estimate (${basis})`, `stock-estimate-${f.periods.join('_')}`, visibility);
+  }
+  private async saveSheet(orgId: string, xls: Buffer, title: string, name: string, visibility: 'CLIENT' | 'INTERNAL') {
+    const fileName = `${name}-${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xlsx`;
+    const doc = await this.db.$transaction(async (tx) => tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title, fileName, visibility, fileKey: await this.storage.put(xls, tx), sha256: createHash('sha256').update(xls).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: xls.length, uploadedById: 'portal-bot' } }));
     return { id: doc.id, fileName: doc.fileName, mimeType: doc.mimeType };
   }
 
-  async forecastText(orgId: string, months = 1) {
+  private async budgetText(orgId: string, months: number, budget: number) {
+    const b = await this.budget(orgId, months, budget);
+    if (!b) return 'No P&L month yet, so there is no sales data to plan a purchase from.';
+    const mon = (p: string) => new Date(`${p}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const inr = (x: number) => `Rs ${x.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+    const buy = b.rows.filter((r) => r.buy > 0), enough = b.rows.filter((r) => !r.buy).map((r) => `${r.item} (${r.inStock} left, about ${r.days} days)`);
+    const check = buy.filter((r) => r.noRecent).map((r) => r.item);
+    const why = (w: string) => b.skipped.filter((s) => s.why === w).map((s) => s.item).join(', ');
+    const since = b.since?.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+    return [`Next month stock estimate for your budget of ${inr(budget)} (${b.periods.map(mon).join(' + ')} sales${b.tracked >= 7 ? ` and orders since ${since}` : ''}; newer sales count more)`, '',
+      ...buy.map((r, i) => `${i + 1}. ${r.item}: buy ${r.buy} x Rs ${r.rate} = ${inr(r.cost)} (sells about ${r.monthly}/month, in stock ${r.inStock})`), '',
+      `Total: ${inr(b.spent)} of ${inr(budget)}. With this, each of these items lasts about ${b.days} days.`,
+      b.capped ? `The rest, ${inr(b.left)}, is better kept: more would be over 3 months of stock.` : '',
+      check.length ? `Check first: no Flipkart order since ${since} for ${check.join(', ')}. See that the listing is live and in stock on Flipkart before buying.` : '',
+      enough.length ? `Do not buy now, enough in stock: ${enough.join(', ')}.` : '',
+      why('NO_SALE') ? `Do not buy, no sale in ${mon(b.periods[b.periods.length - 1])} or now: ${why('NO_SALE')}.` : '',
+      why('NO_RATE') ? `Rate missing in the Stock tab, not planned: ${why('NO_RATE')}.` : '',
+      why('NO_STOCK') ? `Stock not entered in the Stock tab, not planned: ${why('NO_STOCK')}.` : ''].filter((l, i, a) => l !== '' || (a[i - 1] ?? '') !== '').join('\n').trim();
+  }
+
+  async forecastText(orgId: string, months = 1, budget?: number) {
     if (!(await this.included(orgId))) return 'Stock planning is not in this client\'s plan (Growth and Premium).';
+    if (budget && budget > 0) return this.budgetText(orgId, months, budget);
     const f = await this.forecast(orgId, months);
     if (!f) return 'No P&L month yet, so there is no sales data to estimate from.';
     const mon = (p: string) => new Date(`${p}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
