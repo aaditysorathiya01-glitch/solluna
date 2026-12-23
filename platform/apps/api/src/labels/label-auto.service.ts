@@ -317,6 +317,18 @@ export class LabelAutoService implements OnModuleInit {
           const lines = await this.stock.readOrders(page, 'pendingToDispatch');
           const there = new Set(lines.map((l) => l.ref));
           missing = run.rtd.filter((x) => !there.has(x));
+          // 23 Dec 2026: Flipkart said "marked RTD 32 out of 32" and later put 25 back in Pending RTD (dispatch by 12 PM).
+          // The client's Mark RTD toggle covers them: mark them again, at most three rounds, before waiting on.
+          const again = log.filter((l) => l.step === 'CHECK' && /^Back in Pending RTD/.test(l.note)).length;
+          if (missing.length && again < 3 && setting?.markRtd && setting.rtdConsentAt) {
+            await this.stock.readOrders(page, 'pendingToPack');
+            const back = await this.subTab(page, 'Pending RTD');
+            if (back > 0) {
+              note('CHECK', `Back in Pending RTD: ${back} order(s); marking them RTD again`);
+              await save({ step: 'RTD', status: 'WAITING', checks: 0, nextAt: new Date() });
+              return;
+            }
+          }
           if (missing.length && run.checks < 4) { note('CHECK', `${missing.length} RTD order item(s) not in To Dispatch yet`); await later('CHECK', run.checks + 1); return; }
           // 18 Dec 2026: CHECK can run again (catch-up / Under Processing waits below); alert about missing RTD items only once per run.
           const alertedMissing = log.some((l) => l.step === 'CHECK' && /never reached To Dispatch/.test(l.note));
