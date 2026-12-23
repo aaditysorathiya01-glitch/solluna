@@ -282,18 +282,25 @@ export class FlipkartStockZeroService implements OnModuleInit {
   /** Units on Flipkart per listing, from the page's own stock request (read only). The table itself sometimes stays at "NA units". */
   private async counts(page: Page, ask: { url?: string; headers?: Record<string, string> }, ls: Listing[]): Promise<Map<string, { units: number; places: number }>> {
     const out = new Map<string, { units: number; places: number }>();
-    for (let n = 0; n < ls.length; n += 20) {
-      const body = JSON.stringify(ls.slice(n, n + 20).map((l) => ({ listing_id: l.listingId, service_profile: l.profile || 'NON_FBF' })));
+    // Flipkart leaves some listings out of an answer, different ones each time ("NA units" on the page): ask again for those only.
+    for (let round = 0; round < 8; round++) {
+    const ask1 = ls.filter((l) => !out.has(l.listingId));
+    if (!ask1.length) break;
+    if (round) await page.waitForTimeout(700 * round);
+    const size = round < 2 ? 20 : 8;
+    for (let n = 0; n < ask1.length; n += size) {
+      const body = JSON.stringify(ask1.slice(n, n + size).map((l) => ({ listing_id: l.listingId, service_profile: l.profile || 'NON_FBF' })));
       const r = await page.evaluate(async (q) => { const x = await fetch(q.url, { method: 'POST', headers: q.headers, body: q.body, credentials: 'include' }); return { status: x.status, text: await x.text() }; }, { url: ask.url!.replace(/listingsDataForStates.*$/, 'listingsStockCount'), headers: ask.headers ?? {}, body });
       if (r.status !== 200) throw new Error(`Flipkart's stock list answered ${r.status}`);
       const got = JSON.parse(r.text) as Record<string, Record<string, { quantity?: number }[]>>;
-      const odd = ls.slice(n, n + 20).filter((l) => !Object.values(got[l.listingId] ?? {}).flat().some((x) => typeof x?.quantity === 'number'));
-      if (odd.length) this.log.log(`no quantity: ${odd.slice(0, 6).map((l) => `${l.sku}=${JSON.stringify(got[l.listingId])?.slice(0, 160)}`).join(' | ')}`);
       for (const [id, v] of Object.entries(got)) {
         const places = Object.values(v ?? {}).flat().filter((x) => typeof x?.quantity === 'number');
         if (places.length) out.set(id, { units: places.reduce((a, x) => a + x.quantity!, 0), places: places.length });
       }
     }
+    }
+    const none = ls.filter((l) => !out.has(l.listingId));
+    if (none.length) this.log.warn(`no quantity after 8 tries: ${none.map((l) => l.sku).slice(0, 20).join(', ')}`);
     return out;
   }
 
