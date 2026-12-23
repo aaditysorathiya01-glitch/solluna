@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { CurrentUser, CustomerOnly, StaffOnly } from '../auth/decorators';
 import type { AuthUser } from '../auth/auth.types';
 import { StockService } from './stock.service';
@@ -25,5 +25,7 @@ export class OpsStockController {
   @Post('items') add(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.addItem(u, o, b); }
   @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
   @Post('adjust') @HttpCode(200) adjust(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.adjust(u, o, b); }
+  /** The manager's purchase plan for an amount, read only (nothing is sent to the client). */
+  @Get('plan') plan(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Query('budget') budget: string, @Query('months') months?: string) { return this.s.plan(u, o, Number(budget), Number(months ?? 2)); }
   @Post('run') @HttpCode(200) run(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.runNow(u, o, b); }
 }

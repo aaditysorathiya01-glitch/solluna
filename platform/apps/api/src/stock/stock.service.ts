@@ -295,6 +295,12 @@ export class StockService implements OnModuleInit {
     return { id: doc.id, fileName: doc.fileName, mimeType: doc.mimeType };
   }
 
+  async plan(user: AuthUser, orgIdParam: string, budget: number, months: number) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    if (!(budget > 0)) throw new BadRequestException('Give a budget in rupees');
+    return { text: await this.forecastText(orgId, months, budget) };
+  }
+
   private async budgetText(orgId: string, months: number, budget: number) {
     const b = await this.budget(orgId, months, budget);
     if (!b) return 'No P&L month yet, so there is no sales data to plan a purchase from.';
