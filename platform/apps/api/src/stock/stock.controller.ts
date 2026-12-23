@@ -12,6 +12,8 @@ export class StockController {
   @Post('opening') @HttpCode(200) opening(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.setOpening(u, undefined, b); }
   @Post('items') add(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.addItem(u, undefined, b); }
   @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
+  @Patch('settings') settings(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.setSetting(u, undefined, b); }
+  @Post('use-recommended') @HttpCode(200) useAll(@CurrentUser() u: AuthUser) { return this.s.useAllTips(u); }
   @Post('adjust') @HttpCode(200) adjust(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.adjust(u, undefined, b); }
 }
 
@@ -24,6 +26,8 @@ export class OpsStockController {
   @Post('opening') @HttpCode(200) opening(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.setOpening(u, o, b); }
   @Post('items') add(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.addItem(u, o, b); }
   @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
+  @Patch('settings') settings(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.setSetting(u, o, b); }
+  @Post('use-recommended') @HttpCode(200) useAll(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.useAllTips(u, o); }
   @Post('adjust') @HttpCode(200) adjust(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.adjust(u, o, b); }
   /** The manager's purchase plan for an amount, read only (nothing is sent to the client). */
   @Get('plan') plan(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Query('budget') budget: string, @Query('months') months?: string) { return this.s.plan(u, o, Number(budget), Number(months ?? 2)); }

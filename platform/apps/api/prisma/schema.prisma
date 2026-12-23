@@ -1394,10 +1394,20 @@ model StockItem {
   openingSetAt   DateTime?
   balance        Int       @default(0)
   lowAt          Int       @default(5)
+  tipClosedAt      DateTime? // the recommended alert was closed by the client (owner, 23 Dec 2026)
+  tipClosedValue   Int?
+  tipClosedBalance Int?
   lastMoveAt     DateTime?
   createdAt      DateTime  @default(now())
 
   @@unique([organizationId, item])
+}
+
+/// Days a client's new stock takes to arrive (minimum 7), for the recommended alert level.
+model StockSetting {
+  organizationId String   @id
+  leadDays       Int      @default(7)
+  updatedAt      DateTime @updatedAt
 }
 
 /// One stock change. `ref` makes each Flipkart order item / return count once (kind ORDER_OUT | RETURN_IN | ADJUST).

@@ -4,10 +4,10 @@ import { api } from '@/lib/api';
 const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 import { Empty, useApi } from './ui';
 
-interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; rate: number | null; lastMoveAt: string | null }
+interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; rate: number | null; lastMoveAt: string | null; monthly: number; daysLeft: number | null; tip: number | null }
 interface Move { id: string; item: string; sku: string; units: number; kind: 'ORDER_OUT' | 'RETURN_IN' | 'CANCEL_IN' | 'ADJUST'; note: string | null; counted: boolean; at: string }
 interface Run { id: string; status: string; error: string | null; what: 'orders' | 'returns'; at: string }
-interface StockView { included: boolean; items: Item[]; moves: Move[]; runs: Run[] }
+interface StockView { included: boolean; paceMonths?: string[]; leadDays?: number; items: Item[]; moves: Move[]; runs: Run[] }
 
 type Reason = 'PURCHASE' | 'OTHER_IN' | 'DAMAGED' | 'USED_OR_SALE';
 const REASONS: Record<'in' | 'out', [Reason, string][]> = {
@@ -35,6 +35,8 @@ export function StockArea({ orgId }: { orgId?: string }) {
   const pending = data.items.filter((i) => !i.openingSetAt);
   const tracked = data.items.filter((i) => i.openingSetAt);
   const low = tracked.filter((i) => i.low);
+  const tips = tracked.filter((i) => i.tip !== null);
+  const pace = (data.paceMonths ?? []).map((p) => new Date(`${p}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' })).join(' + ');
   const lastOrders = data.runs.find((r) => r.what === 'orders' && r.status === 'DONE');
   const lastReturns = data.runs.find((r) => r.what === 'returns' && r.status === 'DONE');
 
@@ -99,17 +101,37 @@ export function StockArea({ orgId }: { orgId?: string }) {
       </div>
 
       {tab === 'stock' && (
-        tracked.length === 0 ? <Empty>Enter the opening stock above to start tracking.</Empty> : (
+        tracked.length === 0 ? <Empty>Enter the opening stock above to start tracking.</Empty> : (<>
+          {pace && (
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-sm text-ink-2">
+              <p>Days left use your average sale of {pace}. It updates every month.</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2">New stock arrives in
+                  <input key={data.leadDays} type="number" min={7} max={90} className="input w-20 text-right" defaultValue={data.leadDays ?? 7} onBlur={(e) => { const v = Math.round(Number(e.target.value)); if (v === data.leadDays) return; if (!(v >= 7 && v <= 90)) { e.target.value = String(data.leadDays ?? 7); setMsg('Use 7 to 90 days for new stock to arrive.'); return; } void act(() => api(`${base}/settings`, { method: 'PATCH', body: { leadDays: v } }), `Recommended alerts now allow ${v} days for new stock.`); }} />
+                  days
+                </label>
+                {tips.length > 1 && <button className="btn-ghost py-1.5 text-xs" disabled={busy} onClick={() => void act(() => api(`${base}/use-recommended`, { method: 'POST' }), `Recommended alert set for ${tips.length} items.`)}>Use all {tips.length} recommended alerts</button>}
+              </div>
+            </div>
+          )}
           <div className="card overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Days left</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
               <tbody>
                 {tracked.map((i) => (
                   <tr key={i.id} className="border-t border-ink/5">
                     <td className="p-3 font-medium">{i.item}</td>
                     <td className={`p-3 text-right font-display text-lg ${i.balance <= 0 ? 'text-red-600' : i.low ? 'text-amber-600' : ''}`}>{i.balance}</td>
+                    <td className="whitespace-nowrap p-3 text-right" title={i.monthly ? `Sells about ${i.monthly} a month (${pace})` : undefined}>{i.daysLeft === null ? <span className="text-xs text-ink-3">No sale</span> : <span className={i.daysLeft < (data.leadDays ?? 7) ? 'font-semibold text-red-700' : ''}>{i.daysLeft > 365 ? '365+' : i.daysLeft} day{i.daysLeft === 1 ? '' : 's'}</span>}</td>
                     <td className="p-3 text-right">
-                      <input inputMode="numeric" className="input w-20 text-right" defaultValue={i.lowAt} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v !== i.lowAt) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { lowAt: Math.round(v) } }), `Alert level for ${i.item} saved.`); }} />
+                      <input key={i.lowAt} aria-label={`Alert at for ${i.item}`} inputMode="numeric" className="input w-20 text-right" defaultValue={i.lowAt} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v !== i.lowAt) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { lowAt: Math.round(v) } }), `Alert level for ${i.item} saved.`); }} />
+                      {i.tip !== null && (
+                        <span className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap text-xs text-ink-3" data-tip={i.item}>
+                          Recommended <b className="text-ink">{i.tip}</b>
+                          <button className="px-1.5 py-1 font-semibold text-sun-3 underline underline-offset-2" disabled={busy} aria-label={`Use ${i.tip} for ${i.item}`} onClick={() => void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { tip: 'USE' } }), `Alert for ${i.item} set to ${i.tip}.`)}>Use</button>
+                          <button className="px-1.5 py-1 text-base leading-none hover:text-ink" disabled={busy} aria-label={`Close the suggestion for ${i.item}`} onClick={() => void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { tip: 'CLOSE' } }), `Suggestion for ${i.item} closed. It comes back only when stock runs low or the sales change.`)}>×</button>
+                        </span>
+                      )}
                     </td>
                     <td className="p-3 text-right">
                       <input inputMode="decimal" className="input w-24 text-right" placeholder="₹" defaultValue={i.rate ?? ''} onBlur={(e) => { const v = Number(e.target.value); if (e.target.value !== '' && Number.isFinite(v) && v >= 0 && v !== i.rate) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { rate: v } }), `Rate for ${i.item} saved: ₹${v} per unit.`); }} />
@@ -123,15 +145,15 @@ export function StockArea({ orgId }: { orgId?: string }) {
                 <tr className="border-t-2 border-ink/15 font-semibold">
                   <td className="p-3">Total</td>
                   <td className="p-3 text-right">{tracked.reduce((a, i) => a + i.balance, 0)}</td>
-                  <td className="p-3" /><td className="p-3" />
+                  <td className="p-3" /><td className="p-3" /><td className="p-3" />
                   <td className="p-3 text-right font-display text-lg">{inr(tracked.reduce((a, i) => a + (i.rate === null ? 0 : i.balance * i.rate), 0))}</td>
                   <td className="p-3" />
                 </tr>
-                {tracked.some((i) => i.rate === null) && <tr><td colSpan={6} className="px-3 pb-3 text-xs text-ink-3">Rate missing for {tracked.filter((i) => i.rate === null).map((i) => i.item).join(', ')}; not in the total. Add a Purchase with price, or the purchase cost in Reports.</td></tr>}
+                {tracked.some((i) => i.rate === null) && <tr><td colSpan={7} className="px-3 pb-3 text-xs text-ink-3">Rate missing for {tracked.filter((i) => i.rate === null).map((i) => i.item).join(', ')}; not in the total. Add a Purchase with price, or the purchase cost in Reports.</td></tr>}
               </tfoot>
             </table>
           </div>
-        )
+        </>)
       )}
 
       {tab === 'history' && (

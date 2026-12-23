@@ -1,4 +1,5 @@
 import { budgetPlan } from './stock-budget';
+import { daysLeft, MIN_LEAD_DAYS, recommendedAlert, showTip } from './stock-days';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -99,7 +100,8 @@ export function parseReturns(json: unknown): StockLine[] {
 
 const OpeningInput = z.object({ items: z.array(z.object({ item: z.string().min(1).max(120), opening: z.number().int().min(0).max(10_000_000) })).min(1).max(1000) });
 const AddInput = z.object({ item: z.string().min(1).max(120) });
-const ItemPatch = z.object({ lowAt: z.number().int().min(0).max(1_000_000).optional(), rate: z.number().min(0).max(10_000_000).optional() });
+const ItemPatch = z.object({ lowAt: z.number().int().min(0).max(1_000_000).optional(), rate: z.number().min(0).max(10_000_000).optional(), tip: z.enum(['USE', 'CLOSE']).optional() });
+const SettingInput = z.object({ leadDays: z.number().int().min(MIN_LEAD_DAYS, `Use ${MIN_LEAD_DAYS} days or more`).max(90) });
 /** Manual stock change (owner, 11 Dec 2026). Inward: purchase / other. Outward: fake or damaged / used or other sale. */
 export const ADJUST_REASONS = { PURCHASE: { dir: 1, label: 'Purchase' }, OTHER_IN: { dir: 1, label: 'Other inward' }, DAMAGED: { dir: -1, label: 'Fake or damaged' }, USED_OR_SALE: { dir: -1, label: 'Used or other sale' } } as const;
 const AdjustInput = z.object({
@@ -126,9 +128,11 @@ export class StockService implements OnModuleInit {
       const items = await this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } });
       const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 4, select: { status: true, error: true, input: true, updatedAt: true } });
       if (!items.length) return 'No stock items yet; they appear when the client opens Stock (taken from the order files).';
-      const lines = items.map((i) => i.openingSetAt ? `${i.item}: ${i.balance} (opening ${i.opening}, alert at ${i.lowAt})${i.balance <= i.lowAt ? ' LOW' : ''}` : `${i.item}: opening stock not entered`);
+      const pace = await this.pace(orgId), { shown, leadDays } = await this.tips(orgId);
+      const days = (i: { item: string; balance: number }) => { const d = daysLeft(i.balance, pace.monthly.get(i.item) ?? 0); return d === null ? 'no recent sale' : `about ${d} days left`; };
+      const lines = items.map((i) => i.openingSetAt ? `${i.item}: ${i.balance}, ${days(i)} (opening ${i.opening}, alert at ${i.lowAt}${shown.has(i.id) ? `, recommended alert ${shown.get(i.id)}` : ''})${i.balance <= i.lowAt ? ' LOW' : ''}` : `${i.item}: opening stock not entered`);
       const r = runs.map((x) => `${(x.input as { what?: string }).what} ${x.status} ${x.updatedAt.toISOString().slice(0, 16)}${x.error ? `: ${x.error}` : ` (${(x.input as { applied?: number }).applied ?? 0} new)`}`);
-      return `${lines.join('\n')}\nLast runs: ${r.join('; ') || 'none'}`;
+      return `${lines.join('\n')}\nDays left use the average sale of ${pace.periods.join(' + ') || 'no month yet'}; new stock arrives in ${leadDays} days.\nLast runs: ${r.join('; ') || 'none'}`;
     });
     this.agent.ownerActions.set('sales_history', (orgId) => this.salesHistory(orgId));
     this.agent.ownerActions.set('stock_forecast', (orgId, input) => { const i = input as { months?: number; budget_inr?: number }; return this.forecastText(orgId, Number(i?.months ?? 1), i?.budget_inr); });
@@ -372,18 +376,79 @@ export class StockService implements OnModuleInit {
     const included = await this.included(orgId);
     if (!included) return { included, items: [], moves: [], runs: [] };
     if (!(await this.db.stockItem.count({ where: { organizationId: orgId } }))) await this.seed(orgId);
-    const [items, moves, runs] = await Promise.all([
+    const [items, moves, runs, pace, tips] = await Promise.all([
       this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } }),
       this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 1000 }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 6, select: { id: true, status: true, error: true, input: true, createdAt: true, updatedAt: true } }),
+      this.pace(orgId), this.tips(orgId),
     ]);
     const rates = await this.rates(orgId);
     return {
-      included,
-      items: items.map((i) => ({ ...i, low: i.openingSetAt !== null && i.balance <= i.lowAt, rate: rates.has(i.item) ? rates.get(i.item)!.paise / 100 : null })),
+      included, paceMonths: pace.periods, leadDays: tips.leadDays,
+      items: items.map((i) => ({ ...i, low: i.openingSetAt !== null && i.balance <= i.lowAt, rate: rates.has(i.item) ? rates.get(i.item)!.paise / 100 : null, monthly: Math.round(pace.monthly.get(i.item) ?? 0), daysLeft: i.openingSetAt ? daysLeft(i.balance, pace.monthly.get(i.item) ?? 0) : null, tip: tips.shown.get(i.id) ?? null })),
       moves,
       runs: runs.map((r) => ({ id: r.id, status: r.status, error: r.error, what: (r.input as { what?: string }).what, lines: (r.input as { applied?: number }).applied ?? null, at: r.updatedAt })),
     };
+  }
+
+  /** Units kept by customers per month and item: average of the latest two P&L months (final, else temporary). Kept in memory until a month or a mapping changes. */
+  private async pace(orgId: string): Promise<{ periods: string[]; monthly: Map<string, number> }> {
+    const [rows, names] = await Promise.all([
+      this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE' }, orderBy: { createdAt: 'desc' }, select: { id: true, marketplace: true, periodMonth: true } }),
+      this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true, packQty: true }, orderBy: { sku: 'asc' } }),
+    ]);
+    const month = (r: { periodMonth: Date }) => r.periodMonth.toISOString().slice(0, 7);
+    const periods = [...new Set(rows.map(month))].sort().slice(-2);
+    const latest = new Map<string, string>();
+    for (const r of rows) if (periods.includes(month(r)) && !latest.has(`${r.marketplace}:${month(r)}`)) latest.set(`${r.marketplace}:${month(r)}`, r.id);
+    const key = JSON.stringify([[...latest.values()], names]);
+    const kept = this.paceKept.get(orgId);
+    if (kept?.key === key) return kept.value;
+    const map = await this.mapping(orgId);
+    const sold = new Map<string, number>();
+    for (const p of await this.db.ordersPl.findMany({ where: { id: { in: [...latest.values()] } }, select: { lines: true } })) for (const l of ((p.lines as StoredLine[] | null) ?? [])) {
+      if (!l.del || !l.sku || ['RETURNED', 'CANCELLED', 'RETURN_REQUESTED'].includes(l.st)) continue;
+      const m = map(l.sku), item = itemKey(m.item);
+      if (item) sold.set(item, (sold.get(item) ?? 0) + l.q * (m.packQty || 1));
+    }
+    const value = { periods, monthly: new Map([...sold].map(([i, q]) => [i, q / Math.max(1, periods.length)])) };
+    this.paceKept.set(orgId, { key, value });
+    return value;
+  }
+  private readonly paceKept = new Map<string, { key: string; value: { periods: string[]; monthly: Map<string, number> } }>();
+
+  /** Recommended alert level of each item where the client should see one (owner, 23 Dec 2026). It is advice: nothing is set by itself. */
+  private async tips(orgId: string) {
+    const [pace, items, setting] = await Promise.all([this.pace(orgId), this.db.stockItem.findMany({ where: { organizationId: orgId, openingSetAt: { not: null } } }), this.db.stockSetting.findUnique({ where: { organizationId: orgId } })]);
+    const leadDays = setting?.leadDays ?? MIN_LEAD_DAYS;
+    const closed = items.filter((i) => i.tipClosedAt);
+    const since = closed.length ? await this.db.stockMove.findMany({ where: { organizationId: orgId, counted: true, item: { in: closed.map((i) => i.item) }, at: { gt: new Date(Math.min(...closed.map((i) => i.tipClosedAt!.getTime()))) } }, select: { item: true, units: true, at: true }, orderBy: { at: 'asc' } }) : [];
+    const shown = new Map<string, number>();
+    for (const i of items) {
+      const monthly = pace.monthly.get(i.item) ?? 0, recommended = recommendedAlert(monthly, leadDays);
+      const c = i.tipClosedAt ? { value: i.tipClosedValue ?? 0, balance: i.tipClosedBalance ?? i.balance, moves: since.filter((m) => m.item === i.item && m.at > i.tipClosedAt!).map((m) => m.units) } : null;
+      if (showTip({ recommended, monthly, lowAt: i.lowAt, balance: i.balance, closed: c })) shown.set(i.id, recommended!);
+    }
+    return { leadDays, shown };
+  }
+
+  async setSetting(user: AuthUser, orgIdParam: string | undefined, input: unknown) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    await this.requireIncluded(orgId);
+    const d = parse(SettingInput, input);
+    await this.db.stockSetting.upsert({ where: { organizationId: orgId }, create: { organizationId: orgId, leadDays: d.leadDays }, update: { leadDays: d.leadDays } });
+    await this.audit.log({ actor: user, action: 'stock.lead_days', entity: 'Organization', entityId: orgId, organizationId: orgId, after: d });
+    return d;
+  }
+
+  /** "Use all": every suggestion now shown becomes the item's alert level. */
+  async useAllTips(user: AuthUser, orgIdParam?: string) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    await this.requireIncluded(orgId);
+    const { shown } = await this.tips(orgId);
+    if (shown.size) await this.db.$transaction([...shown].map(([id, lowAt]) => this.db.stockItem.update({ where: { id }, data: { lowAt, tipClosedAt: null } })));
+    await this.audit.log({ actor: user, action: 'stock.tips_used', entity: 'Organization', entityId: orgId, organizationId: orgId, after: Object.fromEntries(shown) });
+    return { used: shown.size };
   }
 
   /** Returns & SPF tab (owner, 22 Dec 2026): every Flipkart return that reached the client, newest first. */
@@ -442,6 +507,11 @@ export class StockService implements OnModuleInit {
     if (d.rate !== undefined) {
       await this.db.productCost.create({ data: { organizationId: row.organizationId, sku: row.item, costPaise: Math.round(d.rate * 100), effectiveFrom: new Date(), clientConfirmed: user.type === 'CUSTOMER', enteredById: user.id } });
       await this.audit.log({ actor: user, action: 'stock.rate', entity: 'StockItem', entityId: id, organizationId: row.organizationId, after: { item: row.item, rate: d.rate } });
+    }
+    if (d.tip) {
+      const tip = (await this.tips(row.organizationId)).shown.get(id);
+      if (tip === undefined) return row;
+      return this.db.stockItem.update({ where: { id }, data: d.tip === 'USE' ? { lowAt: tip, tipClosedAt: null } : { tipClosedAt: new Date(), tipClosedValue: tip, tipClosedBalance: row.balance } });
     }
     return d.lowAt !== undefined ? this.db.stockItem.update({ where: { id }, data: { lowAt: d.lowAt } }) : row;
   }
