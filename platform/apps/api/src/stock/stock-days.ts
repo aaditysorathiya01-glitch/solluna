@@ -21,7 +21,8 @@ export interface TipState {
 /** Whether the suggestion is shown. A closed one comes back only for a new reason. */
 export function showTip(s: TipState): boolean {
   const { recommended: r, closed } = s;
-  if (r === null || Math.abs(s.lowAt - r) <= Math.max(1, r * 0.2)) return false;
+  // Only when the client's alert would come too late; never advice to lower it.
+  if (r === null || r - s.lowAt <= Math.max(1, r * 0.2)) return false;
   if (!closed) return true;
   if (closed.value > 0 && Math.abs(r - closed.value) / closed.value > 0.3) return true; // the sales changed
   let b = closed.balance, above = b > r;
