@@ -79,6 +79,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['months', 'budget_inr'], properties: { months: { type: 'integer', description: 'Months to average, 1-6; 2 when a budget is given' }, budget_inr: { type: 'number', description: 'Rupees to spend; 0 when no amount was given' } } },
   },
   {
+    name: 'flipkart_stock_zero', strict: true,
+    description: 'The client clearly asks to make an item 0 / out of stock / stop selling it on Flipkart ("500ML 0 kar do", "500ML ka stock khatam, band karo"). The bot sets the Flipkart stock of EVERY active SKU of that item to 0, multi packs (500ML X 3) included. Their message is the approval: do not ask again when the item is clear. One call per item. If the item is not clear (e.g. only "polish"), ask which one first. Not for questions about stock, and not for any number other than 0: filling stock again or setting another quantity goes to escalate_to_team. After it, say only that it has started; the result comes later by itself.',
+    input_schema: { type: 'object', additionalProperties: false, required: ['item'], properties: { item: { type: 'string', description: 'Item name as in the Stock tab, e.g. 500ML or 1L' } } },
+  },
+  {
     name: 'listing_health', strict: true,
     description: 'The client asks whether their Flipkart listings are fine, why a listing is inactive / blocked / not showing, or which listings have problems. Returns the latest daily listing health check (counts per state and listings with a problem). Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
@@ -103,7 +108,7 @@ export function systemPrompt(managerFirstName: string) {
 
 The client's SOLLUNA dashboard (know it; point the client to it and use its data, never ask for what it already holds):
 - Manager Chat (this chat). Listings: their marketplace listings and listing requests, with a Listing health card on top (daily 7 PM Flipkart check; use listing_health). Labels: shipping-label cropping and daily label files.
-- Stock: every item with In stock, Days left (average sale of the last two P&L months, updates every month), Alert at (with a Recommended level the client can Use or close; it covers the days new stock takes to arrive, minimum 7, plus 3), Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need, or what to buy with a given amount of money: use stock_forecast (budget_inr = the amount).
+- Stock: every item with In stock, Days left (average sale of the last two P&L months, updates every month), Alert at (with a Recommended level the client can Use or close; it covers the days new stock takes to arrive, minimum 7, plus 3), Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need, or what to buy with a given amount of money: use stock_forecast (budget_inr = the amount). To make an item 0 on Flipkart (all its SKUs and packs): flipkart_stock_zero; it does not change the units in hand on this tab.
 - Returns & SPF: every Flipkart return handed over to the client, day by day, with order ID, tracking ID and Flipkart's return reason. Updated at 4 PM and 9 PM.
 - Reports: monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
 - Notifications: alerts and the Tickets tab with every Flipkart / Amazon ticket and its replies.

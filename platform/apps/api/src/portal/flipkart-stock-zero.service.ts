@@ -1,0 +1,269 @@
+import { BadRequestException, Body, Controller, HttpCode, Injectable, Logger, OnModuleInit, Param, Post } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import type { Page } from 'playwright-core';
+import { CurrentUser, StaffOnly } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
+import { AccessService } from '../common/access.service';
+import { AuditService } from '../common/audit.service';
+import { PrismaService } from '../common/prisma.service';
+import { ManagerAgentService } from '../chat/manager-agent.service';
+import { PipelineService } from '../chat/pipeline.service';
+import { EntitlementsService } from '../features/entitlements.service';
+import { skuKey, suggestItem } from '../reports/flipkart-orders-pl';
+import { PortalBotService } from './portal-bot.service';
+
+/**
+ * "500ML 0 kar do" (owner, 23 Dec 2026): the client asks the manager and the bot sets the Flipkart stock of EVERY active SKU of that
+ * item to 0, multi packs ("500ML X 3 - 1") included. My Listings → Active → the SKU's Stock box → Update Stock → 0 → Apply.
+ * The bot can write only 0, only on SKUs of the asked item, and the client's request is the approval. The quantities before are kept
+ * on the run. The SOLLUNA Stock tab (units in hand) is not touched.
+ */
+export const KIND = 'FLIPKART_STOCK_ZERO';
+const LISTINGS = 'https://seller.flipkart.com/index.html#dashboard/listings-management?listingState=ACTIVE';
+const ROW = 'tr[data-testid^="listing-management-table-row-"]';
+const BROWSER_MS = 10 * 60_000; // a cloud browser lives 15 minutes; the rest goes on in a new one
+type From = 'CLIENT' | 'OWNER' | 'STAFF';
+type Shot = { step: string; png: string };
+interface Listing { sku: string; listingId: string; profile: string }
+export interface ZeroInput { item: string; from: From; by: string | null; dry: boolean; skus?: Listing[]; before?: Record<string, number>; done?: string[]; already?: string[]; failed?: Record<string, string>; rounds?: number }
+
+/** The active listings that are packs of one item: "500ML - 7", "500ML X 3 - 1", never "1500ML - 1" or another item. */
+export function listingsOf<T extends { sku: string }>(item: string, all: T[], itemOf: (sku: string) => string): T[] {
+  return all.filter((l) => skuKey(itemOf(l.sku)) === skuKey(item));
+}
+
+@Injectable()
+export class FlipkartStockZeroService implements OnModuleInit {
+  private readonly log = new Logger('StockZero');
+  private readonly busy = new Set<string>();
+  constructor(
+    private readonly db: PrismaService, private readonly audit: AuditService, private readonly bot: PortalBotService, private readonly agent: ManagerAgentService,
+    private readonly pipelines: PipelineService, private readonly ent: EntitlementsService, private readonly access: AccessService,
+  ) {}
+
+  onModuleInit() {
+    this.agent.ownerActions.set('flipkart_stock_zero', async (orgId, input) => {
+      const i = input as { item?: string; from?: From };
+      return this.start(orgId, String(i.item ?? ''), i.from === 'CLIENT' ? 'CLIENT' : 'OWNER', null).catch((e: Error) => `Not started: ${e.message}`);
+    });
+    // After a restart: SKUs already at 0 are skipped, so going on is safe.
+    setTimeout(() => {
+      this.db.portalRun.findMany({ where: { kind: KIND, status: 'RUNNING', createdAt: { gt: new Date(Date.now() - 6 * 3_600_000) } }, distinct: ['organizationId'], select: { organizationId: true } })
+        .then((r) => r.forEach((x) => void this.work(x.organizationId))).catch((e) => this.log.warn(`resume: ${(e as Error).message}`));
+    }, 30_000).unref();
+  }
+
+  async startAsStaff(user: AuthUser, orgId: string, b: { item?: string; dry?: boolean }) {
+    await this.access.assertOrg(user, orgId);
+    return { result: await this.start(orgId, String(b?.item ?? ''), 'STAFF', user.id, b?.dry !== false) };
+  }
+
+  /** Returns what the manager may say. The work goes on in the background; the result is posted when Flipkart shows it. */
+  private async start(orgId: string, item: string, from: From, by: string | null, dry = false): Promise<string> {
+    if (!this.bot.configured) throw new BadRequestException('the portal bot is not set up on this server');
+    if (!(await this.ent.check(await this.ent.context(orgId), 'LOW_STOCK_ALERTS')).allowed) throw new BadRequestException('stock services are part of the Growth and Premium plans');
+    const acct = await this.db.marketplaceAccount.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART' }, select: { id: true } });
+    if (!acct) throw new BadRequestException('this client has no Flipkart seller account recorded');
+    const known = await this.items(orgId);
+    const want = known.find((k) => k === skuKey(item));
+    if (!want) {
+      const words = skuKey(item).split(' ').filter(Boolean);
+      const near = known.filter((k) => words.some((w) => k.includes(w))).slice(0, 12);
+      return `Not started: no item is called exactly "${item}". Ask which one is meant: ${(near.length ? near : known).slice(0, 25).join(', ') || 'no items are known yet'}.`;
+    }
+    const open = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND, status: 'RUNNING' }, select: { input: true } });
+    if (open.some((r) => (r.input as unknown as ZeroInput).item === want)) return `Already running for ${want}; the result will be posted when it is done.`;
+    const input: ZeroInput = { item: want, from, by, dry };
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND, status: 'RUNNING', input: input as unknown as Prisma.InputJsonValue } });
+    await this.audit.log({ action: 'stock_zero.requested', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { item: want, from, by, dry } });
+    void this.work(orgId);
+    return `Started: the bot is setting the Flipkart stock of every active ${want} SKU to 0, multi packs included. It is NOT done yet: the result is posted here when Flipkart shows 0. Say only that it has started.`;
+  }
+
+  private async items(orgId: string) {
+    const [stock, map] = await Promise.all([this.db.stockItem.findMany({ where: { organizationId: orgId }, select: { item: true } }), this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { item: true } })]);
+    return [...new Set([...stock, ...map].map((x) => skuKey(x.item)))].filter(Boolean).sort();
+  }
+
+  private async work(orgId: string) {
+    if (this.busy.has(orgId)) return;
+    this.busy.add(orgId);
+    try {
+      for (let n = 0; n < 20; n++) {
+        const run = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND, status: 'RUNNING' }, orderBy: { createdAt: 'asc' }, select: { id: true, input: true } });
+        if (!run) return;
+        await this.once(orgId, run.id, run.input as unknown as ZeroInput);
+      }
+    } catch (e) { this.log.warn(`${orgId}: ${(e as Error).message}`); } finally { this.busy.delete(orgId); }
+  }
+
+  /** One browser: read all active listings, set the item's SKUs to 0, read Flipkart's counts again. */
+  private async once(orgId: string, runId: string, input: ZeroInput) {
+    const shots: Shot[] = [];
+    const save = (data: Prisma.PortalRunUpdateInput = {}) => this.db.portalRun.update({ where: { id: runId }, data: { ...data, input: input as unknown as Prisma.InputJsonValue, shots: shots.slice(-8) as unknown as Prisma.InputJsonValue } });
+    let opened: { holder: { page: Page }; close: () => Promise<void> } | null = null;
+    try {
+      input.rounds = (input.rounds ?? 0) + 1;
+      if (input.rounds > 6) throw new Error('not finished after 6 browser rounds');
+      opened = await this.bot.openPage('ops-flipkart', orgId);
+      const page = opened.holder.page, t0 = Date.now();
+      const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
+      const asks = this.listen(page);
+      await this.bot.flipkartAt(page, orgId, LISTINGS);
+      await page.locator(ROW).first().waitFor({ timeout: 60_000 });
+      const all = await this.active(page, asks);
+      const saved = new Map((await this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true } })).map((r) => [r.sku, r.item]));
+      const mine = listingsOf(input.item, all, (sku) => saved.get(skuKey(sku)) ?? suggestItem(sku).item);
+      if (!mine.length) { await save({ status: 'DONE' }); await this.tell(orgId, input, `No active Flipkart listing of ${input.item} was found, so nothing was changed.`); return; }
+      const fbf = mine.filter((l) => l.profile && l.profile !== 'NON_FBF'), todo = mine.filter((l) => !fbf.includes(l));
+      input.skus = mine; input.before ??= {}; input.done ??= []; input.already ??= []; input.failed = Object.fromEntries(fbf.map((l) => [l.sku, 'stock is in a Flipkart warehouse (FBF) and cannot be set here']));
+      await save();
+      let row = 0;
+      for (const l of todo) {
+        if (input.done.includes(l.sku) || input.already.includes(l.sku)) continue;
+        if (Date.now() - t0 > BROWSER_MS) { await save(); return; } // still RUNNING: work() goes on in a new browser
+        try {
+          const was = await this.zero(page, l.sku, input.dry, shots.length < 3 ? snap : undefined);
+          input.before[l.sku] ??= was;
+          (was === 0 ? input.already : input.done).push(l.sku);
+          row = 0;
+        } catch (e) {
+          input.failed[l.sku] = (e as Error).message.split('\n')[0].slice(0, 200);
+          await snap(`${l.sku}: ${input.failed[l.sku]}`);
+          if (++row >= 3) break; // three in a row: the page has changed, stop instead of clicking on
+        }
+        await save();
+      }
+      // Evidence: Flipkart's own page, read again for every SKU that was changed.
+      if (!input.dry) for (const sku of [...input.done]) {
+        if (Date.now() - t0 > BROWSER_MS + 3 * 60_000) { input.failed[sku] = 'set to 0, not checked again'; continue; }
+        const now = await this.units(page, sku).catch(() => null);
+        if (now !== 0) { input.failed[sku] = now === null ? 'set to 0, but Flipkart did not show the stock again' : `Flipkart still shows ${now} units`; input.done = input.done.filter((s) => s !== sku); }
+      }
+      const left = todo.filter((l) => !input.done!.includes(l.sku) && !input.already!.includes(l.sku) && !input.failed![l.sku]);
+      for (const l of left) input.failed[l.sku] = 'not reached';
+      const bad = Object.keys(input.failed).length;
+      await snap(input.dry ? 'Dry run finished, nothing applied' : 'Finished');
+      await save({ status: bad && !input.done.length && !input.already.length ? 'FAILED' : 'DONE', error: bad ? Object.entries(input.failed).map(([s, w]) => `${s}: ${w}`).join('; ').slice(0, 1000) : null });
+      await this.audit.log({ action: input.dry ? 'stock_zero.dry' : 'stock_zero.done', entity: 'PortalRun', entityId: runId, organizationId: orgId, after: { item: input.item, set: input.done, already: input.already, before: input.before, failed: input.failed } });
+      await this.tell(orgId, input);
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 500);
+      this.log.warn(`${orgId} ${input.item}: ${msg}`);
+      const png = await opened?.holder.page.screenshot({ type: 'png' }).catch(() => null);
+      if (png) shots.push({ step: 'Stopped here', png: png.toString('base64') });
+      await save({ status: 'FAILED', error: msg });
+      await this.tell(orgId, input, `Setting the Flipkart stock of ${input.item} to 0 stopped: ${msg}.${input.done?.length ? ` Already set to 0: ${input.done.join(', ')}.` : ' Nothing was changed.'}`, true);
+    } finally { await opened?.close(); }
+  }
+
+  // ───────── The page ─────────
+  /** Keeps the page's own list request, to ask for the next pages the same way (read only). */
+  private listen(page: Page) {
+    const kept: { url?: string; headers?: Record<string, string>; body?: string } = {};
+    page.on('request', (q) => {
+      if (q.method() !== 'POST' || !q.url().includes('/napi/listing/listingsDataForStates') || !(q.postData() ?? '').includes('"pagination"')) return;
+      kept.url = q.url(); kept.body = q.postData()!; kept.headers = Object.fromEntries(Object.entries(q.headers()).filter(([k]) => /^(content-type|accept|fk-.*|x-.*)$/.test(k)));
+    });
+    return kept;
+  }
+
+  private async active(page: Page, ask: { url?: string; headers?: Record<string, string>; body?: string }): Promise<Listing[]> {
+    for (let i = 0; i < 40 && !ask.body; i++) await page.waitForTimeout(250);
+    if (!ask.url || !ask.body) throw new Error('Flipkart did not load the listings');
+    const out = new Map<string, Listing>();
+    let total = 1;
+    for (let n = 0; out.size < total && n < 100; n++) {
+      const b = JSON.parse(ask.body) as { search_text: string; search_filters: { internal_state?: string }; column: { pagination: { batch_no: number; batch_size: number } } };
+      b.search_text = ''; b.search_filters = { internal_state: 'ACTIVE' }; b.column.pagination = { batch_no: n, batch_size: 20 };
+      const r = await page.evaluate(async (q) => { const x = await fetch(q.url, { method: 'POST', headers: q.headers, body: q.body, credentials: 'include' }); return { status: x.status, text: await x.text() }; }, { url: ask.url, headers: ask.headers ?? {}, body: JSON.stringify(b) });
+      if (r.status !== 200) throw new Error(`Flipkart's listing list answered ${r.status}`);
+      const j = JSON.parse(r.text) as { count?: number; listing_data_response?: { sku_id: string; listing_id: string; service_profile?: string; internal_state?: string }[] };
+      total = Number(j.count ?? 0);
+      const rows = j.listing_data_response ?? [];
+      if (!rows.length) break;
+      for (const x of rows) if (x.internal_state === 'ACTIVE') out.set(x.listing_id, { sku: x.sku_id, listingId: x.listing_id, profile: x.service_profile ?? '' });
+    }
+    // A short list would leave SKUs on sale without anyone knowing.
+    if (out.size < total) throw new Error(`only ${out.size} of ${total} active listings could be read`);
+    return [...out.values()];
+  }
+
+  /** Opens the one row whose SKU is exactly this one. */
+  private async row(page: Page, sku: string) {
+    await page.goto('about:blank').catch(() => undefined);
+    await page.goto(`${LISTINGS}&listingsSearchQuery=${encodeURIComponent(sku)}&partnerContext=ALL`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.locator(ROW).first().waitFor({ timeout: 40_000 });
+    for (let i = 0; i < 40; i++) {
+      const rows = page.locator(ROW);
+      const names = await rows.evaluateAll((els) => els.map((e) => Array.from(e.querySelectorAll('a')).map((a) => (a.textContent ?? '').replace(/\s+/g, ' ').trim())));
+      const hits = names.map((a, n) => (a.includes(sku.replace(/\s+/g, ' ').trim()) ? n : -1)).filter((n) => n >= 0);
+      if (hits.length > 1) throw new Error('more than one listing has this SKU');
+      if (hits.length === 1) return rows.nth(hits[0]);
+      await page.waitForTimeout(500);
+    }
+    throw new Error('the SKU was not found in My Listings');
+  }
+  private async read(r: Awaited<ReturnType<FlipkartStockZeroService['row']>>): Promise<number> {
+    for (let i = 0; i < 60; i++) {
+      const m = /(?:^|\s)([\d,]+) units?\b/.exec((await r.locator('td').nth(3).innerText().catch(() => '')).replace(/\s+/g, ' '));
+      if (m) return Number(m[1].replace(/,/g, ''));
+      await r.page().waitForTimeout(250);
+    }
+    throw new Error('Flipkart did not show the stock of this SKU');
+  }
+  private async units(page: Page, sku: string) { return this.read(await this.row(page, sku)); }
+
+  /** Sets one SKU to 0 and returns the stock before. dry: everything but Apply. */
+  private async zero(page: Page, sku: string, dry: boolean, snap?: (s: string) => Promise<void>): Promise<number> {
+    const r = await this.row(page, sku);
+    const was = await this.read(r);
+    if (was === 0) return 0;
+    await this.bot.dismissPopups(page);
+    const cell = r.locator('td').nth(3);
+    await cell.getByText(/\d units?\b/).first().hover({ timeout: 10_000 });
+    const box = page.locator('#input-field-stock:visible').first();
+    await cell.locator('svg').first().click({ timeout: 10_000, force: true });
+    if (!(await box.waitFor({ timeout: 4000 }).then(() => true, () => false))) await cell.getByText(/\d units?\b/).first().click({ timeout: 10_000 });
+    await box.waitFor({ timeout: 8000 });
+    // The box opens with this row's stock in it: proof that it belongs to this SKU.
+    for (let i = 0; i < 20 && Number(await box.inputValue()) !== was; i++) await page.waitForTimeout(250);
+    if (Number(await box.inputValue()) !== was) throw new Error(`the Update Stock box shows ${await box.inputValue()}, the row ${was}`);
+    await box.fill('0');
+    if ((await box.inputValue()) !== '0') throw new Error('0 could not be typed in the Update Stock box');
+    const apply = page.locator('xpath=//*[@id="input-field-stock"]/ancestor::*[.//button[normalize-space()="Apply"]][1]//button[normalize-space()="Apply"]').first();
+    await apply.waitFor({ timeout: 5000 });
+    await snap?.(`${sku}: ${was} → 0, before Apply`);
+    if (dry) { await page.keyboard.press('Escape'); return was; }
+    if (await apply.isDisabled()) throw new Error('Apply is not available for this SKU');
+    await apply.click({ timeout: 8000 });
+    for (let i = 0; i < 48; i++) { await page.waitForTimeout(250); if (/(?:^|\s)0 units?\b/.test((await cell.innerText().catch(() => '')).replace(/\s+/g, ' '))) break; }
+    return was;
+  }
+
+  // ───────── The result ─────────
+  private async tell(orgId: string, i: ZeroInput, text?: string, failed = false) {
+    const bad = Object.entries(i.failed ?? {});
+    const body = text ?? [
+      `${i.dry ? 'TEST, nothing applied. ' : ''}Flipkart stock of ${i.item}: ${i.dry ? 'would be set' : 'set'} to 0 on ${i.done?.length ?? 0} SKU${i.done?.length === 1 ? '' : 's'}${i.done?.length ? ` (${i.done.map((s) => `${s}: was ${i.before?.[s] ?? '?'}`).join(', ')})` : ''}.`,
+      i.already?.length ? `Already 0: ${i.already.join(', ')}.` : '',
+      bad.length ? `NOT set to 0: ${bad.map(([s, w]) => `${s} (${w})`).join(', ')}.` : '',
+    ].filter(Boolean).join('\n');
+    if (i.dry) return;
+    const alert = failed || bad.length > 0;
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', ...(alert ? { kind: 'alert' } : {}), body: `${i.from === 'CLIENT' ? 'The client asked in chat. ' : ''}${body}`.slice(0, 6000) } }).catch(() => undefined);
+    if (i.from !== 'CLIENT') return;
+    const info = alert
+      ? `${body} Tell the client in one or two short lines what is at 0 and which SKUs are not yet; the SOLLUNA team already has the alert. No technical reasons.`
+      : `${body} Tell the client this is done and how many SKUs, in one or two short lines. Orders already placed still have to be sent. To sell the item again its Flipkart stock has to be filled again.`;
+    for (const l of this.pipelines.clientTurnListeners) await l(orgId, info).catch(() => undefined);
+  }
+}
+
+@Controller('ops/clients/:orgId/flipkart-stock-zero')
+@StaffOnly()
+export class OpsFlipkartStockZeroController {
+  constructor(private readonly s: FlipkartStockZeroService) {}
+  /** Staff test: { item, dry } — dry unless dry is false. */
+  @Post() @HttpCode(200) run(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: { item?: string; dry?: boolean }) { return this.s.startAsStaff(u, o, b); }
+}
