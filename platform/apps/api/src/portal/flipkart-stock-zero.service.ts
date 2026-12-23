@@ -118,12 +118,17 @@ export class FlipkartStockZeroService implements OnModuleInit {
       const fbf = mine.filter((l) => l.profile && l.profile !== 'NON_FBF'), todo = mine.filter((l) => !fbf.includes(l));
       input.skus = mine; input.before ??= {}; input.done ??= []; input.already ??= []; input.failed = Object.fromEntries(fbf.map((l) => [l.sku, 'stock is in a Flipkart warehouse (FBF) and cannot be set here']));
       await save();
+      const counts = await this.counts(page, asks, todo);
       let row = 0;
       for (const l of todo) {
         if (input.done.includes(l.sku) || input.already.includes(l.sku)) continue;
+        const c = counts.get(l.listingId);
+        if (c?.units === 0) { input.before[l.sku] ??= 0; input.already.push(l.sku); continue; }
+        if (c && c.places > 1) { input.failed[l.sku] = 'stock is kept at more than one location'; continue; }
         if (Date.now() - t0 > BROWSER_MS) { await save(); return; } // still RUNNING: work() goes on in a new browser
         try {
-          const was = await this.zero(page, l.sku, input.dry, shots.length < 3 ? snap : undefined);
+          const go = () => this.zero(page, l.sku, c?.units ?? null, input.dry, shots.length < 3 ? snap : undefined);
+          const was = await go().catch((e: Error) => { this.log.warn(`${l.sku}: ${e.message.split('\n')[0]}; once more`); return go(); });
           input.before[l.sku] ??= was;
           (was === 0 ? input.already : input.done).push(l.sku);
           row = 0;
@@ -134,11 +139,17 @@ export class FlipkartStockZeroService implements OnModuleInit {
         }
         await save();
       }
-      // Evidence: Flipkart's own page, read again for every SKU that was changed.
-      if (!input.dry) for (const sku of [...input.done]) {
-        if (Date.now() - t0 > BROWSER_MS + 3 * 60_000) { input.failed[sku] = 'set to 0, not checked again'; continue; }
-        const now = await this.units(page, sku).catch(() => null);
-        if (now !== 0) { input.failed[sku] = now === null ? 'set to 0, but Flipkart did not show the stock again' : `Flipkart still shows ${now} units`; input.done = input.done.filter((s) => s !== sku); }
+      // Evidence: Flipkart's own counts, read again after the changes (they can lag a few seconds).
+      if (!input.dry && input.done.length) {
+        const changed = todo.filter((l) => input.done!.includes(l.sku));
+        let now = await this.counts(page, asks, changed);
+        for (let k = 0; k < 6 && changed.some((l) => now.get(l.listingId)?.units !== 0); k++) { await page.waitForTimeout(5000); now = await this.counts(page, asks, changed); }
+        for (const l of changed) {
+          const u = now.get(l.listingId)?.units;
+          if (u === 0) continue;
+          input.failed[l.sku] = u === undefined ? 'set to 0, but Flipkart did not show the stock again' : `Flipkart still shows ${u} units`;
+          input.done = input.done!.filter((x) => x !== l.sku);
+        }
       }
       const left = todo.filter((l) => !input.done!.includes(l.sku) && !input.already!.includes(l.sku) && !input.failed![l.sku]);
       for (const l of left) input.failed[l.sku] = 'not reached';
@@ -195,6 +206,21 @@ export class FlipkartStockZeroService implements OnModuleInit {
     return [...out.values()];
   }
 
+  /** Units on Flipkart per listing, from the page's own stock request (read only). The table itself sometimes stays at "NA units". */
+  private async counts(page: Page, ask: { url?: string; headers?: Record<string, string> }, ls: Listing[]): Promise<Map<string, { units: number; places: number }>> {
+    const out = new Map<string, { units: number; places: number }>();
+    for (let n = 0; n < ls.length; n += 20) {
+      const body = JSON.stringify(ls.slice(n, n + 20).map((l) => ({ listing_id: l.listingId, service_profile: l.profile || 'NON_FBF' })));
+      const r = await page.evaluate(async (q) => { const x = await fetch(q.url, { method: 'POST', headers: q.headers, body: q.body, credentials: 'include' }); return { status: x.status, text: await x.text() }; }, { url: ask.url!.replace(/listingsDataForStates.*$/, 'listingsStockCount'), headers: ask.headers ?? {}, body });
+      if (r.status !== 200) throw new Error(`Flipkart's stock list answered ${r.status}`);
+      for (const [id, v] of Object.entries(JSON.parse(r.text) as Record<string, Record<string, { quantity?: number }[]>>)) {
+        const places = Object.values(v ?? {}).flat().filter((x) => typeof x?.quantity === 'number');
+        if (places.length) out.set(id, { units: places.reduce((a, x) => a + x.quantity!, 0), places: places.length });
+      }
+    }
+    return out;
+  }
+
   /** Opens the one row whose SKU is exactly this one. */
   private async row(page: Page, sku: string) {
     await page.goto('about:blank').catch(() => undefined);
@@ -218,19 +244,18 @@ export class FlipkartStockZeroService implements OnModuleInit {
     }
     throw new Error('Flipkart did not show the stock of this SKU');
   }
-  private async units(page: Page, sku: string) { return this.read(await this.row(page, sku)); }
 
   /** Sets one SKU to 0 and returns the stock before. dry: everything but Apply. */
-  private async zero(page: Page, sku: string, dry: boolean, snap?: (s: string) => Promise<void>): Promise<number> {
+  private async zero(page: Page, sku: string, known: number | null, dry: boolean, snap?: (s: string) => Promise<void>): Promise<number> {
     const r = await this.row(page, sku);
-    const was = await this.read(r);
+    const was = known ?? await this.read(r);
     if (was === 0) return 0;
     await this.bot.dismissPopups(page);
     const cell = r.locator('td').nth(3);
-    await cell.getByText(/\d units?\b/).first().hover({ timeout: 10_000 });
+    await cell.getByText(/\b(\d+|NA) units?\b/).first().hover({ timeout: 10_000 });
     const box = page.locator('#input-field-stock:visible').first();
     await cell.locator('svg').first().click({ timeout: 10_000, force: true });
-    if (!(await box.waitFor({ timeout: 4000 }).then(() => true, () => false))) await cell.getByText(/\d units?\b/).first().click({ timeout: 10_000 });
+    if (!(await box.waitFor({ timeout: 4000 }).then(() => true, () => false))) await cell.getByText(/\b(\d+|NA) units?\b/).first().click({ timeout: 10_000 });
     await box.waitFor({ timeout: 8000 });
     // The box opens with this row's stock in it: proof that it belongs to this SKU.
     for (let i = 0; i < 20 && Number(await box.inputValue()) !== was; i++) await page.waitForTimeout(250);
