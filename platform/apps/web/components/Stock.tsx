@@ -116,11 +116,11 @@ export function StockArea({ orgId }: { orgId?: string }) {
           )}
           <div className="card overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Days left</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="sticky left-0 bg-white p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Days left</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
               <tbody>
                 {tracked.map((i) => (
                   <tr key={i.id} className="border-t border-ink/5">
-                    <td className="p-3 font-medium">{i.item}</td>
+                    <td className="sticky left-0 max-w-[8.5rem] bg-white p-3 font-medium sm:max-w-none">{i.item}</td>
                     <td className={`p-3 text-right font-display text-lg ${i.balance <= 0 ? 'text-red-600' : i.low ? 'text-amber-600' : ''}`}>{i.balance}</td>
                     <td className="whitespace-nowrap p-3 text-right" title={i.monthly ? `Sells about ${i.monthly} a month (${pace})` : undefined}>{i.daysLeft === null ? <span className="text-xs text-ink-3">No sale</span> : <span className={i.daysLeft < (data.leadDays ?? 7) ? 'font-semibold text-red-700' : ''}>{i.daysLeft > 365 ? '365+' : i.daysLeft} day{i.daysLeft === 1 ? '' : 's'}</span>}</td>
                     <td className="p-3 text-right">
