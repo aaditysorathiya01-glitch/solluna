@@ -12,7 +12,7 @@ import { CatalogForms } from './CatalogForms';
 import { ClientFulfilment } from './Fulfilment';
 import { LabelCropper } from './LabelCropper';
 import { ReturnsArea } from './Returns';
-import { ListingHealth } from './ListingHealth';
+import { ListingHealthButton } from './ListingHealth';
 import { StockArea } from './Stock';
 import { Home } from './Home';
 import { Modal, SubTabs } from './ui';
@@ -172,7 +172,7 @@ export function Dashboard() {
             <ChatPanel mode="client" />
           </div>
         )}
-        {current === 'listings' && <div className="space-y-4"><ListingHealth /><CatalogForms /></div>}
+        {current === 'listings' && <div className="space-y-4"><ListingHealthButton /><CatalogForms /></div>}
         {current === 'accounts' && <div className="space-y-4"><h1 className="font-display text-3xl">Seller accounts</h1><MarketplaceAccounts onFlash={(m) => setFlash(m)} /></div>}
         {current === 'labels' && <LabelsArea managerLabels={allowed('SHIPPING_LABEL_GENERATION') || allowed('PERSONALIZED_THANK_YOU_NOTES')} />}
         {current === 'stock' && <StockArea />}

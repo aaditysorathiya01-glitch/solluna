@@ -20,7 +20,7 @@ export function ListingHealth({ orgId }: { orgId?: string }) {
   const [msg, setMsg] = useState<string | null>(null);
   if (error) return <p className="card p-4 text-sm text-red-700">{error}</p>;
   if (!data) return <p className="card p-4 text-sm text-ink-3">Loading listing health…</p>;
-  if (!data.included) return orgId ? <p className="card p-4 text-sm text-ink-3">Listing Health Monitoring is not in this client&apos;s plan (Growth and Premium).</p> : null;
+  if (!data.included) return <p className="card p-4 text-sm text-ink-3">Listing Health Monitoring is in the Growth and Premium plans{orgId ? '; this client\'s plan does not include it' : ''}.</p>;
 
   async function runNow() {
     setBusy(true); setMsg(null);
@@ -68,5 +68,21 @@ export function ListingHealth({ orgId }: { orgId?: string }) {
         {!orgId && s.issues.length > 0 && <p className="text-xs text-ink-3">Want a listing fixed? Ask your manager in Manager Chat; changes need your approval.</p>}
       </>)}
     </section>
+  );
+}
+
+/**
+ * Owner, 24 Dec 2026: the health panel stays closed while the client works in Listings & Mapping; it opens (and loads)
+ * only when "Health check" is pressed.
+ */
+export function ListingHealthButton({ orgId }: { orgId?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-2">
+      <button type="button" className={open ? 'btn-primary py-1.5 text-xs' : 'btn-ghost py-1.5 text-xs'} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? 'Hide health check' : 'Health check'}
+      </button>
+      {open && <ListingHealth orgId={orgId} />}
+    </div>
   );
 }
