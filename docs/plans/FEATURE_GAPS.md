@@ -8,13 +8,13 @@
 
 Built and live. One real copy sent to QC in 24 seconds (KOTONS XXL 40X1 - 3); three more saved as drafts in 54 seconds including login. Still to confirm: Flipkart's QC result, then a full batch.
 
-## Ranked gaps (daily run, updated 23 Dec 2026)
+## Ranked gaps (daily run, updated 24 Dec 2026)
 
 Ranked by value to a Growth / Premium seller. "Today" = what the code really does (a prompt or skill line is not a feature). Sources: plan matrix, `.claude/skills/`, `platform/` code, OPEN_DISCUSSIONS §9–10.
 
 | # | Gap | Value to the seller | Today | How it would work | Status | Questions |
 |---|---|---|---|---|---|---|
-| 1 | **Listing Health Monitoring** (Growth promise) | Inactive / blocked / out-of-stock listings lose sales silently; seeing them the same day saves orders | Nothing until 23 Dec | Daily 7 PM read-only check of My Listings + Inventory Health → counts, problem listings, "new" marker, owner alert, client card, manager tool | **Phase 1 built 23 Dec** (Flipkart, first-load view only). Next: open the Inactive / Blocked tabs (needs the owner to confirm those tab names / URLs), Amazon | Which Flipkart tabs/URLs show Inactive and Blocked listings? Should the client also get a chat message for a new problem (new client message → owner's yes)? |
+| 1 | **Listing Health Monitoring** (Growth promise) | Inactive / blocked / out-of-stock listings lose sales silently; seeing them the same day saves orders | Nothing until 23 Dec | Daily 7 PM read-only check of My Listings + Inventory Health → counts, problem listings, "new" marker, owner alert, client card, manager tool | **Phase 1 built 23 Dec, phase 2 built 24 Dec**: exact state counts and non-active listings from Flipkart's own list data, active listings with 0 stock (not buyable). Next: first real run check by the owner, Flipkart's reason for inactive/blocked listings, Amazon | Do the counts match Seller Hub after a Check now? Should the client also get a chat message for a new problem (new client message → owner's yes)? |
 | 2 | Seller switching guard on Flipkart bots (OPEN_DISCUSSIONS §9.5) | With a 2nd Flipkart client, a bot could act on the wrong seller | Amazon CA bot refuses a store-name mismatch; Flipkart bots have no check | Read the seller name shown in Seller Hub before any bot work; stop with an alert if it is not the client's store | Not started | Where in Seller Hub is the seller name / switcher shown (screenshot)? |
 | 3 | Competitor & Price Monitoring (Growth promise) | Know when a rival undercuts or goes out of stock | Nothing | Client lists rival FSNs/ASINs; daily read of the public product pages (price, offers, stock) → change alerts and a table | Not started; **needs owner** | May the bot read public flipkart.com / amazon.in product pages for this? How many rivals per plan? |
 | 4 | Reviews & ratings watch | Bad reviews and quality flags cut ranking | Profile check reads Product Quality Insights once a day into the owner chat only | Store daily rating / quality issues per listing (like #1), alert on a new low rating or quality issue | Not started | — |

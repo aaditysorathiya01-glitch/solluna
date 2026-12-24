@@ -30,7 +30,8 @@ export interface HealthSnapshot {
   issues: HealthIssue[];
   notes: string; // what the pages did not show / could not be read
   newIssues?: HealthIssue[];
-  pages: { listings: boolean; inventory: boolean };
+  pages: { listings: boolean; inventory: boolean; data?: boolean };
+  exact?: { states: Record<string, number>; read: number; total: number; zeroStock: number; fields: string[] };
 }
 
 const key = (i: HealthIssue) => `${(i.sku || i.title).toLowerCase()}|${i.problem.toLowerCase()}`;
@@ -140,9 +141,17 @@ export class ListingHealthService implements OnModuleInit {
         return error;
       }
       const read = await this.extract(orgId, ok(listings) ? listings : '', ok(inventory) ? inventory : '');
+      // Phase 2 (24 Dec 2026): Flipkart's own listing data, exact. Page-text results stay for what it does not cover.
+      const exact = await this.exact(orgId).catch((e: Error) => { read.notes = `${read.notes ? `${read.notes} ` : ''}Exact listing data not read: ${e.message.slice(0, 160)}`.trim(); return null; });
+      if (exact) {
+        const seen = new Set(exact.issues.map((i) => i.sku.toLowerCase()));
+        read.issues = [...exact.issues, ...read.issues.filter((i) => !i.sku || !seen.has(i.sku.toLowerCase()))].slice(0, 120);
+        read.counts = { ...Object.fromEntries(Object.entries(exact.states).map(([k, v]) => [`${k[0]}${k.slice(1).toLowerCase().replace(/_/g, ' ')} (Flipkart data)`, v])), 'Active, 0 stock (not buyable)': exact.zeroStock, ...read.counts };
+        if (exact.read < exact.total) read.notes = `${read.notes ? `${read.notes} ` : ''}Flipkart data: ${exact.read} of ${exact.total} listings read.`.trim();
+      }
       const prev = await this.latest(orgId);
       const before = new Set((prev?.snap.issues ?? []).map(key));
-      const snap: HealthSnapshot = { day, ...read, pages: { listings: ok(listings), inventory: ok(inventory) } };
+      const snap: HealthSnapshot = { day, ...read, pages: { listings: ok(listings), inventory: ok(inventory), data: Boolean(exact) }, ...(exact ? { exact: { states: exact.states, read: exact.read, total: exact.total, zeroStock: exact.zeroStock, fields: exact.fields } } : {}) };
       snap.newIssues = prev ? snap.issues.filter((i) => !before.has(key(i))) : [];
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND, status: 'DONE', input: { ...snap, by } as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'listing_health.check', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { by, counts: snap.counts, issues: snap.issues.length, newIssues: snap.newIssues.length } }).catch(() => undefined);
@@ -156,6 +165,76 @@ export class ListingHealthService implements OnModuleInit {
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND, status: 'FAILED', error, input: { day, by } } }).catch(() => undefined);
       return `Listing health check failed: ${error}`;
     } finally { this.running.delete(orgId); }
+  }
+
+  /**
+   * Exact data (24 Dec 2026): the My Listings page's own list request (`/napi/listing/listingsDataForStates`, as the
+   * Stock-to-0 bot reads it) is asked again from inside the page, read only, first without a state filter (every state
+   * Flipkart returns, counted by its own `internal_state`); if Flipkart refuses that, only ACTIVE (the filter the page
+   * itself uses). Active non-FBF listings then get their units from the page's own `listingsStockCount` request; 0 units
+   * = on sale but not buyable. Nothing is clicked or changed.
+   */
+  private async exact(orgId: string): Promise<{ states: Record<string, number>; read: number; total: number; zeroStock: number; issues: HealthIssue[]; fields: string[] }> {
+    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const page = opened.holder.page;
+    try {
+      await this.bot.flipkartLogin(page, orgId);
+      const ask: { url?: string; headers?: Record<string, string>; body?: string } = {};
+      page.on('request', (q) => {
+        if (q.method() !== 'POST' || !q.url().includes('/napi/listing/listingsDataForStates') || !(q.postData() ?? '').includes('"pagination"')) return;
+        ask.url = q.url(); ask.body = q.postData()!; ask.headers = Object.fromEntries(Object.entries(q.headers()).filter(([k]) => /^(content-type|accept|fk-.*|x-.*)$/.test(k)));
+      });
+      await page.goto('https://seller.flipkart.com/index.html#dashboard/listings-management?listingState=ACTIVE', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      for (let i = 0; i < 120 && !ask.body; i++) await page.waitForTimeout(250);
+      if (!ask.url || !ask.body) throw new Error('Flipkart did not load the listings');
+      const post = (body: string, url = ask.url!) => page.evaluate(async (q) => { const x = await fetch(q.url, { method: 'POST', headers: q.headers, body: q.body, credentials: 'include' }); return { status: x.status, text: await x.text() }; }, { url, headers: ask.headers ?? {}, body });
+      type Row = Record<string, unknown> & { sku_id?: string; listing_id?: string; service_profile?: string; internal_state?: string };
+      const readAll = async (filter: Record<string, string>) => {
+        const out = new Map<string, Row>();
+        let total = 0;
+        for (let n = 0; n < 150; n++) {
+          const b = JSON.parse(ask.body!) as { search_text: string; search_filters: Record<string, string>; column: { pagination: { batch_no: number; batch_size: number } } };
+          b.search_text = ''; b.search_filters = filter; b.column.pagination = { batch_no: n, batch_size: 20 };
+          const r = await post(JSON.stringify(b));
+          if (r.status !== 200) throw new Error(`Flipkart's listing list answered ${r.status}`);
+          const j = JSON.parse(r.text) as { count?: number; listing_data_response?: Row[] };
+          total = Number(j.count ?? 0);
+          const rows = j.listing_data_response ?? [];
+          for (const x of rows) if (x.listing_id) out.set(String(x.listing_id), x);
+          if (rows.length < 20 || out.size >= total) break;
+        }
+        return { rows: [...out.values()], total };
+      };
+      let all = await readAll({}).catch(() => null);
+      if (!all || !all.rows.length) all = await readAll({ internal_state: 'ACTIVE' });
+      const states: Record<string, number> = {};
+      for (const x of all.rows) { const st = String(x.internal_state ?? 'UNKNOWN'); states[st] = (states[st] ?? 0) + 1; }
+      const issues: HealthIssue[] = [];
+      for (const x of all.rows.filter((r) => r.internal_state && r.internal_state !== 'ACTIVE')) {
+        issues.push({ sku: String(x.sku_id ?? ''), title: '', problem: `Not active on Flipkart (${String(x.internal_state).toLowerCase().replace(/_/g, ' ')})`, reason: '' });
+      }
+      // Units of active non-FBF listings (FBF stock sits in Flipkart's warehouse and is not read here).
+      const active = all.rows.filter((r) => r.internal_state === 'ACTIVE' && (!r.service_profile || r.service_profile === 'NON_FBF'));
+      const units = new Map<string, number>();
+      for (let round = 0; round < 4; round++) {
+        const todo = active.filter((l) => !units.has(String(l.listing_id)));
+        if (!todo.length) break;
+        if (round) await page.waitForTimeout(700 * round);
+        for (let n = 0; n < todo.length; n += 20) {
+          const body = JSON.stringify(todo.slice(n, n + 20).map((l) => ({ listing_id: l.listing_id, service_profile: l.service_profile || 'NON_FBF' })));
+          const r = await post(body, ask.url!.replace(/listingsDataForStates.*$/, 'listingsStockCount'));
+          if (r.status !== 200) throw new Error(`Flipkart's stock list answered ${r.status}`);
+          const got = JSON.parse(r.text) as Record<string, Record<string, { quantity?: number }[]>>;
+          for (const [id, v] of Object.entries(got)) {
+            const q = Object.values(v ?? {}).flat().filter((x) => typeof x?.quantity === 'number');
+            if (q.length) units.set(id, q.reduce((a, x) => a + x.quantity!, 0));
+          }
+        }
+      }
+      const zero = active.filter((l) => units.get(String(l.listing_id)) === 0);
+      for (const l of zero) issues.push({ sku: String(l.sku_id ?? ''), title: '', problem: 'On sale but 0 stock on Flipkart (not buyable)', reason: '' });
+      return { states, read: all.rows.length, total: all.total, zeroStock: zero.length, issues, fields: Object.keys(all.rows[0] ?? {}).slice(0, 40) };
+    } finally { await opened.close(); }
   }
 
   /** Haiku turns the two pages' visible text into counts and problem listings. Only what the text shows; nothing guessed. */
