@@ -9,6 +9,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.service';
 import { PortalBotService } from './portal-bot.service';
 import { FlipkartPageViewService } from './flipkart-page-view.service';
+import { FlipkartKeywordsService } from './flipkart-keywords.service';
 
 /**
  * Listing Health Monitoring (Growth+, daily run 23 Dec 2026). Once a day at 7 PM IST the bot opens the client's Flipkart
@@ -32,7 +33,15 @@ export interface HealthSnapshot {
   newIssues?: HealthIssue[];
   pages: { listings: boolean; inventory: boolean; data?: boolean };
   exact?: { states: Record<string, number>; read: number; total: number; zeroStock: number; fields: string[] };
+  /** Owner, 24 Dec 2026: what helps improve listings. Quality from Product Quality Insights + Seller Lens (read only). */
+  quality?: QualityTip[];
+  /** Keywords from Flipkart Search Trends (1K+ weekly searches, no other brand) that a listing's title does not use. */
+  keywords?: { topics: { topic: string; at: string; keywords: string[] }[]; listings: KeywordTip[] };
 }
+export interface QualityTip { sku: string; title: string; issue: string; fix: string }
+export interface KeywordTip { sku: string; title: string; topic: string; missing: string[]; tip: string }
+const KEYWORD_DAYS = 14; // a topic's keyword list is researched again after two weeks
+const MAX_TOPICS = 3;
 
 const key = (i: HealthIssue) => `${(i.sku || i.title).toLowerCase()}|${i.problem.toLowerCase()}`;
 
@@ -44,12 +53,17 @@ export class ListingHealthService implements OnModuleInit {
   constructor(
     private readonly db: PrismaService, private readonly access: AccessService, private readonly audit: AuditService, private readonly ent: EntitlementsService,
     private readonly bot: PortalBotService, private readonly pages: FlipkartPageViewService, private readonly agent: ManagerAgentService,
+    private readonly kw: FlipkartKeywordsService,
   ) {}
 
   onModuleInit() {
     this.agent.ownerActions.set('listing_health', async (orgId, input) => {
       const refresh = String((input as { refresh?: unknown } | undefined)?.refresh) === 'true';
-      if (refresh && (await this.included(orgId))) { const r = await this.run(orgId, 'owner chat'); if (typeof r === 'string') return r; }
+      if (refresh && (await this.included(orgId))) {
+        if (this.running.has(orgId)) return 'A listing health check is already running for this client; ask again in a few minutes.';
+        void this.run(orgId, 'owner chat').catch((e) => this.log.warn(`listing health ${orgId}: ${(e as Error).message}`));
+        return `Started a fresh Flipkart check (quality, keywords, problems; about 5-15 minutes). Until it finishes, the last result:\n${await this.text(orgId)}`;
+      }
       return this.text(orgId);
     });
     if (process.env.LISTING_HEALTH === 'off') return;
@@ -90,9 +104,11 @@ export class ListingHealthService implements OnModuleInit {
   async runNow(user: AuthUser, orgId: string) {
     await this.orgFor(user, orgId);
     if (!(await this.included(orgId))) throw new BadRequestException('Listing Health Monitoring is not in this client\'s plan');
-    const r = await this.run(orgId, `staff ${user.id}`);
-    if (typeof r === 'string') throw new BadRequestException(r);
-    return r;
+    if (!this.bot.configured) throw new BadRequestException('The portal bot is not set up on this server.');
+    if (this.running.has(orgId)) return { started: false, message: 'A check is already running for this client.' };
+    // Heavy job: never inside the HTTP request (CLAUDE.md #10). It takes about 5-15 minutes with keyword research.
+    void this.run(orgId, `staff ${user.id}`).catch((e) => this.log.warn(`listing health ${orgId}: ${(e as Error).message}`));
+    return { started: true, message: 'Started. The result shows here in about 5-15 minutes.' };
   }
 
   /** Plain text for the manager (owner chat and client chat). */
@@ -104,7 +120,9 @@ export class ListingHealthService implements OnModuleInit {
     const counts = Object.entries(s.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'no counts shown on the page';
     const issues = s.issues.length ? s.issues.slice(0, 30).map((i) => `- ${i.sku || i.title}: ${i.problem}${i.reason ? ` (${i.reason})` : ''}`).join('\n') : 'No listing with a problem was shown.';
     const fresh = s.newIssues?.length ? `\nNew since the previous check: ${s.newIssues.length}.` : '';
-    return `Flipkart listing health, checked ${istNow(l.at).toISOString().slice(0, 16).replace('T', ' ')} IST (read only).\nCounts: ${counts}.\nListings with a problem (${s.issues.length}):\n${issues}${fresh}${s.notes ? `\nNote: ${s.notes}` : ''}\nFixing a listing changes it on Flipkart and needs the client's approval.`;
+    const q = s.quality?.length ? `\nListing quality (Product Quality Insights / Seller Lens):\n${s.quality.slice(0, 20).map((x) => `- ${x.sku || x.title}: ${x.issue}${x.fix ? ` → ${x.fix}` : ''}`).join('\n')}` : '';
+    const kws = s.keywords?.listings.length ? `\nKeywords the titles miss (Flipkart Search Trends, 1K+ weekly searches):\n${s.keywords.listings.slice(0, 20).map((x) => `- ${x.sku || x.title}: ${x.missing.join(', ')}${x.tip ? ` (${x.tip})` : ''}`).join('\n')}` : '';
+    return `Flipkart listing health, checked ${istNow(l.at).toISOString().slice(0, 16).replace('T', ' ')} IST (read only).${q}${kws}\nCounts: ${counts}.\nListings with a problem (${s.issues.length}):\n${issues}${fresh}${s.notes ? `\nNote: ${s.notes}` : ''}\nFixing a listing changes it on Flipkart and needs the client's approval.`;
   }
 
   private async tick(now = new Date()) {
@@ -151,7 +169,12 @@ export class ListingHealthService implements OnModuleInit {
       }
       const prev = await this.latest(orgId);
       const before = new Set((prev?.snap.issues ?? []).map(key));
-      const snap: HealthSnapshot = { day, ...read, pages: { listings: ok(listings), inventory: ok(inventory), data: Boolean(exact) }, ...(exact ? { exact: { states: exact.states, read: exact.read, total: exact.total, zeroStock: exact.zeroStock, fields: exact.fields } } : {}) };
+      // Owner, 24 Dec 2026: quality and keyword tips are what helps improve listings. Each part fails on its own.
+      const quality = await this.quality(orgId).catch((e: Error) => { read.notes = `${read.notes} Listing quality not read: ${e.message.slice(0, 120)}`.trim(); return undefined; });
+      const titles = [...new Map([...(exact?.titles ?? []), ...read.titles].filter((t) => t.title).map((t) => [(t.sku || t.title).toLowerCase(), t])).values()].slice(0, 40);
+      const keywords = await this.keywords(orgId, titles, prev?.snap.keywords?.topics ?? []).catch((e: Error) => { read.notes = `${read.notes} Keywords not checked: ${e.message.slice(0, 120)}`.trim(); return undefined; });
+      const { titles: _t, ...readOut } = read;
+      const snap: HealthSnapshot = { day, ...readOut, quality, keywords, pages: { listings: ok(listings), inventory: ok(inventory), data: Boolean(exact) }, ...(exact ? { exact: { states: exact.states, read: exact.read, total: exact.total, zeroStock: exact.zeroStock, fields: exact.fields } } : {}) };
       snap.newIssues = prev ? snap.issues.filter((i) => !before.has(key(i))) : [];
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND, status: 'DONE', input: { ...snap, by } as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'listing_health.check', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { by, counts: snap.counts, issues: snap.issues.length, newIssues: snap.newIssues.length } }).catch(() => undefined);
@@ -174,7 +197,7 @@ export class ListingHealthService implements OnModuleInit {
    * itself uses). Active non-FBF listings then get their units from the page's own `listingsStockCount` request; 0 units
    * = on sale but not buyable. Nothing is clicked or changed.
    */
-  private async exact(orgId: string): Promise<{ states: Record<string, number>; read: number; total: number; zeroStock: number; issues: HealthIssue[]; fields: string[] }> {
+  private async exact(orgId: string): Promise<{ states: Record<string, number>; read: number; total: number; zeroStock: number; issues: HealthIssue[]; fields: string[]; titles: { sku: string; title: string }[] }> {
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     const page = opened.holder.page;
     try {
@@ -233,15 +256,19 @@ export class ListingHealthService implements OnModuleInit {
       }
       const zero = active.filter((l) => units.get(String(l.listing_id)) === 0);
       for (const l of zero) issues.push({ sku: String(l.sku_id ?? ''), title: '', problem: 'On sale but 0 stock on Flipkart (not buyable)', reason: '' });
-      return { states, read: all.rows.length, total: all.total, zeroStock: zero.length, issues, fields: Object.keys(all.rows[0] ?? {}).slice(0, 40) };
+      // A title only if Flipkart's own row has a text field named like one (no guessing beyond the data).
+      const titleKey = Object.keys(all.rows[0] ?? {}).find((k) => /title|product_name/i.test(k) && typeof all.rows[0][k] === 'string');
+      const titles = titleKey ? all.rows.filter((r) => r.internal_state === 'ACTIVE').map((r) => ({ sku: String(r.sku_id ?? ''), title: String(r[titleKey] ?? '').slice(0, 200) })) : [];
+      return { states, read: all.rows.length, total: all.total, zeroStock: zero.length, issues, fields: Object.keys(all.rows[0] ?? {}).slice(0, 40), titles };
     } finally { await opened.close(); }
   }
 
   /** Haiku turns the two pages' visible text into counts and problem listings. Only what the text shows; nothing guessed. */
-  private async extract(orgId: string, listings: string, inventory: string): Promise<Pick<HealthSnapshot, 'counts' | 'issues' | 'notes'>> {
+  private async extract(orgId: string, listings: string, inventory: string): Promise<Pick<HealthSnapshot, 'counts' | 'issues' | 'notes'> & { titles: { sku: string; title: string }[] }> {
     const system = [
       'You read the visible text of two Flipkart Seller Hub pages of one seller: My Listings and Inventory Health.',
-      'Return ONLY JSON: {"counts": {"<label as shown>": number}, "issues": [{"sku": string, "title": string, "problem": string, "reason": string}], "notes": string}.',
+      'Return ONLY JSON: {"counts": {"<label as shown>": number}, "issues": [{"sku": string, "title": string, "problem": string, "reason": string}], "listings": [{"sku": string, "title": string}], "notes": string}.',
+      'listings: every listing the My Listings text shows with its product title (sku as shown, else ""). At most 40.',
       'counts: every listing-state or stock count the pages show with a number (for example the tab counts next to Active, Inactive, Blocked, Archived, or out of stock / low stock counts). Use the label exactly as the page shows it. Do not add counts the text does not show.',
       'issues: each listing the text shows with a problem (inactive, blocked, rejected, out of stock, low stock, price or quality issue, or any error or warning Flipkart shows on it). sku = seller SKU if shown, else "". title = product title if shown, else "". problem = short words, reason = Flipkart\'s reason as shown, else "". At most 60.',
       'notes: one short line on what could not be seen (for example only the Active tab was visible, or the page asked to log in). Empty if nothing.',
@@ -252,12 +279,81 @@ export class ListingHealthService implements OnModuleInit {
     const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'listing health', finishedAt: new Date(), trace: { kind: 'listing_health', answer: text.slice(0, 1500) } } }).catch(() => undefined);
-    let j: { counts?: Record<string, unknown>; issues?: Partial<HealthIssue>[]; notes?: string } = {};
+    let j: { counts?: Record<string, unknown>; issues?: Partial<HealthIssue>[]; listings?: { sku?: unknown; title?: unknown }[]; notes?: string } = {};
     try { j = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error(`could not read the pages' answer (${text.length} chars)`); }
     const counts: Record<string, number> = {};
     for (const [k, v] of Object.entries(j.counts ?? {})) { const n = Number(v); if (k.trim() && Number.isFinite(n) && n >= 0) counts[k.trim().slice(0, 60)] = Math.round(n); }
     const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
     const issues = (Array.isArray(j.issues) ? j.issues : []).slice(0, 60).map((i) => ({ sku: s(i.sku, 80), title: s(i.title, 160), problem: s(i.problem, 80), reason: s(i.reason, 240) })).filter((i) => (i.sku || i.title) && i.problem);
-    return { counts, issues, notes: s(j.notes, 300) };
+    const titles = (Array.isArray(j.listings) ? j.listings : []).slice(0, 40).map((l) => ({ sku: s(l.sku, 80), title: s(l.title, 200) })).filter((l) => l.title);
+    return { counts, issues, notes: s(j.notes, 300), titles };
+  }
+
+  /** One Haiku call that must answer JSON; the cost is logged like every other bot call. */
+  private async ask<T>(orgId: string, note: string, system: string, user: string, maxTokens = 4000): Promise<T> {
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] });
+    const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
+    const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
+    await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note, finishedAt: new Date(), trace: { kind: note.replace(/\s+/g, '_'), answer: text.slice(0, 1500) } } }).catch(() => undefined);
+    const a = text.search(/[[{]/), b = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+    try { return JSON.parse(text.slice(a, b + 1)) as T; } catch { throw new Error(`could not read the answer (${text.length} chars)`); }
+  }
+
+  /**
+   * Listing quality (owner, 24 Dec 2026): Growth → Product Quality Insights and Growth → Seller Lens, read only. Haiku lists
+   * each listing the pages flag (ratings, reviews, quality, content or image issues) with Flipkart's point and one fix.
+   */
+  private async quality(orgId: string): Promise<QualityTip[]> {
+    const qi = await this.pages.view(orgId, { page: 'quality' });
+    const lens = await this.pages.view(orgId, { page: 'seller_lens' });
+    const ok = (t: string) => t.startsWith('Opened ');
+    if (!ok(qi) && !ok(lens)) throw new Error('Product Quality Insights and Seller Lens could not be opened');
+    const system = [
+      'You read the visible text of two Flipkart Seller Hub pages of one seller: Product Quality Insights (ratings, reviews, quality issues per product) and Seller Lens (content and image insights).',
+      'Return ONLY JSON: [{"sku": string, "title": string, "issue": string, "fix": string}].',
+      'One entry per listing the text flags: low rating, bad reviews or a review theme, a quality issue, missing or weak content, image problems, or any suggestion Flipkart shows for it.',
+      'issue = what the page says, short, with the number when shown (e.g. "rating 3.4, 12 reviews mention leakage"). fix = one practical change to the listing or product that answers it (title, images, description, size chart, packaging, quality check). sku / title as shown, else "".',
+      'Only what the text shows: never invent a listing, number or complaint. Return [] if nothing is flagged. At most 40.',
+    ].join('\n');
+    const arr = await this.ask<Partial<QualityTip>[]>(orgId, 'listing health quality', system, `PRODUCT QUALITY INSIGHTS:\n${ok(qi) ? qi : '(not read)'}\n\nSELLER LENS:\n${ok(lens) ? lens : '(not read)'}`);
+    const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+    return (Array.isArray(arr) ? arr : []).slice(0, 40).map((x) => ({ sku: s(x.sku, 80), title: s(x.title, 160), issue: s(x.issue, 200), fix: s(x.fix, 240) })).filter((x) => (x.sku || x.title) && x.issue);
+  }
+
+  /**
+   * Keywords (owner, 24 Dec 2026): the listings are grouped into at most 3 product topics; each topic's Flipkart Search Trends
+   * list (FlipkartKeywordsService: 1K+ weekly searches, other brands removed) is reused for 14 days; Haiku then names, per
+   * listing title, the keywords from that list the title does not use yet. Only keywords from the list.
+   */
+  private async keywords(orgId: string, titles: { sku: string; title: string }[], before: { topic: string; at: string; keywords: string[] }[]): Promise<HealthSnapshot['keywords']> {
+    if (!titles.length) throw new Error('no listing titles were readable');
+    const groups = await this.ask<{ topic: string; skus: string[] }[]>(orgId, 'listing health topics', [
+      `Group these Flipkart listings by product type. Return ONLY JSON: [{"topic": "<2-4 word generic search phrase a shopper types, no brand>", "skus": ["<sku or title exactly as given>"]}]. At most ${MAX_TOPICS} topics, the biggest groups first; leave out listings that fit none.`,
+    ].join('\n'), JSON.stringify(titles.map((t) => t.sku || t.title).map((id, i) => ({ id, title: titles[i].title }))), 2000);
+    const topics: { topic: string; at: string; keywords: string[] }[] = [];
+    for (const g of (Array.isArray(groups) ? groups : []).slice(0, MAX_TOPICS)) {
+      const topic = String(g.topic ?? '').trim().toLowerCase().slice(0, 60);
+      if (!topic) continue;
+      const old = before.find((t) => t.topic === topic && Date.now() - new Date(t.at).getTime() < KEYWORD_DAYS * 86_400_000 && t.keywords.length);
+      topics.push(old ?? { topic, at: new Date().toISOString(), keywords: (await this.kw.run(orgId, topic, false)).slice(0, 80) });
+    }
+    const listings: KeywordTip[] = [];
+    for (const g of (Array.isArray(groups) ? groups : []).slice(0, MAX_TOPICS)) {
+      const t = topics.find((x) => x.topic === String(g.topic ?? '').trim().toLowerCase().slice(0, 60));
+      const mine = titles.filter((x) => (g.skus ?? []).includes(x.sku || x.title)).slice(0, 25);
+      if (!t?.keywords.length || !mine.length) continue;
+      const tips = await this.ask<{ id: string; missing: string[]; tip: string }[]>(orgId, 'listing health keywords', [
+        'For each listing title, pick from KEYWORDS (only from that list, exactly as written) up to 5 keywords that truly fit this product and that the title does not already contain (word order and plural do not matter). Highest-value first (the list is sorted by weekly searches).',
+        'tip = one short line on where to use them (title start, model name, description, search keywords) without exceeding Flipkart limits; "" if the title already covers the list.',
+        'Return ONLY JSON: [{"id": "<id as given>", "missing": [string], "tip": string}].',
+      ].join('\n'), `KEYWORDS (${t.topic}):\n${t.keywords.join('\n')}\n\nLISTINGS:\n${JSON.stringify(mine.map((m) => ({ id: m.sku || m.title, title: m.title })))}`, 4000);
+      const allowed = new Set(t.keywords.map((k) => k.toLowerCase()));
+      for (const x of Array.isArray(tips) ? tips : []) {
+        const m = mine.find((y) => (y.sku || y.title) === x.id);
+        const missing = (Array.isArray(x.missing) ? x.missing : []).map((k) => String(k).trim()).filter((k) => allowed.has(k.toLowerCase())).slice(0, 5);
+        if (m && missing.length) listings.push({ sku: m.sku, title: m.title, topic: t.topic, missing, tip: String(x.tip ?? '').slice(0, 200) });
+      }
+    }
+    return { topics, listings };
   }
 }

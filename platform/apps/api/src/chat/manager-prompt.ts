@@ -85,7 +85,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'listing_health', strict: true,
-    description: 'The client asks whether their Flipkart listings are fine, why a listing is inactive / blocked / not showing, or which listings have problems. Returns the latest daily listing health check (counts per state and listings with a problem). Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
+    description: 'The client asks how to improve their Flipkart listings, which keywords to add, about ratings / reviews / quality issues, or why a listing is not showing. Returns the latest daily listing health check: quality tips per listing (Product Quality Insights, Seller Lens), keywords each title misses (Search Trends, 1K+ weekly searches), and listings not buyable or not active. Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {

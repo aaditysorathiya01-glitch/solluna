@@ -4,14 +4,16 @@ import { api } from '@/lib/api';
 import { dt, errText, useApi } from './ui';
 
 interface Issue { sku: string; title: string; problem: string; reason: string }
-interface Snapshot { checkedAt: string; day: string; counts: Record<string, number>; issues: Issue[]; newIssues?: Issue[]; notes: string; pages: { listings: boolean; inventory: boolean } }
+interface Quality { sku: string; title: string; issue: string; fix: string }
+interface KeywordTip { sku: string; title: string; topic: string; missing: string[]; tip: string }
+interface Snapshot { checkedAt: string; day: string; counts: Record<string, number>; issues: Issue[]; newIssues?: Issue[]; notes: string; pages: { listings: boolean; inventory: boolean }; quality?: Quality[]; keywords?: { topics: { topic: string; at: string; keywords: string[] }[]; listings: KeywordTip[] } }
 interface View { included: boolean; latest: Snapshot | null; history: { checkedAt: string; counts: Record<string, number>; issues: number }[]; failed: { at: string; error: string | null } | null }
 
 const key = (i: Issue) => `${(i.sku || i.title).toLowerCase()}|${i.problem.toLowerCase()}`;
 
 /**
- * Listing health (Growth+, 23 Dec 2026): the latest daily read-only check of the client's Flipkart My Listings and
- * Inventory Health pages. Staff (orgId given) can run a check now. Fixing a listing needs the client's approval.
+ * Listing health (Growth+, 23 Dec 2026; content per owner 24 Dec 2026): what helps improve listings — quality tips and
+ * keywords each title misses — plus a collapsed list of listings not buyable / not active. No state counts. Staff (orgId given) can run a check now. Fixing a listing needs the client's approval.
  */
 export function ListingHealth({ orgId }: { orgId?: string }) {
   const path = orgId ? `/ops/clients/${orgId}/listing-health` : '/listing-health';
@@ -24,7 +26,7 @@ export function ListingHealth({ orgId }: { orgId?: string }) {
 
   async function runNow() {
     setBusy(true); setMsg(null);
-    try { await api(`${path}/run`, { method: 'POST' }); setMsg('Checked Flipkart just now.'); await reload(); }
+    try { const r = await api<{ message: string }>(`${path}/run`, { method: 'POST' }); setMsg(r.message); setTimeout(() => { void reload(); }, 5 * 60_000); }
     catch (e) { setMsg(errText(e)); }
     finally { setBusy(false); }
   }
@@ -38,34 +40,52 @@ export function ListingHealth({ orgId }: { orgId?: string }) {
           <h3 className="font-display text-lg">Listing health (Flipkart)</h3>
           <p className="text-xs text-ink-3">{s ? `Checked ${dt(s.checkedAt)}. Checked every day at 7 PM.` : 'First check runs today at 7 PM.'} Read only: nothing is changed on Flipkart.</p>
         </div>
-        {orgId && <button className="btn-ghost py-1.5 text-xs" disabled={busy} onClick={runNow}>{busy ? 'Checking Flipkart (2–3 min)…' : 'Check now'}</button>}
+        {orgId && <button className="btn-ghost py-1.5 text-xs" disabled={busy} onClick={runNow}>{busy ? 'Starting…' : 'Check now'}</button>}
       </div>
       {msg && <p className="text-xs text-ink-2">{msg}</p>}
       {data.failed && <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-800">The last check on {dt(data.failed.at)} could not read Flipkart{data.failed.error ? `: ${data.failed.error}` : ''}. It tries again at the next check.</p>}
       {s && (<>
-        {Object.keys(s.counts).length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {Object.entries(s.counts).map(([k, v]) => <div key={k} className="rounded-xl bg-ink/5 px-3 py-2"><p className="text-xs text-ink-3">{k}</p><p className="font-display text-xl">{v}</p></div>)}
-          </div>
+        <div className="space-y-2">
+          <h4 className="text-sm font-semibold">Listing quality</h4>
+          {s.quality === undefined ? <p className="text-xs text-ink-3">Not checked yet in this result.</p> : s.quality.length ? (
+            <ul className="space-y-2">
+              {s.quality.map((q, n) => (
+                <li key={n} className="rounded-xl bg-ink/5 p-3 text-sm">
+                  <p className="font-medium">{q.sku || q.title}{q.sku && q.title && <span className="block text-xs font-normal text-ink-3">{q.title}</span>}</p>
+                  <p className="mt-1 text-ink-2">{q.issue}</p>
+                  {q.fix && <p className="mt-1"><span className="text-xs text-ink-3">Fix: </span>{q.fix}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-sm text-emerald-800">Flipkart flagged no quality or content issue.</p>}
+        </div>
+        <div className="space-y-2">
+          <h4 className="text-sm font-semibold">Keywords to add</h4>
+          {s.keywords === undefined ? <p className="text-xs text-ink-3">Not checked yet in this result.</p> : s.keywords.listings.length ? (<>
+            <p className="text-xs text-ink-3">From Flipkart Search Trends (1,000+ weekly searches, no other brand){s.keywords.topics.length ? `: ${s.keywords.topics.map((t) => t.topic).join(', ')}` : ''}. Your titles do not use these yet.</p>
+            <ul className="space-y-2">
+              {s.keywords.listings.map((k, n) => (
+                <li key={n} className="rounded-xl bg-ink/5 p-3 text-sm">
+                  <p className="font-medium">{k.sku || k.title}{k.sku && k.title && <span className="block text-xs font-normal text-ink-3">{k.title}</span>}</p>
+                  <div className="mt-1 flex flex-wrap gap-1">{k.missing.map((w) => <span key={w} className="chip bg-moon/10 text-moon">{w}</span>)}</div>
+                  {k.tip && <p className="mt-1 text-xs text-ink-2">{k.tip}</p>}
+                </li>
+              ))}
+            </ul>
+          </>) : <p className="text-sm text-emerald-800">Your titles already use the main search keywords.</p>}
+        </div>
+        {s.issues.length > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-xs text-ink-2">Listings not buyable or not active ({s.issues.length}){(s.newIssues?.length ?? 0) > 0 ? ` · ${s.newIssues!.length} new` : ''}</summary>
+            <ul className="mt-2 space-y-1">
+              {s.issues.map((i) => (
+                <li key={key(i)} className="text-ink-2">{i.sku || i.title}: {i.problem}{i.reason ? ` (${i.reason})` : ''}{fresh.has(key(i)) && <span className="chip ml-2 bg-amber-50 text-amber-800">New</span>}</li>
+              ))}
+            </ul>
+          </details>
         )}
-        {s.issues.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="text-xs text-ink-3"><tr><th className="py-1 pr-3">Listing</th><th className="py-1 pr-3">Problem</th><th className="py-1">Flipkart&apos;s reason</th></tr></thead>
-              <tbody>
-                {s.issues.map((i) => (
-                  <tr key={key(i)} className="border-t border-ink/5 align-top">
-                    <td className="py-1.5 pr-3">{i.sku || '—'}{i.title && <span className="block text-xs text-ink-3">{i.title}</span>}</td>
-                    <td className="py-1.5 pr-3">{i.problem}{fresh.has(key(i)) && <span className="chip ml-2 bg-amber-50 text-amber-800">New</span>}</td>
-                    <td className="py-1.5 text-ink-2">{i.reason || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : <p className="text-sm text-emerald-800">No listing with a problem was shown on Flipkart.</p>}
         {s.notes && <p className="text-xs text-ink-3">Note: {s.notes}</p>}
-        {!orgId && s.issues.length > 0 && <p className="text-xs text-ink-3">Want a listing fixed? Ask your manager in Manager Chat; changes need your approval.</p>}
+        {!orgId && <p className="text-xs text-ink-3">Want a listing improved? Ask your manager in Manager Chat; changes need your approval.</p>}
       </>)}
     </section>
   );
