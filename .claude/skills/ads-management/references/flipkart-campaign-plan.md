@@ -31,10 +31,12 @@ This session has no Seller Hub login (credentials live only on the server), so a
 - **Not seen yet: the create form.** The first run looked for "Create Campaign" and the button reads "Create Campaigns", so the form was never opened. Fixed in code; the next run after a deploy opens it. Unknown until then: campaign types offered, the steps, every field and which are required, where products, budget, dates, keywords and negative keywords go (and whether negative keywords exist at all), and the last button.
 
 ## Not built: launching the campaign
-Creating the campaign on Flipkart spends the client's money and changes their account. Per the owner's daily-run rule, this needs the owner's yes and must be built on a separate `feature/` branch, not deployed. The Campaign Manager create steps are **not known** and are never guessed.
+Creating the campaign on Flipkart spends the client's money and changes their account, so it is built on a separate `feature/` branch and deployed only with the owner's yes. The Campaign Manager create steps are **not known** and are never guessed.
 
-Still needed before it can be built (1-3 from the learning bot's next run; 4 is the owner's decision):
+Still needed before it can be built (1-3 from the learning bot's next run):
 1. Ads → Campaign Manager → create: which campaign type for a new product (e.g. PLA / product ads), the screens in order, and the name of every box.
 2. Where products / FSNs are chosen, where the daily or total budget and dates go, and where include and negative keywords go (keyword or automatic targeting, match types).
 3. The last button, and what Flipkart shows when the campaign is live.
-4. Whether the client's budget message is the approval (like "500ML 0 kar do"), or the client confirms the plan in the dashboard first (CLAUDE.md: ad spend needs approval).
+4. ~~Approval~~ **decided (owner, 25 Dec 2026: "Ad budget hi client ka confirmation hoga"):** the budget the client states is the confirmation. No second approval. It is saved as an approved `AD_BUDGET` approval (client's message, amount, product if named, valid 7 days); the launch must find it unexpired, never go above the total, and use it once.
+
+Still open with the owner: from which ROI an ad counts as a loss, and whether clients get ad alerts.

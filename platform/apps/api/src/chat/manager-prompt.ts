@@ -95,7 +95,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'plan_flipkart_ads', strict: true,
-    description: 'The client wants Flipkart ads and gives a total budget ("5000 ka ads chalao"). Call it with that budget (and the product only if they named one). Do not ask for days, keywords or products: SOLLUNA decides them. It starts the plan; tell the client the SOLLUNA team is preparing the campaign plan and will confirm before anything goes live. Nothing is spent yet.',
+    description: 'The client wants Flipkart ads and gives a total budget ("5000 ka ads chalao"). Call it with that budget (and the product only if they named one). Do not ask for days, keywords or products: SOLLUNA decides them. Only for a total amount the client themselves states as the budget to run ads with; a question about cost or results is not a budget (answer it, then ask how much they want to spend). Their budget is their go-ahead for ads up to that total: do not ask for a second confirmation. Tell them once that you take it as their go-ahead for at most that amount, and that the campaign is being planned and nothing is spent yet. Never say it is live or give a start date.',
     input_schema: { type: 'object', additionalProperties: false, required: ['budget_inr', 'item'], properties: { budget_inr: { type: 'number', description: 'Total ad budget in rupees' }, item: { type: 'string', description: 'Product the client named, or ""' } } },
   },
   {

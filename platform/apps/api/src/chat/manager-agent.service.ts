@@ -592,9 +592,11 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       return job ? job(b.orgId, d) : 'This is not available right now; use escalate_to_team.';
     }
     if (name === 'plan_flipkart_ads') {
+      // The client's own budget is the approval (owner, 25 Dec 2026), so it must come from the client in this turn.
+      if (!b.clientAsked) return 'Not started: the client has not given an ad budget. Only tell them; they can reply.';
+      const d = z.object({ budget_inr: z.number().positive().max(10_000_000), item: z.string().trim().max(120).default('') }).parse(input);
       const job = this.ownerActions.get('plan_flipkart_ads');
-      const d = (input ?? {}) as { budget_inr?: number; item?: string };
-      return job ? job(b.orgId, { budget_inr: d.budget_inr, item: d.item ?? '', from: 'CLIENT' }) : 'Ad planning is not available right now; use escalate_to_team.';
+      return job ? job(b.orgId, { budget_inr: d.budget_inr, item: d.item, from: 'CLIENT' }) : 'Ad planning is not available right now; use escalate_to_team.';
     }
     if (name === 'ads_check') {
       const job = this.ownerActions.get('ads_check');

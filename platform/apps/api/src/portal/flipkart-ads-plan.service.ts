@@ -24,10 +24,11 @@ const DAYS = 14;                  // default campaign length
 const MIN_DAYS = 7, MAX_PRODUCTS = 3;
 const MIN_STOCK_DAYS = 15;        // a product must have stock for the campaign plus a little more
 const MIN_DAILY = Number(process.env.ADS_MIN_DAILY_INR ?? 300); // Flipkart's daily minimum per the owner (25 Dec 2026)
+const APPROVAL_DAYS = 7;          // a client's budget counts as approval for this long
 const MAX_INCLUDE = 25, MAX_NEGATIVE = 25;
 
 export interface PlanProduct { item: string; monthly: number; stockDays: number | null; budget: number; daily: number; topic: string; include: string[]; negative: string[] }
-export interface AdsPlan { budget: number; days: number; daily: number; products: PlanProduct[]; notes: string[]; from: 'CLIENT' | 'OWNER'; by: string | null }
+export interface AdsPlan { budget: number; days: number; daily: number; products: PlanProduct[]; notes: string[]; from: 'CLIENT' | 'OWNER'; by: string | null; approvalId: string | null }
 
 /** Days and daily budget from the budget alone. */
 export function planDays(budget: number, minDaily = MIN_DAILY): { days: number; daily: number } | null {
@@ -60,7 +61,7 @@ export class FlipkartAdsPlanService implements OnModuleInit {
   onModuleInit() {
     this.agent.ownerActions.set('plan_flipkart_ads', async (orgId, input) => {
       const i = input as { budget_inr?: unknown; item?: unknown; from?: unknown };
-      return this.start(orgId, Number(i.budget_inr), typeof i.item === 'string' ? i.item : '', i.from === 'CLIENT' ? 'CLIENT' : 'OWNER').catch((e: Error) => `Not started: ${e.message}`);
+      return this.start(orgId, Math.round(Number(i.budget_inr)), typeof i.item === 'string' ? i.item : '', i.from === 'CLIENT' ? 'CLIENT' : 'OWNER').catch((e: Error) => `Not started: ${e.message}`);
     });
   }
 
@@ -72,13 +73,32 @@ export class FlipkartAdsPlanService implements OnModuleInit {
     if (!d) throw new BadRequestException(`₹${budget} is too small: the plan needs at least ₹${MIN_DAILY} a day for ${MIN_DAYS} days (₹${MIN_DAILY * MIN_DAYS})`);
     if (!this.bot.configured) throw new BadRequestException('The portal bot is not set up on this server');
     if (this.running.has(orgId)) return 'An ad plan for this client is already being made.';
-    this.running.add(orgId);
-    void this.plan(orgId, budget, item, from).catch((e) => this.log.warn(`ads plan ${orgId}: ${(e as Error).message}`)).finally(() => this.running.delete(orgId));
+    this.running.add(orgId); // before the approval is saved: two messages at once never make two
+    const approvalId = from === 'CLIENT' ? await this.approve(orgId, budget, item).catch((e) => { this.running.delete(orgId); throw e; }) : null;
+    void this.plan(orgId, budget, item, from, approvalId).catch((e) => this.log.warn(`ads plan ${orgId}: ${(e as Error).message}`)).finally(() => this.running.delete(orgId));
     return `Started the Flipkart ad plan for ₹${budget}: ${d.days} days at about ₹${d.daily} a day. Products, budget per product and keywords (include + negative) come in the owner's chat in about 5-15 minutes. Nothing is created on Flipkart yet.`;
   }
 
-  private async plan(orgId: string, budget: number, asked: string, from: 'CLIENT' | 'OWNER') {
-    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: PLAN_KIND, status: 'RUNNING', input: { budget, item: asked, from } } });
+  /**
+   * The client's budget is the client's confirmation (owner, 25 Dec 2026: "Ad budget hi client ka confirmation hoga").
+   * Kept as an APPROVED AD_BUDGET approval with the client's own message: at most this total, for this product if named,
+   * for 7 days. The launch step (not built) must find it unexpired and may never plan or spend above it.
+   */
+  private async approve(orgId: string, budget: number, item: string): Promise<string> {
+    const said = await this.db.message.findFirst({ where: { conversation: { organizationId: orgId }, senderType: 'CUSTOMER', isInternalNote: false }, orderBy: { createdAt: 'desc' }, select: { id: true, senderId: true, body: true, createdAt: true } });
+    if (!said) throw new BadRequestException('no message from the client with this budget');
+    const now = new Date();
+    const a = await this.db.approval.create({ data: {
+      organizationId: orgId, actionType: 'AD_BUDGET', status: 'APPROVED', requestedById: 'manager-chat', decidedById: said.senderId, decidedAt: now,
+      expiresAt: new Date(now.getTime() + APPROVAL_DAYS * 86_400_000),
+      parameters: { marketplace: 'FLIPKART', budgetInr: budget, item: item || null, messageId: said.id, message: said.body.slice(0, 500), saidAt: said.createdAt.toISOString() },
+    } });
+    await this.audit.log({ action: 'approval.ad_budget_from_chat', entity: 'Approval', entityId: a.id, organizationId: orgId, after: { budgetInr: budget, item: item || null, messageId: said.id } });
+    return a.id;
+  }
+
+  private async plan(orgId: string, budget: number, asked: string, from: 'CLIENT' | 'OWNER', approvalId: string | null) {
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: PLAN_KIND, status: 'RUNNING', input: { budget, item: asked, from, approvalId } } });
     try {
       const d = planDays(budget)!;
       const notes: string[] = [];
@@ -108,7 +128,7 @@ export class FlipkartAdsPlanService implements OnModuleInit {
         const kws = await this.keywords(orgId, c.item, topic, detail.keep ?? [], detail.dropped ?? []);
         products.push({ item: c.item, monthly: Math.round(c.monthly), stockDays: c.stockDays === null ? null : Math.round(c.stockDays), budget: c.budget, daily: c.daily, topic, ...kws });
       }
-      const plan: AdsPlan = { budget, days: d.days, daily: d.daily, products, notes, from, by: null };
+      const plan: AdsPlan = { budget, days: d.days, daily: d.daily, products, notes, from, by: null, approvalId };
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'PLANNED', input: plan as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'ads_plan.made', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { budget, days: d.days, products: products.map((p) => p.item) } }).catch(() => undefined);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: this.text(plan) } });
@@ -126,7 +146,8 @@ export class FlipkartAdsPlanService implements OnModuleInit {
       `  Negative (${x.negative.length}): ${x.negative.join(', ') || '—'}`,
     ].join('\n'));
     return [`Flipkart ad plan (${p.from === 'CLIENT' ? 'client' : 'owner'} budget ₹${p.budget}): ${p.days} days, about ₹${p.daily}/day in all.`, ...lines, ...p.notes.map((n) => `Note: ${n}`),
-      'Nothing is created on Flipkart yet: the campaign launch step is not built until the owner shows the Campaign Manager steps.'].join('\n');
+      p.approvalId ? `The client's budget message is the approval: at most ₹${p.budget} in all, valid ${APPROVAL_DAYS} days.` : 'Budget given by the owner; no client approval is recorded for it.',
+      'Nothing is created on Flipkart yet: the campaign launch step is not built.'].join('\n');
   }
 
   private async ask<T>(orgId: string, note: string, system: string, user: string, max = 3000): Promise<T> {
