@@ -43,8 +43,8 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 - Barcode scanner and camera on a real phone.
 
 ## 5. Pending
-1. Dashboard card "stock in hand, but 0 on Flipkart": proposed to the owner on 23 Dec, **no answer yet**. Do not build before a yes.
-2. Refilling Flipkart stock from SOLLUNA: not built; only 0 can be set.
+1. Dashboard card "In stock, but 0 on Flipkart" and the Flipkart stock fill (dashboard and chat): owner said yes on 25 Dec, built the same day. Still to prove on real Flipkart: how a row at 0 looks and opens.
+2. (done with 1)
 3. Offers and price change bot; needs the owner's page links and steps, and client approval each time.
 4. Tickets: payment / ads tickets from the right Help Center page (owner to share the link); forward files the client sends later; "new update" marker.
 5. SPF "Awaiting your Response": only alerts today. Do not change SPF without the owner.

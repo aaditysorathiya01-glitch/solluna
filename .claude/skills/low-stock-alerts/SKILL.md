@@ -355,4 +355,19 @@ When the client says "500ML 0 kar do" (or "500ML band karo", "500ML ka stock kha
 3. Say only that it has started. Say it is done only after the result arrives: the bot reads the stock on Flipkart again.
 4. SKUs that could not be set are named to the client and alerted to the owner.
 
-Only 0 can be set. Filling stock again or any other quantity goes to the team. Flipkart warehouse (FBF) stock and the units in hand on the SOLLUNA Stock tab are not changed. Orders already placed must still be sent.
+This tool sets only 0; filling again is the next section. Flipkart warehouse (FBF) stock and the units in hand on the SOLLUNA Stock tab are not changed. Orders already placed must still be sent.
+
+## Fill or update an item's stock on Flipkart (owner, 25 Dec 2026)
+
+When the client says "500ML ka stock Flipkart pe bhar do", "500ML wapas chalu karo" or "500ML 40 kar do", or presses "Yes, update Flipkart" on the Dashboard card "In stock, but 0 on Flipkart":
+
+1. Match the item name exactly as in the Stock tab. If it is not clear, ask which item. A clear message or the button is the approval.
+2. Use `flipkart_stock_fill` once per item (My Listings → Active → Stock → Update Stock → number → Apply).
+   - No number: only SKUs at 0 are filled, from the units in hand. SKUs already above 0 are left as they are.
+   - A number: every active SKU of the item is set from that many units.
+   - Each SKU gets units ÷ pack size, rounded down: with 40 units a single gets 40, a pack of 3 gets 13. All SKUs sell from the same units.
+3. Never more than the units in hand on the Stock tab. New stock is added there first (Adjust, Purchase). Without an opening stock nothing is filled.
+4. Say only that it has started. Say it is done only after the result arrives: the bot reads the stock on Flipkart again.
+5. SKUs that could not be updated are named to the client and alerted to the owner.
+
+The card is not shown for an item with 2 days of stock or less, or for one kept at 0 on purpose until its stock has grown by 25% (at least 3 units). FBF stock is not changed.

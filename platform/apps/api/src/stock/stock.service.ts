@@ -1,5 +1,5 @@
 import { budgetPlan } from './stock-budget';
-import { daysLeft, fastDaysLeft, MIN_LEAD_DAYS, recommendedAlert, sellWarning, showTip } from './stock-days';
+import { daysLeft, fastDaysLeft, MIN_LEAD_DAYS, recommendedAlert, refillOffer, sellWarning, showTip } from './stock-days';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -596,9 +596,30 @@ export class StockService implements OnModuleInit {
 
   /** Items with about 2 days of stock or less that Flipkart still sells (dashboard warning and the manager's daily message). */
   async almostOut(orgId: string) {
+    const items = await this.db.stockItem.findMany({ where: { organizationId: orgId, openingSetAt: { not: null }, fkUnits: { gt: 0 } } });
+    const { of, zeroing } = await this.speed(orgId);
+    return items.flatMap((i) => {
+      const { monthly, recent } = of(i.item);
+      if (!sellWarning({ balance: i.balance, monthly, recent, fkUnits: i.fkUnits, fkAt: i.fkAt, laterUntil: i.sellLaterUntil, laterBalance: i.sellLaterBalance })) return [];
+      return [{ id: i.id, item: i.item, balance: i.balance, days: fastDaysLeft(i.balance, monthly, recent) ?? 0, fkUnits: i.fkUnits!, fkSkus: i.fkSkus ?? 0, fkAt: i.fkAt!, busy: zeroing.has(i.item) }];
+    }).sort((a, b) => a.days - b.days || a.balance - b.balance);
+  }
+
+  /** Items in hand that Flipkart shows at 0 (dashboard card, owner, 25 Dec 2026). */
+  async zeroButInHand(orgId: string) {
+    const items = await this.db.stockItem.findMany({ where: { organizationId: orgId, openingSetAt: { not: null }, balance: { gt: 0 }, fkUnits: 0, fkListed: { gt: 0 } } });
+    if (!items.length) return [];
+    const { of, filling } = await this.speed(orgId);
+    return items.filter((i) => refillOffer({ ...i, ...of(i.item) }))
+      .map((i) => ({ id: i.id, item: i.item, balance: i.balance, fkListed: i.fkListed!, fkAt: i.fkAt!, busy: filling.has(i.item) }))
+      .sort((a, b) => b.balance - a.balance);
+  }
+
+  /** How fast each item sells, and the items whose Flipkart stock the bot is changing now. */
+  private async speed(orgId: string) {
     const since = new Date(Date.now() - 7 * 86_400_000);
-    const [items, pace, moves, first, running] = await Promise.all([
-      this.db.stockItem.findMany({ where: { organizationId: orgId, openingSetAt: { not: null }, fkUnits: { gt: 0 } } }), this.pace(orgId),
+    const [pace, moves, first, running] = await Promise.all([
+      this.pace(orgId),
       this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { in: ['ORDER_OUT', 'CANCEL_IN'] }, counted: true, at: { gte: since } }, select: { item: true, units: true } }),
       this.db.stockMove.findFirst({ where: { organizationId: orgId, kind: 'ORDER_OUT', counted: true }, orderBy: { at: 'asc' }, select: { at: true } }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_STOCK_ZERO', status: 'RUNNING' }, select: { input: true } }),
@@ -606,12 +627,11 @@ export class StockService implements OnModuleInit {
     const days = first ? Math.min(7, Math.max(1, Math.ceil((Date.now() - first.at.getTime()) / 86_400_000))) : 0;
     const out = new Map<string, number>();
     for (const m of moves) out.set(m.item, (out.get(m.item) ?? 0) - m.units);
-    const busy = new Set(running.map((r) => r.input as { item?: string; dry?: boolean }).filter((i) => !i.dry).map((i) => i.item));
-    return items.flatMap((i) => {
-      const monthly = pace.monthly.get(i.item) ?? 0, recent = { units: Math.max(0, out.get(i.item) ?? 0), days };
-      if (!sellWarning({ balance: i.balance, monthly, recent, fkUnits: i.fkUnits, fkAt: i.fkAt, laterUntil: i.sellLaterUntil, laterBalance: i.sellLaterBalance })) return [];
-      return [{ id: i.id, item: i.item, balance: i.balance, days: fastDaysLeft(i.balance, monthly, recent) ?? 0, fkUnits: i.fkUnits!, fkSkus: i.fkSkus ?? 0, fkAt: i.fkAt!, busy: busy.has(i.item) }];
-    }).sort((a, b) => a.days - b.days || a.balance - b.balance);
+    const runs = running.map((r) => r.input as { item?: string; dry?: boolean; fill?: object }).filter((i) => !i.dry);
+    return {
+      of: (item: string) => ({ monthly: pace.monthly.get(item) ?? 0, recent: { units: Math.max(0, out.get(item) ?? 0), days } }),
+      zeroing: new Set(runs.filter((i) => !i.fill).map((i) => i.item)), filling: new Set(runs.filter((i) => i.fill).map((i) => i.item)),
+    };
   }
 
   // ───────── Bot ─────────

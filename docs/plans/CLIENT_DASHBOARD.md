@@ -8,6 +8,7 @@ Everything is read from data SOLLUNA already keeps. Opening the page never start
 | # | Block | What | Source | When there is no data |
 |---|---|---|---|---|
 | 0 | Almost out, still on sale | Items with 2 days of stock or less that Flipkart still sells, with "Set to 0 on Flipkart" and "New stock is coming" | StockItem (fkUnits saved at 1, 4 and 9 PM) | Left out |
+| 0b | In stock, but 0 on Flipkart | Items with units in hand whose active SKUs are all 0 on Flipkart, with "Yes, update Flipkart" and "Keep at 0" (owner, 25 Dec 2026) | StockItem (fkUnits, fkListed saved at 1, 4 and 9 PM) | Left out |
 | 1 | Needs you | Approvals, listing questions, SPF claims that could not be sent, low stock, missing purchase prices, account access, plan ending. Each opens the right tab | existing tables | "Nothing needs you right now" |
 | 2 | Today's labels | Accepted, labels made, ready to dispatch, or the time it runs | LabelAutoRun | How to turn daily labels on |
 | 3 | Sale, payout and profit | Latest published month, change against the month before, last 6 months of profit | published OrdersPl only | When the first report comes |

@@ -58,3 +58,20 @@ export function sellWarning(s: SellState, now = new Date()): boolean {
   if (!s.laterUntil || s.laterUntil <= now) return true;
   return s.balance <= 0 && (s.laterBalance ?? 0) > 0; // put off, but it ran out meanwhile
 }
+
+/**
+ * "In stock, but 0 on Flipkart" (owner, 25 Dec 2026): units in hand, active listings, and Flipkart shows 0 on all of them.
+ * Not shown for an item with 2 days of stock or less (the other card asks to set those to 0), nor for one kept at 0 on purpose
+ * until its stock has really grown (25%, at least 3 units).
+ */
+export interface RefillState extends Omit<SellState, 'laterUntil' | 'laterBalance'> { fkListed: number | null; fkMinPack: number | null; keepZeroBalance: number | null }
+export function refillOffer(s: RefillState, now = new Date()): boolean {
+  if (s.fkUnits !== 0 || !s.fkListed || !s.fkAt || now.getTime() - s.fkAt.getTime() > 36 * 3_600_000) return false;
+  if (s.balance <= 0 || s.balance < (s.fkMinPack ?? 1)) return false;
+  const left = fastDaysLeft(s.balance, s.monthly, s.recent);
+  if (left !== null && left <= SELL_WARN_DAYS) return false;
+  return s.keepZeroBalance === null || s.balance >= s.keepZeroBalance + Math.max(3, Math.ceil(s.keepZeroBalance * 0.25));
+}
+
+/** What one SKU gets: the packs that can be made from the units, so a customer never orders more than is in hand in one order. */
+export const packsFrom = (units: number, packQty: number) => Math.max(0, Math.floor(units / Math.max(1, packQty)));

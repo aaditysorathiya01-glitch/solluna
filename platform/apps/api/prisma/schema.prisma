@@ -1400,6 +1400,9 @@ model StockItem {
   fkUnits          Int? // stock shown on Flipkart for all active SKUs of the item (seller-held, not FBF), saved by the stock checks
   fkSkus           Int? // how many of those SKUs are above 0
   fkAt             DateTime?
+  fkListed         Int? // active SKUs of the item on Flipkart, at 0 or not (owner, 25 Dec 2026: "in stock, but 0 on Flipkart")
+  fkMinPack        Int? // units in its smallest pack
+  keepZeroBalance  Int? // units in hand when the item was set to 0 through SOLLUNA or "Keep at 0" was pressed
   sellLaterUntil   DateTime? // "New stock is coming" on the dashboard warning (owner, 23 Dec 2026)
   sellLaterBalance Int?
   lastMoveAt     DateTime?

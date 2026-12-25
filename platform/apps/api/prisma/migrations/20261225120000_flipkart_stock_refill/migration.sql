@@ -1,0 +1,3 @@
+ALTER TABLE "StockItem" ADD COLUMN "fkListed" INTEGER;
+ALTER TABLE "StockItem" ADD COLUMN "fkMinPack" INTEGER;
+ALTER TABLE "StockItem" ADD COLUMN "keepZeroBalance" INTEGER;

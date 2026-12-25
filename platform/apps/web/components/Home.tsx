@@ -9,8 +9,10 @@ interface Todo { key: string; urgent: boolean; title: string; detail: string; ta
 interface Month { period: string; label: string; marketplaces: string[]; orders: number; sale: number; payout: number; purchase: number; profit: number; missingCost: string[]; status: 'FINAL' | 'ESTIMATED' | 'TEMPORARY' }
 interface Day { day: string; orders: number; returns: number }
 interface Sell { id: string; item: string; balance: number; days: number; fkUnits: number; fkSkus: number; fkAt: string; busy: boolean }
+interface Refill { id: string; item: string; balance: number; fkListed: number; fkAt: string; busy: boolean }
 interface HomeData {
   sell?: Sell[];
+  refill?: Refill[];
   todos: Todo[];
   labels: { enabled: boolean; time: string; markRtd: boolean; today: { state: 'RUNNING' | 'DONE' | 'DELAYED'; accepted: number; labeled: number; rtd: number } | null } | null;
   money: { months: Month[]; upcoming: { label: string; due: boolean } | null } | null;
@@ -35,7 +37,7 @@ type Go = ((t: HomeTab) => void) | undefined;
 
 export function Home({ orgId, name, manager, onGo }: { orgId?: string; name?: string; manager?: HomeManager | null; onGo?: (t: HomeTab) => void }) {
   const { data, error, reload } = useApi<HomeData>(orgId ? `/ops/clients/${orgId}/home` : '/home');
-  const working = Boolean(data?.sell?.some((s) => s.busy));
+  const working = Boolean(data?.sell?.some((s) => s.busy) || data?.refill?.some((s) => s.busy));
   useEffect(() => { if (!working) return; const t = setInterval(() => void reload(), 20_000); return () => clearInterval(t); }, [working, reload]);
   return (
     <div className="space-y-6" data-testid="home">
@@ -67,6 +69,7 @@ function Blocks({ data, manager, go, reload }: { data: HomeData; manager: HomeMa
   return (
     <>
       {data.sell && data.sell.length > 0 && <AlmostOut items={data.sell} act={Boolean(go)} reload={reload} />}
+      {data.refill && data.refill.length > 0 && <InHandButZero items={data.refill} act={Boolean(go)} reload={reload} />}
       {(data.todos.length > 0 || !data.sell?.length) && <Todos todos={data.todos} go={go} />}
       <div className="grid items-start gap-4 lg:grid-cols-5">
         {/* On a phone the two columns fold into one list: labels, money, orders, stock, claims. */}
@@ -147,7 +150,7 @@ function AlmostOut({ items, act, reload }: { items: Sell[]; act: boolean; reload
             </div>
             {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Setting to 0 on Flipkart…</p> : act && (ask === i.id ? (
               <div className="w-full rounded-xl bg-ivory p-3 text-sm">
-                <p>Set every Flipkart SKU of {i.item} to 0, multi packs included? Customers cannot order it until its stock is filled again on Seller Hub.</p>
+                <p>Set every Flipkart SKU of {i.item} to 0, multi packs included? Customers cannot order it until its stock is filled again.</p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button className="btn-primary px-4 py-1.5 text-xs" disabled={busy} onClick={() => void run(i.id, 'flipkart-zero')}>{busy ? 'Starting…' : 'Yes, set to 0'}</button>
                   <button className="btn-ghost px-4 py-1.5 text-xs" disabled={busy} onClick={() => setAsk(null)}>Cancel</button>
@@ -162,6 +165,53 @@ function AlmostOut({ items, act, reload }: { items: Sell[]; act: boolean; reload
           </li>
         ))}
       </ul>
+      {err && <p className="px-5 pb-3 text-xs text-red-700" role="alert">{err}</p>}
+    </section>
+  );
+}
+
+/** Units in hand, but Flipkart shows 0 (owner, 25 Dec 2026). The bot fills it only after the client confirms here. */
+function InHandButZero({ items, act, reload }: { items: Refill[]; act: boolean; reload: () => Promise<void> }) {
+  const [ask, setAsk] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const run = async (id: string, what: 'flipkart-fill' | 'flipkart-keep-zero') => {
+    setBusy(true); setErr(null);
+    try { await api(`/stock/items/${id}/${what}`, { method: 'POST' }); setAsk(null); await reload(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <section className="card overflow-hidden ring-1 ring-sun/50" aria-label="In stock, but 0 on Flipkart" data-testid="in-hand-but-zero">
+      <div className="bg-ivory px-5 py-3">
+        <h2 className="font-display text-xl">In stock, but 0 on Flipkart</h2>
+        <p className="mt-0.5 text-sm" lang="hi-Latn">Hamare paas yahan stock hai, par Flipkart pe 0 dikh raha hai. Kya main isse update kar doon?</p>
+        <p className="mt-0.5 text-xs text-ink-3">Flipkart stock checked {dt(items[0].fkAt)}.</p>
+      </div>
+      <ul className="divide-y divide-ink/5">
+        {(all ? items : items.slice(0, 5)).map((i) => (
+          <li key={i.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-5 py-3" data-item={i.item}>
+            <div className="min-w-0">
+              <p className="break-words text-sm font-semibold">{i.item}</p>
+              <p className="mt-0.5 text-xs text-ink-3"><span className="font-semibold text-ink-2">{i.balance} in hand</span> · 0 on Flipkart in {i.fkListed} SKU{i.fkListed === 1 ? '' : 's'}</p>
+            </div>
+            {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Updating on Flipkart…</p> : act && (ask === i.id ? (
+              <div className="w-full rounded-xl bg-ivory p-3 text-sm">
+                <p>Fill the Flipkart stock of {i.item} from your {i.balance} units? Each single SKU gets {i.balance}, multi packs as many as can be made from them.{i.fkListed > 1 ? ' All its SKUs sell from the same units.' : ''}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button className="btn-primary px-4 py-1.5 text-xs" disabled={busy} onClick={() => void run(i.id, 'flipkart-fill')}>{busy ? 'Starting…' : 'Yes, update'}</button>
+                  <button className="btn-ghost px-4 py-1.5 text-xs" disabled={busy} onClick={() => setAsk(null)}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <button className="btn-primary px-4 py-1.5 text-xs" disabled={busy} onClick={() => { setErr(null); setAsk(i.id); }}>Yes, update Flipkart</button>
+                <button className="btn-ghost px-4 py-1.5 text-xs" disabled={busy} title="Hides this until your stock grows" onClick={() => void run(i.id, 'flipkart-keep-zero')}>Keep at 0</button>
+              </div>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {items.length > 5 && !all && <button className="px-5 py-3 text-xs font-semibold text-sun-3 underline-offset-4 hover:underline" onClick={() => setAll(true)}>Show all {items.length} items</button>}
       {err && <p className="px-5 pb-3 text-xs text-red-700" role="alert">{err}</p>}
     </section>
   );

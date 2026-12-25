@@ -38,19 +38,20 @@ export class HomeService {
     await this.access.assertOrg(user, orgId);
     // One block that cannot be read must not take the whole page down.
     const safe = <T>(name: string, p: Promise<T>): Promise<T | null> => p.catch((e: Error) => { this.log.warn(`home ${name} ${orgId}: ${e.message}`); return null; });
-    const [ctx, stock, spf, labels, health, tickets, months, approvals, info, accounts, activity, updates, almostOut] = await Promise.all([
+    const [ctx, stock, spf, labels, health, tickets, months, approvals, info, accounts, activity, updates, almostOut, inHand] = await Promise.all([
       this.ent.context(orgId), safe('stock', this.stock.view(user, orgId)), safe('spf', this.spf.list(user, orgId)), safe('labels', this.labels.get(user, orgId)),
       safe('health', this.health.view(user, orgId)), safe('tickets', this.tickets.listForClient(orgId)), safe('money', this.pl.monthly(orgId, 6)),
       this.db.approval.findMany({ where: { organizationId: orgId, status: 'REQUESTED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, select: { id: true, task: { select: { title: true } } } }),
       this.listingQuestions(orgId),
       this.db.marketplaceAccount.findMany({ where: { organizationId: orgId }, select: { marketplace: true, status: true, hasAccount: true } }),
-      safe('activity', this.activity(orgId)), safe('updates', this.updates(user, orgId)), safe('sell', this.stock.almostOut(orgId)),
+      safe('activity', this.activity(orgId)), safe('updates', this.updates(user, orgId)), safe('sell', this.stock.almostOut(orgId)), safe('refill', this.stock.zeroButInHand(orgId)),
     ]);
     const sub = ctx.subscription ? await this.db.subscription.findFirst({ where: { id: ctx.subscription.id }, select: { status: true, currentPeriodEnd: true, cancelAtPeriodEnd: true, plan: { select: { name: true } } } }) : null;
 
     const tracked = stock?.items.filter((i) => i.openingSetAt !== null) ?? [];
     const low = tracked.filter((i) => i.low).sort((a, b) => a.balance - b.balance).map((i) => ({ item: i.item, balance: i.balance, lowAt: i.lowAt }));
     const sell = stock?.included ? almostOut ?? [] : [];
+    const refill = stock?.included ? inHand ?? [] : [];
     const priced = tracked.filter((i) => i.rate !== null);
     const claims = spf?.claims ?? [];
     const count = (...s: string[]) => claims.filter((c) => s.includes(c.status)).length;
@@ -85,7 +86,7 @@ export class HomeService {
     const upcoming = last?.period === prevKey && last.status !== 'TEMPORARY' ? null : { label: prev.toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }), due: Number(today.slice(8)) >= 20 };
 
     return {
-      sell,
+      sell, refill,
       todos: todos.sort((a, b) => Number(b.urgent) - Number(a.urgent)),
       labels: labels?.included ? {
         enabled: labels.setting.enabled, time: labels.setting.time, markRtd: labels.setting.markRtd,
