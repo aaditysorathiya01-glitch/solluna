@@ -207,6 +207,26 @@ export class OrdersPlService implements OnModuleInit {
     return { lines, summary: summarize(lines), items, skus };
   }
 
+  /**
+   * Ads break-even ROI per item from the latest Flipkart P&L (25 Dec 2026): Flipkart's ROI = ad sales ÷ ad spend, so ads
+   * break even at order value ÷ profit before ads. Order value includes orders that came back later, as ad sales may count
+   * them, while the profit is after returns. loss = no profit even before ads; roi null = not known (cost missing).
+   */
+  async adsBreakEven(orgId: string): Promise<Map<string, { roi: number | null; loss: boolean; estimated: boolean }>> {
+    const out = new Map<string, { roi: number | null; loss: boolean; estimated: boolean }>();
+    const row = await this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE' }, orderBy: [{ periodMonth: 'desc' }, { createdAt: 'desc' }], select: { lines: true, periodMonth: true } });
+    if (!row?.lines) return out;
+    const v = await this.compute(orgId, row.periodMonth, row.lines as unknown as StoredLine[]);
+    const value = new Map<string, number>();
+    for (const l of v.lines) if (l.settled) value.set(l.item, (value.get(l.item) ?? 0) + l.sale);
+    for (const i of v.items) {
+      const sales = value.get(i.item) ?? 0;
+      if (i.unitCost === null || sales <= 0) { out.set(itemKey(i.item), { roi: null, loss: false, estimated: false }); continue; }
+      out.set(itemKey(i.item), { roi: i.profit > 0 ? Math.ceil((sales / i.profit) * 10) / 10 : null, loss: i.profit <= 0, estimated: !i.costConfirmed });
+    }
+    return out;
+  }
+
   private async row(user: AuthUser, orgId: string, period: string, marketplace: 'FLIPKART' | 'AMAZON' = 'FLIPKART') {
     await this.access.assertOrg(user, orgId);
     return this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace, periodMonth: periodDate(period), ...(user.type === 'CUSTOMER' ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' } });
