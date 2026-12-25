@@ -2,9 +2,9 @@
 import { useState } from 'react';
 import { api } from '@/lib/api';
 const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
-import { Empty, useApi } from './ui';
+import { Empty, Modal, useApi } from './ui';
 
-interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; rate: number | null; lastMoveAt: string | null; monthly: number; daysLeft: number | null; tip: number | null }
+interface Item { id: string; item: string; opening: number | null; openingSetAt: string | null; balance: number; lowAt: number; low: boolean; rate: number | null; lastMoveAt: string | null; monthly: number; daysLeft: number | null; tip: number | null; fkUnits: number | null; fkSkus: number | null; fkListed: number | null; fkAt: string | null }
 interface Move { id: string; item: string; sku: string; units: number; kind: 'ORDER_OUT' | 'RETURN_IN' | 'CANCEL_IN' | 'ADJUST'; note: string | null; counted: boolean; at: string }
 interface Run { id: string; status: string; error: string | null; what: 'orders' | 'returns'; at: string }
 interface StockView { included: boolean; paceMonths?: string[]; leadDays?: number; items: Item[]; moves: Move[]; runs: Run[] }
@@ -26,6 +26,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [newItem, setNewItem] = useState('');
   const [adj, setAdj] = useState<{ item: string; qty: string; dir: 'in' | 'out'; reason: Reason; price: string; note: string } | null>(null);
+  const [fill, setFill] = useState<Item | null>(null);
   const [tab, setTab] = useState<'stock' | 'history'>('stock');
 
   if (error) return <Empty>{error}</Empty>;
@@ -36,6 +37,8 @@ export function StockArea({ orgId }: { orgId?: string }) {
   const tracked = data.items.filter((i) => i.openingSetAt);
   const low = tracked.filter((i) => i.low);
   const tips = tracked.filter((i) => i.tip !== null);
+  const flipkartAt = tracked.map((i) => i.fkAt).filter((x): x is string => Boolean(x)).sort().pop();
+  const atZero = (i: Item) => (i.fkUnits === null ? 0 : Math.max(0, (i.fkListed ?? 0) - (i.fkSkus ?? 0)));
   const pace = (data.paceMonths ?? []).map((p) => new Date(`${p}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' })).join(' + ');
   const lastOrders = data.runs.find((r) => r.what === 'orders' && r.status === 'DONE');
   const lastReturns = data.runs.find((r) => r.what === 'returns' && r.status === 'DONE');
@@ -60,6 +63,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
         <div className="text-right text-xs text-ink-3">
           <p>Orders checked: {lastOrders ? when(lastOrders.at) : 'not yet'}</p>
           <p>Returns checked: {lastReturns ? when(lastReturns.at) : 'not yet'}</p>
+          {flipkartAt && <p>Flipkart stock checked: {when(flipkartAt)}</p>}
         </div>
       </div>
 
@@ -100,6 +104,17 @@ export function StockArea({ orgId }: { orgId?: string }) {
         ))}
       </div>
 
+      {fill && (
+        <Modal title={`Fill ${fill.item} on Flipkart`} onClose={() => setFill(null)}>
+          <p className="text-sm">{atZero(fill)} SKU{atZero(fill) === 1 ? ' is' : 's are'} at 0 on Flipkart. Each single SKU at 0 gets {fill.balance}, multi packs as many as can be made from your {fill.balance} units. SKUs already on sale stay as they are.</p>
+          <p className="mt-2 text-xs text-ink-3">All SKUs of an item sell from the same units. The result comes in Manager Chat.</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button className="btn-ghost" disabled={busy} onClick={() => setFill(null)}>Cancel</button>
+            <button className="btn-primary" disabled={busy} onClick={() => { const i = fill; setFill(null); void act(() => api(`/stock/items/${i.id}/flipkart-fill`, { method: 'POST' }), `Updating ${i.item} on Flipkart. The result comes in Manager Chat.`); }}>Yes, update</button>
+          </div>
+        </Modal>
+      )}
+
       {tab === 'stock' && (
         tracked.length === 0 ? <Empty>Enter the opening stock above to start tracking.</Empty> : (<>
           {pace && (
@@ -116,12 +131,19 @@ export function StockArea({ orgId }: { orgId?: string }) {
           )}
           <div className="card overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="sticky left-0 bg-white p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">Days left</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
+              <thead className="text-left text-xs uppercase text-ink-3"><tr><th className="sticky left-0 bg-white p-3">Item</th><th className="p-3 text-right">In stock</th><th className="p-3 text-right">On Flipkart</th><th className="p-3 text-right">Days left</th><th className="p-3 text-right">Alert at</th><th className="p-3 text-right">Rate</th><th className="p-3 text-right">Total</th><th className="p-3" /></tr></thead>
               <tbody>
                 {tracked.map((i) => (
                   <tr key={i.id} className="border-t border-ink/5">
                     <td className="sticky left-0 max-w-[8.5rem] bg-white p-3 font-medium sm:max-w-none">{i.item}</td>
                     <td className={`p-3 text-right font-display text-lg ${i.balance <= 0 ? 'text-red-600' : i.low ? 'text-amber-600' : ''}`}>{i.balance}</td>
+                    <td className="whitespace-nowrap p-3 text-right" data-flipkart={i.item}>
+                      {i.fkUnits === null || i.fkListed === null ? <span className="text-xs text-ink-3">—</span> : i.fkListed === 0 ? <span className="text-xs text-ink-3">No active SKU</span> : (<>
+                        <span className={i.fkSkus === 0 && i.balance > 0 ? 'font-semibold text-red-700' : ''}>{i.fkSkus === 0 ? 'At 0' : i.fkSkus === i.fkListed ? 'On sale' : `${i.fkSkus} of ${i.fkListed} on sale`}</span>
+                        <span className="block text-xs text-ink-3">{i.fkSkus === i.fkListed || i.fkSkus === 0 ? `${i.fkListed} SKU${i.fkListed === 1 ? '' : 's'}` : `${atZero(i)} SKU${atZero(i) === 1 ? '' : 's'} at 0`}</span>
+                        {!orgId && atZero(i) > 0 && i.balance > 0 && (i.daysLeft === null || i.daysLeft > 2) && <button className="py-1 text-xs font-semibold text-sun-3 underline underline-offset-2" disabled={busy} onClick={() => setFill(i)}>Fill on Flipkart</button>}
+                      </>)}
+                    </td>
                     <td className="whitespace-nowrap p-3 text-right" title={i.monthly ? `Sells about ${i.monthly} a month (${pace})` : undefined}>{i.daysLeft === null ? <span className="text-xs text-ink-3">No sale</span> : <span className={i.daysLeft < (data.leadDays ?? 7) ? 'font-semibold text-red-700' : ''}>{i.daysLeft > 365 ? '365+' : i.daysLeft} day{i.daysLeft === 1 ? '' : 's'}</span>}</td>
                     <td className="p-3 text-right">
                       <input key={i.lowAt} aria-label={`Alert at for ${i.item}`} inputMode="numeric" className="input w-20 text-right" defaultValue={i.lowAt} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0 && v !== i.lowAt) void act(() => api(`${base}/items/${i.id}`, { method: 'PATCH', body: { lowAt: Math.round(v) } }), `Alert level for ${i.item} saved.`); }} />
@@ -145,6 +167,7 @@ export function StockArea({ orgId }: { orgId?: string }) {
                 <tr className="border-t-2 border-ink/15 font-semibold">
                   <td className="p-3">Total</td>
                   <td className="p-3 text-right">{tracked.reduce((a, i) => a + i.balance, 0)}</td>
+                  <td className="p-3" />
                   <td className="p-3" /><td className="p-3" /><td className="p-3" />
                   <td className="p-3 text-right font-display text-lg">{inr(tracked.reduce((a, i) => a + (i.rate === null ? 0 : i.balance * i.rate), 0))}</td>
                   <td className="p-3" />
