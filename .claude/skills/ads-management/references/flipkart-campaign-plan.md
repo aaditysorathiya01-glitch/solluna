@@ -15,8 +15,11 @@ Code: `platform/apps/api/src/portal/flipkart-ads-plan.service.ts` (PortalRun kin
 6. **Output:** the plan is posted in the owner's private chat (products, ₹ per product and per day, stock days, include and negative lists). The client is told only that SOLLUNA is preparing the plan.
 
 ### Bot defaults the owner should confirm
-- Minimum daily budget ₹100 (`ADS_MIN_DAILY_INR`). This is **not** a confirmed Flipkart minimum.
+- Minimum daily budget ₹300 (owner, 25 Dec 2026: Flipkart's minimum; `ADS_MIN_DAILY_INR`).
 - 14 days default, 7 days minimum, 3 products maximum, 15 days of stock required.
+
+## Learning the Ads section (owner, 25 Dec 2026: "khud seekh lo, sirf aakhri Create campaign mat dabana")
+This session has no Seller Hub login (credentials live only on the server), so a server bot learns it: `platform/apps/api/src/portal/flipkart-ads-explore.service.ts` (owner tool `explore_flipkart_ads`; also runs once after a deploy between 2 and 4 PM IST if not run in 7 days). It opens every allowed Ads page and its tabs, opens the create-campaign form from the campaign list (the only "create" button it may press), records each step's fields, options, buttons and the page's own requests, tries each option, and presses Next at most twice with the form empty. It never presses create / launch / submit / save / confirm / pay / wallet / delete / pause / edit / apply / yes / ok / claim and similar. Output: PortalRun `FLIPKART_ADS_EXPLORE` (screenshots), owner-chat summary, server log `[ads-explore]`. The steps below are written from that output.
 
 ## Not built: launching the campaign
 Creating the campaign on Flipkart spends the client's money and changes their account. Per the owner's daily-run rule, this needs the owner's yes and must be built on a separate `feature/` branch, not deployed. The Campaign Manager create steps are **not known** and are never guessed.

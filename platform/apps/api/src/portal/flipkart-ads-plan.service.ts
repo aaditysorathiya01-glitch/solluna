@@ -23,7 +23,7 @@ export const PLAN_KIND = 'FLIPKART_ADS_PLAN';
 const DAYS = 14;                  // default campaign length
 const MIN_DAYS = 7, MAX_PRODUCTS = 3;
 const MIN_STOCK_DAYS = 15;        // a product must have stock for the campaign plus a little more
-const MIN_DAILY = Number(process.env.ADS_MIN_DAILY_INR ?? 100); // NOT Flipkart's confirmed minimum: owner to confirm
+const MIN_DAILY = Number(process.env.ADS_MIN_DAILY_INR ?? 300); // Flipkart's daily minimum per the owner (25 Dec 2026)
 const MAX_INCLUDE = 25, MAX_NEGATIVE = 25;
 
 export interface PlanProduct { item: string; monthly: number; stockDays: number | null; budget: number; daily: number; topic: string; include: string[]; negative: string[] }
