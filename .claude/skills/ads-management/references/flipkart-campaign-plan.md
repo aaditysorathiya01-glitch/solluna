@@ -43,7 +43,12 @@ This session has no Seller Hub login (credentials live only on the server), so a
 - **New Listings Launchpad:** for newly added listings, "10,000 views per listing", pay for clicks only; starts with **Add products**.
 - **Keyword Planner:** choose a Category, filter by Keyword Type; table Matching Keywords, Match Type, Avg. Volume, Your CVR, Your SOV, Your Bid; own **Create Campaign** button.
 - **Smart Rules:** campaign-level budget rules (Create new rule). **Ads Offers:** For Your Campaigns, For Your Wallet; Available / Ongoing / Expired.
-- **Not seen yet: the create form.** The first run looked for "Create Campaign" and the button reads "Create Campaigns", so the form was never opened. Fixed in code; the next run after a deploy opens it. Unknown until then: campaign types offered, the steps, every field and which are required, where products, budget, dates, keywords and negative keywords go (and whether negative keywords exist at all), and the last button.
+- **Create Campaigns opens a type choice first** (second run, 25 Dec 2026; `…/ads/campaigns?&create=true`, "Create Custom Campaigns"). The choices are cards, not buttons:
+  - **Product Listing Ads (PLA):** shows products to relevant or high-intent customers.
+  - **PCA:** by user intent, on Search, Browse, Homepage and Product Page; pays per click (CPC); allows branding.
+  - **PCA Spotlight:** guaranteed top slot on Search; pays per 1,000 views (vCPM), for selected keywords.
+  - Below them "Campaign Recommendations": single-click campaigns made by Flipkart.
+- **Not seen yet: the forms behind the cards.** The bot now clicks the cards; its next run after a deploy reads each form. Unknown until then: the fields and which are required, where products, budget, dates, keywords and negative keywords go, how payment (wallet / Pay Later) is shown, and the last button.
 
 ## Not built: launching the campaign
 Creating the campaign on Flipkart spends the client's money and changes their account, so it is built on a separate `feature/` branch and deployed only with the owner's yes. The Campaign Manager create steps are **not known** and are never guessed.

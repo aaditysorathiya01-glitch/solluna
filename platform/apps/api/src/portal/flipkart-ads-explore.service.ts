@@ -50,9 +50,9 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     // Owner, 25 Dec 2026: learn now, without waiting for the afternoon slot (that day only).
     const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10) === '2026-12-25';
     if (!this.bot.configured || (!today && (istHour() < 14 || istHour() >= 16))) return;
-    // Learned = a run in the last 7 days that opened the create form; a run in the last 2 hours is not repeated either.
+    // Learned = a run in the last 7 days that got inside the PLA form; a run in the last 30 minutes is not repeated either.
     const recent = await this.db.portalRun.findMany({ where: { kind: EXPLORE_KIND, createdAt: { gt: new Date(Date.now() - 7 * 86_400_000) } }, select: { status: true, createdAt: true, input: true } });
-    if (recent.some((r) => r.createdAt.getTime() > Date.now() - 2 * 3_600_000 || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('Create-campaign form'))))) return;
+    if (recent.some((r) => r.createdAt.getTime() > Date.now() - 30 * 60_000 || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('PLA form'))))) return;
     const orgs = await this.db.organization.findMany({ where: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } }, marketplaceAccounts: { some: { marketplace: 'FLIPKART' } } }, select: { id: true } });
     for (const o of orgs) if (this.ent.check(await this.ent.context(o.id), 'ADS_MANAGEMENT').allowed) return this.explore(o.id, 'auto after deploy');
   }
@@ -79,13 +79,15 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     page.on('request', (q) => {
       const u = q.url();
       if (!/seller\.flipkart\.com\/(napi|fed-ads|ads|api)/i.test(u) || /\.(js|css|png|svg|woff2?)(\?|$)/.test(u)) return;
-      const k = `${q.method()} ${u.replace(/^https:\/\/seller\.flipkart\.com/, '').slice(0, 160)}`;
+      const k = `${q.method()} ${u.replace(/^https:\/\/seller\.flipkart\.com/, '').slice(0, 160)}${/"operationName":"(\w+)"/.exec(q.postData() ?? '')?.[1] ? ` ${/"operationName":"(\w+)"/.exec(q.postData() ?? '')![1]}` : ''}`;
       if (reqs.size < 150 && !reqs.has(k)) reqs.set(k, (q.postData() ?? '').slice(0, 1500));
     });
-    const snap = async (step: string, withFields = false, shot = false) => {
+    const snap = async (step: string, withFields = false, shot = false): Promise<Seen> => {
       await this.bot.dismissPopups(page).catch(() => undefined);
-      const text = (await page.locator('body').innerText({ timeout: 15_000 }).catch(() => '')).replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim().slice(0, 3500);
-      const clickables = await page.evaluate(() => [...new Set(Array.from(document.querySelectorAll('button, [role=tab], [role=button], a[href*="#dashboard/ads"], [role=radio], label'))
+      const text = (await page.locator('body').innerText({ timeout: 15_000 }).catch(() => '')).replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim().slice(0, withFields ? 7000 : 3500);
+      // Also plain elements that act as buttons (pointer cursor, short text of their own).
+      const clickables = await page.evaluate(() => [...new Set(Array.from(document.querySelectorAll('button, [role=tab], [role=button], a[href*="#dashboard/ads"], [role=radio], label, div, span, p'))
+        .filter((e) => !['DIV', 'SPAN', 'P'].includes(e.tagName) || (e.children.length === 0 && getComputedStyle(e).cursor === 'pointer'))
         .filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => ((e as HTMLElement).innerText || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()).filter((t) => t && t.length < 60))].slice(0, 80)).catch(() => [] as string[]);
       const s: Seen = { step, url: page.url().replace(/^https:\/\/seller\.flipkart\.com\/index\.html/, ''), text, clickables };
       if (withFields) s.fields = await page.evaluate(() => Array.from(document.querySelectorAll('input, select, textarea')).filter((e) => (e as HTMLElement).offsetParent !== null && (e as HTMLInputElement).type !== 'hidden').slice(0, 60).map((e) => {
@@ -95,7 +97,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
         return { tag: el.tagName.toLowerCase(), type: el.type || '', name: el.name || '', label: near, placeholder: el.placeholder || '', required: el.required || el.getAttribute('aria-required') === 'true', options: el.tagName === 'SELECT' ? Array.from((el as unknown as HTMLSelectElement).options).map((o) => o.text.trim()).slice(0, 20) : [] };
       })).catch(() => [] as Field[]);
       seen.push(s);
-      if (shot && shots.length < 12) { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); }
+      if (shot && shots.length < 24) { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); }
       return s;
     };
     /** Clicks a visible element with exactly this text, only if the text is not a blocked (changing / final) word. */
@@ -104,15 +106,19 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       if (!allowOpenForm && BLOCK.test(t)) return false;
       if (allowOpenForm && !OPEN_FORM.test(t)) return false;
       const el = page.locator('button, [role=tab], [role=button], [role=radio], label, a').filter({ hasText: new RegExp(`^\\s*${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) }).first();
-      if (!(await el.isVisible().catch(() => false))) return false;
-      await el.click({ timeout: 8000 }).catch(() => undefined);
+      const plain = page.getByText(t, { exact: true }).first();
+      const hit = (await el.isVisible().catch(() => false)) ? el : !allowOpenForm && (await plain.isVisible().catch(() => false)) ? plain : null;
+      if (!hit) return false;
+      await hit.click({ timeout: 8000 }).catch(() => undefined);
       await page.waitForTimeout(2500);
       if (isBlocked(page.url())) throw new Error(`a click led to a blocked page (${page.url().slice(0, 80)}); stopped`);
       return true;
     };
     try {
       await this.bot.flipkartLogin(page, orgId);
-      const adsPages = FLIPKART_PAGES.filter((p) => p.menu === 'Ads' && p.open && !isBlocked(p.url));
+      // The other Ads pages are read once; later runs go straight to the create form.
+      const known = await this.db.portalRun.count({ where: { kind: EXPLORE_KIND, status: 'DONE' } });
+      const adsPages = FLIPKART_PAGES.filter((p) => p.menu === 'Ads' && p.open && !isBlocked(p.url) && (!known || p.key === 'ads_campaigns'));
       for (const p of adsPages) {
         await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
         await page.waitForTimeout(8000);
@@ -123,19 +129,9 @@ export class FlipkartAdsExploreService implements OnModuleInit {
         if (p.key === 'ads_campaigns') {
           const entry = s.clickables.find((c) => OPEN_FORM.test(c));
           if (entry && await safeClick(entry, true)) {
-            const form = await snap(`Create-campaign form (opened with "${entry}")`, true, true);
-            // Campaign type choices: try each option (selecting is not saving).
-            const opts = form.clickables.filter((c) => !BLOCK.test(c) && !NEXT.test(c) && !s.clickables.includes(c)).slice(0, 12);
-            for (const o of opts) {
-              if (!page.url().includes('#dashboard/ads')) break; // an option led out of the Ads section
-              if (await safeClick(o)) await snap(`Form: option "${o}"`, true, true);
-            }
-            // Next with the form empty, twice at most: shows what Flipkart requires on each step. Nothing is filled.
-            for (let i = 0; i < 2; i++) {
-              const next = (await snap(`Form before Next ${i + 1}`, true)).clickables.find((c) => NEXT.test(c));
-              if (!next || !(await safeClick(next))) break;
-              await snap(`Form after Next ${i + 1} (empty form)`, true, true);
-            }
+            await snap(`Create-campaign form (opened with "${entry}")`, true, true);
+            // The type cards are not buttons (learned 25 Dec 2026): PLA, PCA and PCA Spotlight, each opened on its own.
+            for (const [type, card] of [['PLA', 'Product Listing Ads'], ['PCA', 'PCA'], ['PCA Spotlight', 'PCA Spotlight']] as const) await this.typeForm(page, type, card, entry, p.url, safeClick, snap);
           }
         }
       }
@@ -143,8 +139,14 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { by, ...learned } as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'ads_explore.done', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { steps: seen.length, requests: reqs.size } }).catch(() => undefined);
       // For the daily run that writes the skill: the learned text in the server log, in pieces.
-      const dump = JSON.stringify(learned);
-      for (let i = 0; i < dump.length && i < 120_000; i += 3000) this.log.log(`[ads-explore] ${run.id} ${i / 3000 + 1}/${Math.ceil(Math.min(dump.length, 120_000) / 3000)} ${dump.slice(i, i + 3000)}`);
+      const base = new Set((seen[0]?.text ?? '').split('\n')), baseClicks = new Set(seen[0]?.clickables ?? []);
+      let last = '';
+      const dump = JSON.stringify({ ...learned, pages: seen.map((x, n) => {
+        if (!n) return x;
+        const text = x.text.split('\n').filter((l) => !base.has(l)).join('\n'), same = text === last; last = text;
+        return { ...x, text: same ? '(same as before)' : text, clickables: x.clickables.filter((c) => !baseClicks.has(c)), fields: x.fields?.map((f) => Object.fromEntries(Object.entries(f).filter(([, v]) => (Array.isArray(v) ? v.length : v)))) };
+      }) });
+      for (let i = 0; i < dump.length && i < 240_000; i += 3000) this.log.log(`[ads-explore] ${run.id} ${i / 3000 + 1}/${Math.ceil(Math.min(dump.length, 240_000) / 3000)} ${dump.slice(i, i + 3000)}`);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart Ads learning run done (no final button pressed): ${seen.length} screens read (${seen.map((x) => x.step).slice(0, 25).join(' · ')}), ${reqs.size} page requests noted. Screenshots: admin portal runs, kind ${EXPLORE_KIND}. The campaign skill is written from this next.` } }).catch(() => undefined);
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 400);
@@ -154,5 +156,41 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       this.log.warn(`[ads-explore] ${run.id} FAILED: ${msg}`);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart Ads learning run stopped: ${msg}. ${seen.length} screens were read before that. Nothing was created or changed.` } }).catch(() => undefined);
     } finally { await opened.close(); }
+  }
+
+  /**
+   * One campaign type: opens the create drawer again, clicks the type's card, reads the form, tries the form's own options
+   * (choosing is not saving) and presses Next at most twice with nothing filled, to see what each step requires.
+   */
+  private async typeForm(page: Page, type: string, card: string, entry: string, listUrl: string, safeClick: (t: string, open?: boolean) => Promise<boolean>, snap: (step: string, withFields?: boolean, shot?: boolean) => Promise<Seen>) {
+    await page.goto('about:blank').catch(() => undefined);
+    await page.goto(listUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.waitForTimeout(6000);
+    if (!(await safeClick(entry, true))) return;
+    const drawer = await snap(`${type}: type choice`);
+    if (!(await safeClick(card))) { this.log.warn(`[ads-explore] ${type}: card "${card}" not clickable`); return; }
+    await page.waitForTimeout(5000);
+    const form = await snap(`${type} form`, true, true);
+    if (form.text === drawer.text) { form.step = `${type}: card did not open`; return; }
+    const skip = new Set([...drawer.clickables, 'Close', 'Fix Stock', 'Back', 'Cancel']);
+    const at = page.url();
+    const tried = new Set<string>();
+    const options = async (from: Seen, where: string, max: number) => {
+      for (const o of from.clickables.filter((c) => !BLOCK.test(c) && !ADS_MONEY.test(c) && !NEXT.test(c) && !skip.has(c) && !tried.has(c)).slice(0, max)) {
+        if (!page.url().includes('#dashboard/ads')) return; // an option led out of the Ads section
+        tried.add(o);
+        if (await safeClick(o)) await snap(`${where}: option "${o}"`, true);
+      }
+    };
+    if (type === 'PCA Spotlight') return; // guaranteed-slot brand ads: the first screen is enough for now
+    await options(form, `${type} form`, 10);
+    if (page.url() !== at) return;
+    for (let i = 1; i <= 2; i++) {
+      const before = await snap(`${type} form before Next ${i}`, true);
+      const next = before.clickables.find((c) => NEXT.test(c));
+      if (!next || !(await safeClick(next))) return;
+      const after = await snap(`${type} form after Next ${i} (nothing filled)`, true, true);
+      if (after.text !== before.text) await options(after, `${type} step after Next ${i}`, 6);
+    }
   }
 }
