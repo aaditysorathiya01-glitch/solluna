@@ -41,11 +41,13 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     });
     if (process.env.ADS_EXPLORE === 'off') return;
     // Once after a deploy, only in the quiet afternoon slot (no label run), and only if not learned in the last 7 days.
-    setTimeout(() => { this.auto().catch((e) => this.log.warn(`explore auto: ${(e as Error).message}`)); }, 4 * 60_000).unref();
+    setTimeout(() => { this.auto().catch((e) => this.log.warn(`explore auto: ${(e as Error).message}`)); }, 60_000).unref();
   }
 
   private async auto() {
-    if (!this.bot.configured || istHour() < 14 || istHour() >= 16) return;
+    // Owner, 25 Dec 2026: learn now, without waiting for the afternoon slot (that day only).
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10) === '2026-12-25';
+    if (!this.bot.configured || (!today && (istHour() < 14 || istHour() >= 16))) return;
     if (await this.db.portalRun.findFirst({ where: { kind: EXPLORE_KIND, status: 'DONE', createdAt: { gt: new Date(Date.now() - 7 * 86_400_000) } } })) return;
     const orgs = await this.db.organization.findMany({ where: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } }, marketplaceAccounts: { some: { marketplace: 'FLIPKART' } } }, select: { id: true } });
     for (const o of orgs) if (this.ent.check(await this.ent.context(o.id), 'ADS_MANAGEMENT').allowed) return this.explore(o.id, 'auto after deploy');
@@ -54,11 +56,21 @@ export class FlipkartAdsExploreService implements OnModuleInit {
   async explore(orgId: string, by: string) {
     if (this.running) return;
     this.running = true;
+    try { await this.learn(orgId, by); } finally { this.running = false; }
+  }
+
+  private async learn(orgId: string, by: string) {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: EXPLORE_KIND, status: 'RUNNING', input: { by } } });
     const seen: Seen[] = [];
     const shots: { step: string; png: string }[] = [];
     const reqs = new Map<string, string>();
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId).catch(async (e: Error) => {
+      const error = `browser did not open: ${e.message.split('\n')[0].slice(0, 300)}`;
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error } }).catch(() => undefined);
+      this.log.warn(`[ads-explore] ${run.id} FAILED: ${error}`);
+      return null;
+    });
+    if (!opened) return;
     const page = opened.holder.page;
     page.on('request', (q) => {
       const u = q.url();
@@ -133,6 +145,6 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, input: { by, pages: seen } as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
       this.log.warn(`[ads-explore] ${run.id} FAILED: ${msg}`);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart Ads learning run stopped: ${msg}. ${seen.length} screens were read before that. Nothing was created or changed.` } }).catch(() => undefined);
-    } finally { this.running = false; await opened.close(); }
+    } finally { await opened.close(); }
   }
 }
