@@ -1285,7 +1285,19 @@ model PromoRedemption {
 
 /// Portal bot runs (owner, 21 Nov 2026): the bot fills a Seller Hub form, stops before Submit, and waits for the owner's
 /// approval (safety mode). Screenshots are kept as evidence. status: RUNNING | READY | SUBMITTING | SUBMITTED | FAILED | REJECTED
+/// How much of a marketplace ticket's conversation a client user has opened ("New reply" on the ticket card).
+model MarketplaceTicketSeen {
+  runId    String
+  run      PortalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  userId   String
+  messages Int
+  seenAt   DateTime  @default(now())
+
+  @@id([runId, userId])
+}
+
 model PortalRun {
+  seenBy         MarketplaceTicketSeen[]
   id             String   @id @default(cuid())
   organizationId String
   requestId      String?

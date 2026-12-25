@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Page } from 'playwright-core';
 import { PrismaService } from '../common/prisma.service';
@@ -36,7 +36,9 @@ const firstThread = (run: { input: unknown; filled: unknown; createdAt: Date }):
 /** Runs raised before tracking existed carry the ticket ID only in listingRef. */
 const trackOf = (run: { input: unknown; listingRef: string | null }): Track | undefined => (run.input as { track?: Track }).track ?? (/Flipkart ticket (\S+)/.exec(run.listingRef ?? '') ? { ticketId: /Flipkart ticket (\S+)/.exec(run.listingRef ?? '')![1], status: 'Open', lastAgentAt: '', closed: false, slot: '' } : undefined);
 interface ThreadMsg { from: 'SOLLUNA' | 'FLIPKART'; at: string; text: string; files?: string[] }
-interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean; thread?: ThreadMsg[] }
+interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean; thread?: ThreadMsg[]; need?: Need }
+/** What Flipkart asked for that only the client has; `sendingAt` while the bot is putting the client's answer on the ticket. */
+interface Need { text: string; since: string; sendingAt?: string }
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
 /** Owner rule (12 Dec 2026): ticket text never ends with a "Seller account: FLIPKART <store>" line. */
@@ -55,6 +57,12 @@ export class FlipkartTicketService implements OnModuleInit {
 
   onModuleInit() {
     this.agent.ownerActions.set('reply_flipkart_ticket', (orgId, input) => this.ownerReply(orgId, input as { ticket_id?: string; message?: string; attach_files?: boolean }));
+    this.agent.ownerActions.set('send_to_flipkart_ticket', (orgId, input) => this.clientReply(orgId, input as { ticket_id?: string; message?: string }));
+    // The client's manager knows in every turn what Flipkart still waits for.
+    this.agent.factProviders.push(async (orgId) => {
+      const rows = await this.waiting(orgId);
+      return rows.length ? rows.map(({ run, tr }) => `Flipkart ticket ${tr.ticketId} ("${(run.input as unknown as { values: TicketInput }).values.subject}") waits for the client since ${tr.need!.since.slice(0, 10)}: ${tr.need!.text}${tr.need!.sendingAt ? ' (their answer is being sent to Flipkart now)' : ' When the client gives it (text or files in this chat), use send_to_flipkart_ticket.'}`).join('\n') : null;
+    });
     if (process.env.TICKET_WATCH !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)), 10 * 60_000).unref();
     this.pipelines.teamStepListeners.push(async (run, stepKey) => {
       if (run.pipeline !== 'MARKETPLACE_SUPPORT' || run.branch !== 'FLIPKART_SUPPORT' || stepKey !== 'raise') return;
@@ -316,7 +324,8 @@ export class FlipkartTicketService implements OnModuleInit {
         }
         const ask = a.missing_from_client ? ` Flipkart needs from you: ${a.missing_from_client} Please send it in Manager Chat.` : '';
         await this.dispatch.emit({ type: 'ticket.reply', organizationId: run.organizationId, title: `Flipkart replied · ${tr.ticketId} · ${a.state.replace('_', ' ').toLowerCase()}`, body: `${a.client_update}${replied ? ' SOLLUNA has answered Flipkart on the ticket.' : ''}${ask}` });
-        if (a.missing_from_client) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `Flipkart ticket ${tr.ticketId} needs client info`, body: `${a.missing_from_client} — reply on the ticket once the client sends it.` }).catch(() => undefined);
+        next.need = a.missing_from_client ? { text: a.missing_from_client.slice(0, 600), since: new Date().toISOString() } : undefined;
+        if (a.missing_from_client) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `Flipkart ticket ${tr.ticketId} needs client info`, body: `${a.missing_from_client} — the manager puts it on the ticket when the client sends it in chat.` }).catch(() => undefined);
         if (/resolved|closed/i.test(status) && !replied) next.closed = true;
       } else if (status && status !== tr.status) {
         await this.dispatch.emit({ type: 'ticket.status_changed', organizationId: run.organizationId, title: `Flipkart ticket ${tr.ticketId}: ${status}`, body: `Flipkart changed the status of "${input.values.subject}" to ${status}.` });
@@ -355,6 +364,48 @@ export class FlipkartTicketService implements OnModuleInit {
     const chosen = files.slice(0, 5); const dropped = files.slice(5);
     void this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), chosen).catch((e) => this.log.warn(`owner reply ${tr.ticketId}: ${(e as Error).message}`));
     return `Replying on Flipkart ticket ${tr.ticketId} now with ${chosen.length} file(s): ${chosen.map((f) => f.name).join(', ') || 'none'}. ${dropped.length ? ` Flipkart allows only 5 files per reply, so these were left out: ${dropped.map((f) => f.name).join(', ')}.` : ''} The result arrives in this chat in 2–4 minutes.`;
+  }
+
+  /** Open tickets on which Flipkart waits for something only the client has. */
+  private async waiting(orgId: string) {
+    const runs = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
+    return runs.map((run) => ({ run, tr: trackOf(run)! })).filter((x) => x.tr?.need && !x.tr.closed);
+  }
+  private async setNeed(id: string, change: (n: Need) => Need | undefined) {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } }), tr = trackOf(run);
+    if (tr?.need) await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ...tr, need: change(tr.need) } } as unknown as Prisma.InputJsonValue } });
+  }
+
+  /**
+   * Client chat (owner's to-do, 12 Dec 2026): what Flipkart asked for goes on the ticket as soon as the client sends it. The message is
+   * written by the manager from the client's words; the files are the ones the client sent in chat after Flipkart asked, newest 5.
+   */
+  async clientReply(orgId: string, input: { ticket_id?: string; message?: string }): Promise<string> {
+    if (!this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return 'Not sent: this is not available right now; use escalate_to_team.';
+    const open = await this.waiting(orgId);
+    const hit = open.find((x) => x.tr.ticketId === (input.ticket_id ?? '').trim());
+    if (!hit) return `Not sent: Flipkart is not waiting for anything from the client on ticket ${input.ticket_id || '(no number)'}.${open.length ? ` Waiting: ${open.map((x) => x.tr.ticketId).join(', ')}.` : ''}`;
+    const { run, tr } = hit, need = tr.need!;
+    if (need.sendingAt && Date.now() - new Date(need.sendingAt).getTime() < 15 * 60_000) return 'Already being sent to Flipkart; the result comes by itself.';
+    const text = stripSellerLine(input.message ?? '');
+    if (text.length < 20) return 'Not sent: write the full answer for Flipkart in English (message).';
+    const org = await this.db.organization.findUniqueOrThrow({ where: { id: orgId }, select: { legalName: true } });
+    const message = /regards/i.test(text.slice(-200)) ? text : `${text}\n\nRegards,\n${org.legalName ?? ''}`.trim();
+    const docs = await this.db.document.findMany({ where: { organizationId: orgId, visibility: 'CLIENT', deletedAt: null, createdAt: { gte: new Date(need.since) }, sizeBytes: { lte: 9 * 1024 * 1024 }, message: { senderType: 'CUSTOMER' } }, orderBy: { createdAt: 'desc' }, select: { fileKey: true, fileName: true, mimeType: true } });
+    const chosen = docs.slice(0, 5).reverse();
+    if (!chosen.length && /\b(attach|enclosed|find the (file|document|invoice|photo))/i.test(text)) return 'Not sent: the message speaks of an attachment, but the client has not sent a file since Flipkart asked. Ask them to upload it here first.';
+    await this.setNeed(run.id, (n) => ({ ...n, sendingAt: new Date().toISOString() }));
+    await this.audit.log({ action: 'portal_bot.ticket_client_answer', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { ticketId: tr.ticketId, files: chosen.map((d) => d.fileName) } });
+    void (async () => {
+      const files = await Promise.all(chosen.map(async (d) => ({ name: d.fileName, mimeType: d.mimeType, buffer: await this.storage.get(d.fileKey) })));
+      const shown = await this.postReply(orgId, run.id, tr.ticketId, message.slice(0, 3900), files);
+      // Not shown = the owner has the alert (postReply); the team finishes it, so nothing is sent twice.
+      if (shown) for (const l of this.pipelines.clientTurnListeners) await l(orgId, `The client's answer${files.length ? ` with ${files.length} file(s)` : ''} is now on Flipkart ticket ${tr.ticketId}. Tell them in one short line. Flipkart's next reply appears in Notifications → Tickets. No promise of a result or a date.`).catch(() => undefined);
+    })().catch(async (e: Error) => {
+      this.log.warn(`client answer ${tr.ticketId}: ${e.message}`);
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `The client's answer for Flipkart ticket ${tr.ticketId} was not sent: ${e.message.slice(0, 300)}` } }).catch(() => undefined);
+    });
+    return `Started: the answer${chosen.length ? ` with ${chosen.length} file(s) (${chosen.map((d) => d.fileName).join(', ')})` : ' (no files)'} is being put on Flipkart ticket ${tr.ticketId}. Say only that it is being sent; the result comes by itself.`;
   }
 
   private async postReply(orgId: string, id: string, ticketId: string, message: string, files: { name: string; mimeType: string; buffer: Buffer }[]): Promise<boolean> {
@@ -401,7 +452,7 @@ export class FlipkartTicketService implements OnModuleInit {
       const tr = trackOf(run)!;
       const thread: ThreadMsg[] = tr.thread?.length ? [...tr.thread] : firstThread(run);
       thread.push({ from: 'SOLLUNA', at: new Date().toISOString(), text: `${message}${files.length ? `\n\nAttached: ${files.map((f) => f.name).join(', ')}` : ''}` });
-      await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: { ...tr, thread, status: after.status || tr.status } } as unknown as Prisma.InputJsonValue } });
+      await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: { ...tr, thread, status: after.status || tr.status, need: shown ? undefined : tr.need } } as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'portal_bot.ticket_replied', entity: 'PortalRun', entityId: id, organizationId: orgId, after: { ticketId, by: 'owner chat', files: files.map((f) => f.name), confirmed: shown } });
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'DONE', input: { ticketId }, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: shown
@@ -428,14 +479,26 @@ export class FlipkartTicketService implements OnModuleInit {
   }
 
   /** Client: their raised Flipkart tickets with the whole conversation (Notifications → Tickets). */
-  async listForClient(orgId: string | null) {
+  async listForClient(orgId: string | null, userId?: string) {
     const runs = await this.db.portalRun.findMany({ where: { ...(orgId ? { organizationId: orgId } : {}), kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] }, status: 'SUBMITTED' }, orderBy: { createdAt: 'desc' } });
     const orgs = orgId ? new Map<string, string>() : new Map((await this.db.organization.findMany({ where: { id: { in: [...new Set(runs.map((r) => r.organizationId))] } }, select: { id: true, brandName: true, legalName: true } })).map((o) => [o.id, o.brandName ?? o.legalName ?? '']));
+    const seen = new Map(userId ? (await this.db.marketplaceTicketSeen.findMany({ where: { userId, runId: { in: runs.map((r) => r.id) } } })).map((s) => [s.runId, s.messages]) : []);
     return runs.map((run) => {
       const tr = trackOf(run);
       const thread = tr?.thread?.length ? tr.thread : firstThread(run);
-      return { ...(orgId ? {} : { client: orgs.get(run.organizationId) ?? '' }), id: run.id, marketplace: run.kind === 'AMAZON_TICKET' ? 'AMAZON' : 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread };
+      // New = marketplace messages after the part this user has opened; a closed ticket never opened is old news.
+      const news = !userId || (tr?.closed && !seen.has(run.id)) ? 0 : thread.slice(seen.get(run.id) ?? 0).filter((m) => m.from !== 'SOLLUNA').length;
+      return { ...(orgId ? {} : { client: orgs.get(run.organizationId) ?? '' }), id: run.id, marketplace: run.kind === 'AMAZON_TICKET' ? 'AMAZON' : 'FLIPKART', ticketId: tr?.ticketId ?? '', subject: (run.input as unknown as { values: TicketInput }).values.subject, status: tr?.status || 'Open', closed: !!tr?.closed, createdAt: run.createdAt, updatedAt: run.updatedAt, thread, news };
     });
+  }
+
+  /** The client opened this ticket's conversation. `messages` = how many were on screen, so a reply that came meanwhile stays new. */
+  async markSeen(user: { id: string; organizationId: string | null }, id: string, messages: unknown) {
+    const run = await this.db.portalRun.findFirst({ where: { id, organizationId: user.organizationId!, kind: { in: ['FLIPKART_TICKET', 'AMAZON_TICKET'] } } });
+    if (!run) throw new NotFoundException('Ticket not found');
+    const n = Math.max(0, Math.min(Number(messages) || 0, trackOf(run)?.thread?.length || 1));
+    await this.db.marketplaceTicketSeen.upsert({ where: { runId_userId: { runId: id, userId: user.id } }, create: { runId: id, userId: user.id, messages: n }, update: { messages: n, seenAt: new Date() } });
+    return { ok: true };
   }
 
   /** Admin: run the manager's check-and-reply again on a ticket's latest Flipkart answer (in the background). */

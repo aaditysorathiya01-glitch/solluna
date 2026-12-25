@@ -46,7 +46,7 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 1. Dashboard card "In stock, but 0 on Flipkart" and the Flipkart stock fill (dashboard and chat): owner said yes on 25 Dec, built the same day. Still to prove on real Flipkart: how a row at 0 looks and opens.
 2. (done with 1)
 3. Offers and price change bot; needs the owner's page links and steps, and client approval each time.
-4. Tickets: payment / ads tickets from the right Help Center page (owner to share the link); forward files the client sends later; "new update" marker.
+4. Tickets: payment / ads tickets from the right Help Center page (owner to share the link). Built 25 Dec: the client's answer and files go on the ticket by the bot (not yet proven on a real ticket), "New reply" marker.
 5. SPF "Awaiting your Response": only alerts today. Do not change SPF without the owner.
 6. Seller account registration bot.
 7. Amazon: stock, new listings, brand approval, case replies and final send (with the first real complaint), seller switching.
@@ -98,3 +98,7 @@ Routines named ROCD, Affiliate, Story or Link page are other projects: never tou
 - A reused browser does not reload a page with the same address: go to `about:blank` first.
 - Returns reach "Handed Over" hours late, so the last 5 days are read each time.
 - One Flipkart answer can be empty at login: resend the OTP once, do not start again and again.
+
+
+## 10. Working rule (owner, 25 Dec 2026)
+Work goes on without stopping: when one job is done, take the next pending one. Do not ask about everything; tell the owner only when they are really needed or the work is stuck.

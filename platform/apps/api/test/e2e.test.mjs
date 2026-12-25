@@ -1512,7 +1512,7 @@ test('manager agent: replies as the manager, saves facts, plan-checked requests,
   await say('[agent-test] stubborn');
   await waitFor(async () => (await replies()).some((m) => m.body === 'Let me check this with the team and get back to you shortly 🙂'), 'safe fallback');
   assert.ok(!(await replies()).some((m) => /guaranteed|cheap-seo|language model/i.test(m.body)), 'blocked drafts never sent');
-  assert.ok(await db.message.findFirst({ where: { isInternalNote: true, body: { contains: 'blocked by guardrails' }, conversation: { organizationId: org.id } } }), 'team alerted');
+  assert.ok(await db.ownerMessage.findFirst({ where: { organizationId: org.id, body: { contains: 'blocked by guardrails' } } }), 'alert in the owner private chat');
 
   // Team takes over: paused → no reply; a human reply also keeps the agent quiet.
   const ops = await staff('OPERATIONS_MANAGER', S.admin);
@@ -1649,19 +1649,21 @@ test('manager pipeline: Flipkart brand approval — brand + FSN + document type,
   assert.ok(await db.serviceRequest.findFirst({ where: { organizationId: org.id, featureKey: 'BRAND_APPROVAL', entitlement: 'ALLOWED' } }), 'tracked as a plan-checked request');
   await tool('pipeline_save', { field: 'brand_name', value: 'Vim' });
   await tool('pipeline_save', { field: 'fsn', value: 'https://www.flipkart.com/vim-bar/p/itm1?pid=DWBFYJSXEA7PSBXF&lid=X' });
-  await tool('pipeline_save', { field: 'doc_type', value: 'GST bill' });
-  assert.match(lastToolResult(), /Document type looks wrong/);
-  await tool('pipeline_save', { field: 'doc_type', value: 'invoice' });
   r = await run();
-  assert.deepEqual([r.data.brand_name, r.data.fsn, r.data.doc_type], ['Vim', 'DWBFYJSXEA7PSBXF', 'INVOICE'], 'FSN taken from the link');
+  assert.deepEqual([r.data.brand_name, r.data.fsn], ['Vim', 'DWBFYJSXEA7PSBXF'], 'FSN taken from the link');
   await tool('pipeline_next', {});
-  assert.equal((await run()).step.key ?? (await run()).step.title, "Client uploads the document; check it meets Flipkart's requirements");
+  // SOLLUNA reads what Flipkart's form asks for this product before the client is asked for anything.
+  r = await run(); assert.equal(r.step.by, 'team'); assert.deepEqual(r.step.fields.map((f) => f.key), ['approval_form']);
+  const ops = await staff('OPERATIONS_MANAGER', S.admin);
+  ok(await call('POST', `/ops/chats/${org.id}/pipelines/${r.id}/advance`, { token: ops.token, body: { fields: { approval_form: 'Brand document (purchase invoice)' } } }));
+  assert.equal((await run()).step.title, 'Client gives what Flipkart asks');
   await tool('pipeline_save', { field: 'document', value: 'yes' });
-  assert.match(lastToolResult(), /upload the document here in chat first/);
-  const facts = claude.calls.filter((x) => JSON.stringify(x.body).includes(org.legalName)).map((x) => JSON.stringify(x.body)).reverse().find((t) => t.includes('Current step 2/5'));
+  assert.match(lastToolResult(), /upload the documents here in chat first/);
+  const facts = claude.calls.filter((x) => JSON.stringify(x.body).includes(org.legalName)).map((x) => JSON.stringify(x.body)).reverse().find((t) => t.includes('Current step 3/6'));
   assert.match(facts, /not older than one year/, 'Flipkart requirements are in the step');
   assert.equal((await upload(c, 'invoice.pdf', PDF, { kind: 'BRAND_AUTH' })).status, 201);
   await tool('pipeline_save', { field: 'document', value: 'yes' });
+  await tool('pipeline_save', { field: 'approval_answers', value: 'Brand document → invoice.pdf' });
   await tool('pipeline_save', { field: 'requirements_ok', value: 'yes' });
   await tool('pipeline_next', {});
   r = await run();
@@ -1669,7 +1671,6 @@ test('manager pipeline: Flipkart brand approval — brand + FSN + document type,
   await tool('pipeline_save', { field: 'request_id', value: '1000018109' });
   assert.match(lastToolResult(), /done by the SOLLUNA team/, 'the manager cannot fill team steps');
 
-  const ops = await staff('OPERATIONS_MANAGER', S.admin);
   assert.equal((await call('POST', `/ops/chats/${org.id}/pipelines/${r.id}/advance`, { token: ops.token, body: {} })).status, 400, 'request ID required');
   ok(await call('POST', `/ops/chats/${org.id}/pipelines/${r.id}/advance`, { token: ops.token, body: { fields: { request_id: '1000018109' } } }));
   r = await run(); assert.equal(r.step.title, 'Flipkart reviews the request'); assert.equal(r.data.request_id, '1000018109');
@@ -1760,7 +1761,7 @@ test('manager pipeline: new listing — form server-checked, team pastes top-100
   assert.equal((await run()).status, 'DONE');
 });
 
-test('manager pipeline: marketplace support — issue, team raises ticket, NEEDS_INFO loops back on the same ticket, resolved, client informed', async () => {
+test('manager pipeline: marketplace support — issue, team raises the ticket, done with the ticket ID', async () => {
   const c = await registerCustomer('Om'); await pay(c, 'RESELLER');
   const org = ok(await call('GET', '/auth/me', { token: c })).organization;
   const waitFor = async (fn, what) => { for (let i = 0; i < 60; i++) { const v = await fn(); if (v) return v; await new Promise((x) => setTimeout(x, 250)); } throw new Error(`timed out: ${what}`); };
@@ -1779,21 +1780,45 @@ test('manager pipeline: marketplace support — issue, team raises ticket, NEEDS
   await tool('pipeline_save', { field: 'topic', value: 'payments' });
   await tool('pipeline_save', { field: 'issue_summary', value: 'Settlement for 12 orders of 1-7 Nov not received' });
   await tool('pipeline_save', { field: 'references', value: 'OD4312, OD4318' });
+  await tool('pipeline_save', { field: 'ticket_subject', value: 'Settlement not received for 12 orders of 1-7 November' });
+  await tool('pipeline_save', { field: 'ticket_description', value: 'The settlement for 12 orders of 1-7 November (OD4312, OD4318) has not been received. Please release it.' });
   await tool('pipeline_next', {});
   r = await run(); assert.equal(r.data.topic, 'PAYMENTS'); assert.match(r.step.fields[0].hint, /Help Center → search the topic → choose the issue → Raise a ticket/);
   await advance(r.id, { ticket_id: 'FK-77881' });
-  await advance(r.id, { outcome: 'needs_info', marketplace_reply: 'Share bank statement for 1-7 Nov' });
-  r = await run(); assert.equal(r.step.title, 'Update the client');
-  await tool('pipeline_save', { field: 'more_info', value: 'Bank statement uploaded in chat' });
-  await tool('pipeline_save', { field: 'informed', value: 'yes' });
-  await tool('pipeline_next', {});
-  r = await run();
-  assert.equal(r.step.title, 'Flipkart works on the ticket', 'NEEDS_INFO goes back to the marketplace step');
-  assert.equal(r.data.ticket_id, 'FK-77881', 'same ticket'); assert.equal(r.data.more_info, 'Bank statement uploaded in chat'); assert.equal(r.data.outcome, undefined, 'old reply cleared');
-  await advance(r.id, { outcome: 'RESOLVED', marketplace_reply: 'Settlement released on 12 Nov' });
-  await tool('pipeline_save', { field: 'informed', value: 'yes' });
-  await tool('pipeline_next', {});
-  assert.equal((await run()).status, 'DONE');
+  r = await run(); // replies are followed in Notifications → Tickets, not in the chat pipeline (owner, 9 Dec 2026)
+  assert.equal(r.status, 'DONE', 'done once the ticket is raised'); assert.equal(r.data.ticket_id, 'FK-77881');
+});
+
+test('dashboard: in stock but 0 on Flipkart (Keep at 0), and "New reply" on a marketplace ticket per user', async () => {
+  const c = await registerCustomer('Isha'); await pay(c, 'GROWTH');
+  const me = ok(await call('GET', '/auth/me', { token: c })); const orgId = me.organization.id;
+  const home = async () => ok(await call('GET', '/home', { token: c }));
+  const base = { organizationId: orgId, opening: 60, openingSetAt: new Date(), fkAt: new Date(), fkUnits: 0, fkSkus: 0, fkListed: 2, fkMinPack: 1 };
+  const it = await db.stockItem.create({ data: { ...base, item: 'REFILL A', balance: 60 } });
+  await db.stockItem.create({ data: { ...base, item: 'ON SALE', balance: 60, fkUnits: 9, fkSkus: 1 } });
+  await db.stockItem.create({ data: { ...base, item: 'NO LISTING', balance: 60, fkListed: 0, fkMinPack: null } });
+  assert.deepEqual((await home()).refill.map((i) => [i.item, i.balance, i.fkListed, i.busy]), [['REFILL A', 60, 2, false]]);
+  const other = await registerCustomer('Jay'); await pay(other, 'GROWTH');
+  assert.equal((await call('POST', `/stock/items/${it.id}/flipkart-keep-zero`, { token: other })).status, 404, 'isolated per client');
+  assert.equal((await call('POST', `/stock/items/${it.id}/flipkart-fill`, { token: other })).status, 404);
+  ok(await call('POST', `/stock/items/${it.id}/flipkart-keep-zero`, { token: c }));
+  assert.deepEqual((await home()).refill, []);
+  await db.stockItem.update({ where: { id: it.id }, data: { balance: 75 } });
+  assert.equal((await home()).refill.length, 1, 'back when the stock has grown by 25%');
+
+  const msg = (from, text) => ({ from, at: '24 Dec 2026', text });
+  const input = (thread) => ({ values: { subject: 'Pickup missed', description: 'x', documentIds: [] }, track: { ticketId: 'IN1', status: 'Open', lastAgentAt: '', closed: false, slot: '', thread } });
+  const thread = [msg('SOLLUNA', 'raised'), msg('FLIPKART', 'checking')];
+  const run = await db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: 'SUBMITTED', input: input(thread) } });
+  const news = async () => ok(await call('GET', '/chat/marketplace-tickets', { token: c }))[0].news;
+  assert.equal(await news(), 1); assert.equal((await home()).tickets.news, 1);
+  assert.equal((await call('POST', `/chat/marketplace-tickets/${run.id}/seen`, { token: other, body: { messages: 2 } })).status, 404);
+  ok(await call('POST', `/chat/marketplace-tickets/${run.id}/seen`, { token: c, body: { messages: 2 } }));
+  assert.equal(await news(), 0);
+  await db.portalRun.update({ where: { id: run.id }, data: { input: input([...thread, msg('SOLLUNA', 'our answer')]) } });
+  assert.equal(await news(), 0, 'our own message is not news');
+  await db.portalRun.update({ where: { id: run.id }, data: { input: input([...thread, msg('SOLLUNA', 'our answer'), msg('FLIPKART', 'done')]) } });
+  assert.equal(await news(), 1);
 });
 
 test('manager pipeline: CA documents — opened on the 5th per marketplace, team uploads the owner\'s tax files, manager tells the client unprompted, CA pack lists them', async () => {
@@ -1857,6 +1882,8 @@ test('Flipkart P&L report → SKU profit: parsed in the background, purchase pri
   await waitFor(async () => agentCalls().some((x) => JSON.stringify(x.body).includes('Purchase price per unit is missing for 2 SKU')), 'manager asked for costs');
   ok(await call('POST', '/chat/messages', { token: c, body: { body: '[agent-test] tool:save_product_cost {"sku":"bike polish - 1","cost_inr":30,"includes_gst":true}' } }));
   await waitFor(async () => db.productCost.findFirst({ where: { organizationId: org.id, sku: 'bike polish - 1' } }), 'cost saved');
+  // A cost given in chat counts from the start of last month; this report is for October 2026, whatever today is.
+  await db.productCost.updateMany({ where: { organizationId: org.id, sku: 'bike polish - 1' }, data: { effectiveFrom: new Date('2026-10-01T00:00:00Z') } });
   v = ok(await ops('/sku-profit'));
   const bike = v.rows.find((r) => r.sku === 'BIKE POLISH - 1');
   assert.deepEqual([bike.purchasePerUnitPaise, bike.purchaseAmountPaise, bike.salePerUnitPaise, bike.saleAmountPaise, bike.profitPaise], [3000, 240000, 9000, 720000, 480000], 'SKU match ignores case; profit = settlement − cost × net units');

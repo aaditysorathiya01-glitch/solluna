@@ -40,7 +40,7 @@ export class HomeService {
     const safe = <T>(name: string, p: Promise<T>): Promise<T | null> => p.catch((e: Error) => { this.log.warn(`home ${name} ${orgId}: ${e.message}`); return null; });
     const [ctx, stock, spf, labels, health, tickets, months, approvals, info, accounts, activity, updates, almostOut, inHand] = await Promise.all([
       this.ent.context(orgId), safe('stock', this.stock.view(user, orgId)), safe('spf', this.spf.list(user, orgId)), safe('labels', this.labels.get(user, orgId)),
-      safe('health', this.health.view(user, orgId)), safe('tickets', this.tickets.listForClient(orgId)), safe('money', this.pl.monthly(orgId, 6)),
+      safe('health', this.health.view(user, orgId)), safe('tickets', this.tickets.listForClient(orgId, user.organizationId ? user.id : undefined)), safe('money', this.pl.monthly(orgId, 6)),
       this.db.approval.findMany({ where: { organizationId: orgId, status: 'REQUESTED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, select: { id: true, task: { select: { title: true } } } }),
       this.listingQuestions(orgId),
       this.db.marketplaceAccount.findMany({ where: { organizationId: orgId }, select: { marketplace: true, status: true, hasAccount: true } }),
@@ -96,7 +96,7 @@ export class HomeService {
       activity: stock?.included ? activity : null,
       stock: stock?.included ? { ready: tracked.length > 0, items: tracked.length, low: low.slice(0, 5), lowCount: low.length, value: Math.round(priced.reduce((a, i) => a + Math.max(0, i.balance) * i.rate!, 0)), unpriced: tracked.length - priced.length } : null,
       spf: stock?.included ? { approved: count('APPROVED'), recovered: claims.reduce((a, c) => a + (c.approved ?? 0), 0), processing: count('QUEUED', 'RUNNING', 'CONFIRMING', 'PROCESSING', 'SELLER_PENDING'), rejected: count('REJECTED', 'CLOSED') } : null,
-      tickets: tickets ? { open: tickets.filter((t) => !t.closed).length, total: tickets.length } : null,
+      tickets: tickets ? { open: tickets.filter((t) => !t.closed).length, total: tickets.length, news: tickets.filter((t) => t.news).length } : null,
       listings: health?.included ? { checkedAt: health.latest?.checkedAt ?? null, issues: health.latest?.issues.length ?? 0 } : null,
       updates: updates ?? [],
     };

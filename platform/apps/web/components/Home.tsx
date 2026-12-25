@@ -19,7 +19,7 @@ interface HomeData {
   activity: Day[] | null;
   stock: { ready: boolean; items: number; low: { item: string; balance: number; lowAt: number }[]; lowCount: number; value: number; unpriced: number } | null;
   spf: { approved: number; recovered: number; processing: number; rejected: number } | null;
-  tickets: { open: number; total: number } | null;
+  tickets: { open: number; total: number; news?: number } | null;
   listings: { checkedAt: string | null; issues: number } | null;
   updates: { id: string; title: string; at: string; unread: boolean }[];
 }
@@ -83,7 +83,7 @@ function Blocks({ data, manager, go, reload }: { data: HomeData; manager: HomeMa
           {(spf || tickets || listings) && (
             <section className="card order-5 min-w-0 divide-y divide-ink/5" aria-label="Claims, tickets and listings">
               {spf && <Line title="SPF claims" value={spf.recovered > 0 ? `${rs(spf.recovered)} recovered` : spf.processing ? `${spf.processing} in progress` : 'None in progress'} sub={spf.approved + spf.processing + spf.rejected ? `${spf.approved} approved · ${spf.processing} in progress · ${spf.rejected} not approved` : 'Damaged or wrong return? Claim it from Returns.'} go={go} tab="returns" />}
-              {tickets && <Line title="Marketplace tickets" value={tickets.open ? `${tickets.open} open` : 'None open'} sub={tickets.open ? 'We follow up and reply for you.' : 'Tell your manager about any problem.'} go={go} tab="notifications" />}
+              {tickets && <Line title="Marketplace tickets" value={tickets.open ? `${tickets.open} open` : 'None open'} sub={tickets.news ? `New reply on ${tickets.news} ticket${tickets.news === 1 ? '' : 's'}.` : tickets.open ? 'We follow up and reply for you.' : 'Tell your manager about any problem.'} go={go} tab="notifications" />}
               {listings && <Line title="Listings on Flipkart" value={!listings.checkedAt ? 'Not checked yet' : listings.issues ? `${listings.issues} with a problem` : 'No problem found'} sub={listings.checkedAt ? `Checked ${dt(listings.checkedAt)}` : 'Checked every day at 7 PM.'} go={go} tab="listings" />}
             </section>
           )}

@@ -284,7 +284,7 @@ function NotificationsCenter({ approvals, onDecide, onRead }: { approvals: Appro
 }
 
 interface TicketMsg { from: 'SOLLUNA' | 'FLIPKART' | 'AMAZON'; at: string; text: string; files?: string[] }
-interface MpTicket { client?: string; id: string; marketplace: 'FLIPKART' | 'AMAZON'; ticketId: string; subject: string; status: string; closed: boolean; createdAt: string; updatedAt: string; thread: TicketMsg[] }
+interface MpTicket { client?: string; id: string; marketplace: 'FLIPKART' | 'AMAZON'; ticketId: string; subject: string; status: string; closed: boolean; createdAt: string; updatedAt: string; thread: TicketMsg[]; news?: number }
 const when = (at: string) => (/^\d{4}-\d{2}-\d{2}T/.test(at) ? new Date(at).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : at);
 const statusTone = (s: string) => (/resolved/i.test(s) ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : /closed|reject/i.test(s) ? 'bg-ink/5 text-ink-2 ring-ink/15' : /seller/i.test(s) ? 'bg-sun/15 text-ink ring-sun/40' : 'bg-sky-50 text-sky-900 ring-sky-200');
 
@@ -293,6 +293,11 @@ export function MarketplaceTickets({ path = '/chat/marketplace-tickets' }: { pat
   const [list, setList] = useState<MpTicket[] | null>(null);
   const [open, setOpen] = useState<MpTicket | null>(null);
   useEffect(() => { api<MpTicket[]>(path).then(setList).catch(() => setList([])); }, [path]);
+  const show = (t: MpTicket) => {
+    setOpen(t);
+    if (!t.news) return;
+    void api(`${path}/${t.id}/seen`, { method: 'POST', body: { messages: t.thread.length } }).then(() => setList((l) => l && l.map((x) => (x.id === t.id ? { ...x, news: 0 } : x)))).catch(() => undefined);
+  };
   if (!list) return <p className="card p-4 text-sm text-ink-3">Loading…</p>;
   if (!list.length) return <p className="card p-4 text-sm text-ink-3">No tickets yet. Tell your manager about any marketplace problem in Manager Chat and we raise the ticket for you.</p>;
   const mpName = (m: string) => (m === 'AMAZON' ? 'Amazon' : 'Flipkart');
@@ -303,13 +308,13 @@ export function MarketplaceTickets({ path = '/chat/marketplace-tickets' }: { pat
           const last = t.thread[t.thread.length - 1];
           return (
             <li key={t.id}>
-              <button className="card w-full p-5 text-left transition hover:shadow-md" onClick={() => setOpen(t)}>
+              <button className="card w-full p-5 text-left transition hover:shadow-md" onClick={() => show(t)}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs uppercase tracking-wider text-ink-3">{t.client ? `${t.client} · ` : ''}{mpName(t.marketplace)} ticket · {t.ticketId}</p>
                     <h3 className="mt-1 font-semibold">{t.subject}</h3>
                   </div>
-                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ring-1 ${statusTone(t.status)}`}>{t.status}</span>
+                  <span className="flex shrink-0 flex-wrap items-center gap-2">{!!t.news && <span className="chip bg-sun text-ink">{t.news === 1 ? 'New reply' : `${t.news} new replies`}</span>}<span className={`rounded-full px-3 py-1 text-xs font-semibold ring-1 ${statusTone(t.status)}`}>{t.status}</span></span>
                 </div>
                 <p className="mt-3 line-clamp-2 text-sm text-ink-2"><span className="font-semibold">{last.from === 'SOLLUNA' ? 'SOLLUNA' : mpName(last.from)}:</span> {last.text.split('\n').filter(Boolean).slice(last.from === 'SOLLUNA' && t.thread.length === 1 ? 1 : 0).join(' ')}</p>
                 <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-ink-3"><span>Raised {when(t.createdAt)}</span><span>{t.thread.length} message{t.thread.length === 1 ? '' : 's'} · View conversation →</span></p>

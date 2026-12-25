@@ -23,4 +23,4 @@ Ranked by value to a Growth / Premium seller. "Today" = what the code really doe
 | 7 | Stock for Amazon orders and returns (OPEN_DISCUSSIONS §10) | Stock is wrong for clients selling on Amazon | Flipkart only | Same as Flipkart stock bot on Amazon Orders / Returns pages | Not started | Amazon pages to read (owner to show) |
 | 8 | Amazon case replies + final send (§10) | Amazon complaints are slow | Case form filled, not sent; replies not read | Build with the first real Amazon complaint (owner) | Waiting for owner | — |
 | 9 | SPF "Awaiting your Response" | Claims die when Flipkart asks for more | Not answered | — | **Owner-only (SPF must not be changed by the daily run)** | — |
-| 10 | Ticket card "new update" marker (§10) | Client misses Flipkart replies | No marker | Unread flag per ticket from last-seen time | Not started | — |
+| 10 | Ticket card "new update" marker (§10) | Client misses Flipkart replies | "New reply" on the ticket card and the Dashboard, per user | — | **Done 25 Dec 2026 (main chat)** | — |

@@ -89,6 +89,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['item', 'units'], properties: { item: { type: 'string', description: 'Item name as in the Stock tab, e.g. 500ML or 1L' }, units: { type: 'integer', description: 'Units the client named; 0 when they gave no number' } } },
   },
   {
+    name: 'send_to_flipkart_ticket', strict: true,
+    description: 'Only when the facts say a Flipkart ticket "waits for the client" and the client has now given what Flipkart asked for, as text or as files in this chat. The bot puts the answer on that ticket with the files they sent since Flipkart asked. If only part of it came, ask for the rest first. If a file they sent is clearly for something else, ask before sending. message: polite, clear English for Flipkart seller support with only what the client said and what the files are; never add a fact, never a password or OTP. After it, say only that it is being sent.',
+    input_schema: { type: 'object', additionalProperties: false, required: ['ticket_id', 'message'], properties: { ticket_id: { type: 'string', description: 'Ticket ID exactly as in the facts' }, message: { type: 'string', description: 'The full answer in English' } } },
+  },
+  {
     name: 'plan_flipkart_ads', strict: true,
     description: 'The client wants Flipkart ads and gives a total budget ("5000 ka ads chalao"). Call it with that budget (and the product only if they named one). Do not ask for days, keywords or products: SOLLUNA decides them. It starts the plan; tell the client the SOLLUNA team is preparing the campaign plan and will confirm before anything goes live. Nothing is spent yet.',
     input_schema: { type: 'object', additionalProperties: false, required: ['budget_inr', 'item'], properties: { budget_inr: { type: 'number', description: 'Total ad budget in rupees' }, item: { type: 'string', description: 'Product the client named, or ""' } } },

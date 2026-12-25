@@ -585,6 +585,12 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       const job = this.ownerActions.get('flipkart_stock_fill');
       return job ? job(b.orgId, { item: d.item, units: d.units, from: 'CLIENT' }) : 'This is not available right now; use escalate_to_team.';
     }
+    if (name === 'send_to_flipkart_ticket') {
+      if (!b.clientAsked) return 'Not sent: wait until the client has given what Flipkart asked for.';
+      const d = z.object({ ticket_id: z.string().trim().min(3).max(60), message: z.string().trim().min(1).max(3900) }).parse(input);
+      const job = this.ownerActions.get('send_to_flipkart_ticket');
+      return job ? job(b.orgId, d) : 'This is not available right now; use escalate_to_team.';
+    }
     if (name === 'plan_flipkart_ads') {
       const job = this.ownerActions.get('plan_flipkart_ads');
       const d = (input ?? {}) as { budget_inr?: number; item?: string };
