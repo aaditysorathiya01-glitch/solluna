@@ -128,7 +128,21 @@ export class FlipkartStockZeroService implements OnModuleInit {
       if (!r.units && r.unknown) continue; // Flipkart did not show it: keep the last figure with its own time
       await this.db.stockItem.update({ where: { id: i.id }, data: { fkUnits: r.units, fkSkus: r.live, fkListed: r.listed, fkMinPack: r.listed ? r.minPack : null, fkAt: at } });
     }
+    await this.report(orgId, by).catch((e: Error) => this.log.warn(`stock levels report: ${e.message}`));
     if (tell) await this.tellAlmostOut(orgId);
+  }
+
+  /** Server log only: every item with units in hand against Flipkart, and why one at 0 is not on the dashboard card. */
+  private async report(orgId: string, by: Map<string, { units: number; live: number; unknown: number; listed: number }>) {
+    const [items, card, low] = await Promise.all([this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } }), this.stock.zeroButInHand(orgId), this.stock.almostOut(orgId)]);
+    const on = new Set(card.map((c) => c.id)), out = new Set(low.map((c) => c.id));
+    const lines = items.map((i) => {
+      const r = by.get(skuKey(i.item)), hand = i.openingSetAt ? i.balance : null;
+      const why = !r?.listed ? 'no active listing' : r.unknown && !r.units ? 'Flipkart gave no quantity' : hand === null ? 'opening stock not entered' : out.has(i.id) ? 'ALMOST OUT card'
+        : r.units ? (r.live + r.unknown < r.listed && hand > 0 ? `${r.listed - r.live - r.unknown} SKU at 0` : 'ok') : on.has(i.id) ? 'IN STOCK BUT 0 card' : hand <= 0 ? 'nothing in hand' : i.keepZeroBalance !== null ? 'kept at 0' : 'at 0, 2 days of stock or less, or packs too big';
+      return `${i.item} | hand ${hand ?? '-'} | flipkart ${r?.units ?? '-'} in ${r?.live ?? 0}/${r?.listed ?? 0} SKU | ${why}`;
+    });
+    for (let n = 0; n < lines.length; n += 15) this.log.log(`[levels] ${orgId.slice(-6)} ${n + 1}-${Math.min(n + 15, lines.length)}/${lines.length}\n${lines.slice(n, n + 15).join('\n')}`);
   }
 
   /** Staff: read Flipkart's stock now, without a message to the client. */
