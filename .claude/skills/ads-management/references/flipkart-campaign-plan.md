@@ -21,10 +21,19 @@ Code: `platform/apps/api/src/portal/flipkart-ads-plan.service.ts` (PortalRun kin
 ## Learning the Ads section (owner, 25 Dec 2026: "khud seekh lo, sirf aakhri Create campaign mat dabana")
 This session has no Seller Hub login (credentials live only on the server), so a server bot learns it: `platform/apps/api/src/portal/flipkart-ads-explore.service.ts` (owner tool `explore_flipkart_ads`; also runs once after a deploy between 2 and 4 PM IST if not run in 7 days). It opens every allowed Ads page and its tabs, opens the create-campaign form from the campaign list (the only "create" button it may press), records each step's fields, options, buttons and the page's own requests, tries each option, and presses Next at most twice with the form empty. It never presses create / launch / submit / save / confirm / pay / wallet / delete / pause / edit / apply / yes / ok / claim and similar. Output: PortalRun `FLIPKART_ADS_EXPLORE` (screenshots), owner-chat summary, server log `[ads-explore]`. The steps below are written from that output.
 
+### What the bot saw (first run, 25 Dec 2026, 15 screens)
+- **Campaign Manager** (`#dashboard/ads/campaigns`): button **Create Campaigns** (plural); tabs All Campaigns, Budget Exhausting, Sort by ROI, Live Report; filters Ad Formats, Status, More Filters, date (7 / 30 days, custom). Columns: Campaign Name, Date, Budget, Ad spends, Remaining Budget, Views, Clicks, Total Units sold, Total Revenue, ROI, CTR, CVR. Budget Exhausting adds Remaining Time, Recommended Budget Limit, Est. Additional Time, Est. Additional Revenue.
+- **Ad products with their own report tab:** PLA and PCA. PLA reports show Budget Type, Campaign Type, Campaign Budget, Avg. CPC, Consumed Budget. Other Reports: Ad Product, Report Type, Date, Download (one month at most).
+- **Recommendation Center:** "Boost your sales" = ready campaigns per category, each with a listing count, a daily budget and **Review**; the smallest daily budget shown was ₹300. **Quick Campaign:** covers the entire catalog, "Assured min ROI", ₹300 daily budget, **Launch Campaign**.
+- **New Listings Launchpad:** for newly added listings, "10,000 views per listing", pay for clicks only; starts with **Add products**.
+- **Keyword Planner:** choose a Category, filter by Keyword Type; table Matching Keywords, Match Type, Avg. Volume, Your CVR, Your SOV, Your Bid; own **Create Campaign** button.
+- **Smart Rules:** campaign-level budget rules (Create new rule). **Ads Offers:** For Your Campaigns, For Your Wallet; Available / Ongoing / Expired.
+- **Not seen yet: the create form.** The first run looked for "Create Campaign" and the button reads "Create Campaigns", so the form was never opened. Fixed in code; the next run after a deploy opens it. Unknown until then: campaign types offered, the steps, every field and which are required, where products, budget, dates, keywords and negative keywords go (and whether negative keywords exist at all), and the last button.
+
 ## Not built: launching the campaign
 Creating the campaign on Flipkart spends the client's money and changes their account. Per the owner's daily-run rule, this needs the owner's yes and must be built on a separate `feature/` branch, not deployed. The Campaign Manager create steps are **not known** and are never guessed.
 
-To build it, the owner shows once (screenshots or a screen recording, like the SPF claim):
+Still needed before it can be built (1-3 from the learning bot's next run; 4 is the owner's decision):
 1. Ads → Campaign Manager → create: which campaign type for a new product (e.g. PLA / product ads), the screens in order, and the name of every box.
 2. Where products / FSNs are chosen, where the daily or total budget and dates go, and where include and negative keywords go (keyword or automatic targeting, match types).
 3. The last button, and what Flipkart shows when the campaign is live.

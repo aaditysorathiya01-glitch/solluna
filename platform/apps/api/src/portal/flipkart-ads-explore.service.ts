@@ -19,8 +19,8 @@ import { FLIPKART_PAGES } from './flipkart-map';
  * in the server log (prefix [ads-explore]) so the daily run can write the campaign skill from it. Read only by design.
  */
 export const EXPLORE_KIND = 'FLIPKART_ADS_EXPLORE';
-const BLOCK = /\b(create|launch|submit|publish|save|confirm|pay|payment|add money|recharge|top ?-?up|wallet|delete|remove|pause|resume|stop|start|activate|deactivate|archive|apply|buy|place|send|accept|redeem|withdraw|update|edit|duplicate|copy|clone|enable|disable|opt[ -]?in|opt[ -]?out|go live|finish|done|agree|request|download|upload|logout|log out|yes|ok|okay|proceed|claim|avail|subscribe|book|register|allow)\b/i;
-const OPEN_FORM = /^\s*(\+\s*)?(create|new|add)\s+(a\s+)?(new\s+)?campaign\s*$/i;
+const BLOCK = /\b(create|creating|launch|launching|submit|publish|save|confirm|pay|payment|add money|recharge|top ?-?up|wallet|delete|remove|pause|resume|stop|start|activate|deactivate|archive|apply|buy|place|send|accept|redeem|withdraw|update|edit|duplicate|copy|clone|enable|disable|opt[ -]?in|opt[ -]?out|go live|finish|done|agree|request|download|upload|logout|log out|yes|ok|okay|proceed|claim|avail|subscribe|book|register|allow)\b/i;
+const OPEN_FORM = /^\s*(\+\s*)?(create|new|add)\s+(a\s+)?(new\s+)?campaigns?\s*$/i; // Flipkart's button reads "Create Campaigns" (learned 25 Dec 2026)
 const NEXT = /^\s*(next|continue)\s*(→|>)?\s*$/i;
 const istHour = () => new Date(Date.now() + 330 * 60_000).getUTCHours();
 
@@ -48,7 +48,9 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     // Owner, 25 Dec 2026: learn now, without waiting for the afternoon slot (that day only).
     const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10) === '2026-12-25';
     if (!this.bot.configured || (!today && (istHour() < 14 || istHour() >= 16))) return;
-    if (await this.db.portalRun.findFirst({ where: { kind: EXPLORE_KIND, status: 'DONE', createdAt: { gt: new Date(Date.now() - 7 * 86_400_000) } } })) return;
+    // Learned = a run in the last 7 days that opened the create form; a run in the last 2 hours is not repeated either.
+    const recent = await this.db.portalRun.findMany({ where: { kind: EXPLORE_KIND, createdAt: { gt: new Date(Date.now() - 7 * 86_400_000) } }, select: { status: true, createdAt: true, input: true } });
+    if (recent.some((r) => r.createdAt.getTime() > Date.now() - 2 * 3_600_000 || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('Create-campaign form'))))) return;
     const orgs = await this.db.organization.findMany({ where: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } }, marketplaceAccounts: { some: { marketplace: 'FLIPKART' } } }, select: { id: true } });
     for (const o of orgs) if (this.ent.check(await this.ent.context(o.id), 'ADS_MANAGEMENT').allowed) return this.explore(o.id, 'auto after deploy');
   }
@@ -76,7 +78,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       const u = q.url();
       if (!/seller\.flipkart\.com\/(napi|fed-ads|ads|api)/i.test(u) || /\.(js|css|png|svg|woff2?)(\?|$)/.test(u)) return;
       const k = `${q.method()} ${u.replace(/^https:\/\/seller\.flipkart\.com/, '').slice(0, 160)}`;
-      if (reqs.size < 150 && !reqs.has(k)) reqs.set(k, (q.postData() ?? '').slice(0, 400));
+      if (reqs.size < 150 && !reqs.has(k)) reqs.set(k, (q.postData() ?? '').slice(0, 1500));
     });
     const snap = async (step: string, withFields = false, shot = false) => {
       await this.bot.dismissPopups(page).catch(() => undefined);
@@ -120,8 +122,11 @@ export class FlipkartAdsExploreService implements OnModuleInit {
           if (entry && await safeClick(entry, true)) {
             const form = await snap(`Create-campaign form (opened with "${entry}")`, true, true);
             // Campaign type choices: try each option (selecting is not saving).
-            const opts = form.clickables.filter((c) => !BLOCK.test(c) && !NEXT.test(c) && c !== entry).slice(0, 8);
-            for (const o of opts) if (await safeClick(o)) await snap(`Form: option "${o}"`, true);
+            const opts = form.clickables.filter((c) => !BLOCK.test(c) && !NEXT.test(c) && !s.clickables.includes(c)).slice(0, 12);
+            for (const o of opts) {
+              if (!page.url().includes('#dashboard/ads')) break; // an option led out of the Ads section
+              if (await safeClick(o)) await snap(`Form: option "${o}"`, true, true);
+            }
             // Next with the form empty, twice at most: shows what Flipkart requires on each step. Nothing is filled.
             for (let i = 0; i < 2; i++) {
               const next = (await snap(`Form before Next ${i + 1}`, true)).clickables.find((c) => NEXT.test(c));
