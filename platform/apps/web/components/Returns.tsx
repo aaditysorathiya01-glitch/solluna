@@ -38,7 +38,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
   const [scanning, setScanning] = useState(false);
   const spf = orgId ? `/ops/clients/${orgId}/spf/claims` : '/spf/claims';
   const claims = useApi<ClaimsView>(spf);
-  const [view, setView] = useState<'returns' | 'claims'>('returns');
+  const [view, setView] = useState<'returns' | 'why' | 'claims'>('returns');
   const [claiming, setClaiming] = useState<Ret | null>(null);
   const [flash, setFlash] = useState<FlashMsg>(null);
   const anyWorking = claims.data?.claims.some(working) ?? false;
@@ -70,12 +70,14 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
 
       <Flash msg={flash} onClose={() => setFlash(null)} />
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Returns and SPF claims">
-        {([['returns', 'Returns'], ['claims', `SPF claim results (${claims.data?.claims.length ?? 0})`]] as const).map(([k, label]) => (
+        {([['returns', 'Returns'], ['why', 'Why returns'], ['claims', `SPF claim results (${claims.data?.claims.length ?? 0})`]] as const).map(([k, label]) => (
           <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} className={`rounded-full px-4 py-1.5 text-sm font-medium ${view === k ? 'bg-ink text-white' : 'bg-white text-ink-2'}`}>{label}</button>
         ))}
       </div>
 
       {view === 'claims' && (claims.error ? <Empty>{claims.error}</Empty> : <ClaimResults claims={claims.data?.claims ?? null} />)}
+
+      {view === 'why' && <WhyReturns orgId={orgId} />}
 
       {view === 'returns' && data.returns.length > 0 && (
         <div className="flex max-w-md items-center gap-2">
@@ -133,6 +135,57 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
 
       {claiming && <ClaimForm key={claiming.id} ret={claiming} orgId={orgId} url={spf} otherTypes={claims.data?.otherTypes ?? []} onClose={() => setClaiming(null)}
         onDone={() => { setClaiming(null); setFlash({ kind: 'ok', text: 'SPF claim sent. SOLLUNA is raising it on Flipkart now; the claim ID will show here in a few minutes.' }); void claims.reload(); }} />}
+    </div>
+  );
+}
+
+interface Why { included: boolean; from: string; days: number; returns: number; customer: number; courier: number; orders: number; rate: number | null; items: { item: string; returns: number; customer: number; courier: number; orders: number; rate: number | null; high: boolean; reasons: { reason: string; count: number }[]; sku: { sku: string; count: number } | null; tip: string | null }[]; reasons: { reason: string; count: number; tip: string | null }[] }
+
+/** Which items come back most and why (25 Dec 2026), from the returns already saved. */
+function WhyReturns({ orgId }: { orgId?: string }) {
+  const { data, error } = useApi<Why>(orgId ? `/ops/clients/${orgId}/stock/return-reasons` : '/stock/return-reasons');
+  if (error) return <Empty>{error}</Empty>;
+  if (!data) return <Empty>Loading return reasons…</Empty>;
+  if (!data.returns) return <Empty>No returns in the last 30 days.</Empty>;
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ink-3">{plural(data.days, 'day')} of Flipkart returns, since {new Date(data.from).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: IST })}.</p>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {([['Returns', data.returns], ['From customers', data.customer], ['RTO / courier returns', data.courier], ['Returns per 100 orders', data.rate ?? '—']] as const).map(([label, v]) => (
+          <div key={label} className="card p-4"><p className="text-xs text-ink-3">{label}</p><p className="mt-1 font-display text-2xl">{v}</p></div>
+        ))}
+      </div>
+      {data.reasons.length > 0 && (
+        <section className="card p-4">
+          <h2 className="font-display text-lg">Why customers return</h2>
+          <ul className="mt-3 space-y-3">
+            {data.reasons.map((r) => (
+              <li key={r.reason} className="text-sm">
+                <div className="flex justify-between gap-3"><span>{r.reason}</span><span className="font-semibold">{r.count}</span></div>
+                <div className="mt-1 h-1.5 rounded-full bg-ink/5"><div className="h-full rounded-full bg-moon" style={{ width: `${Math.max(3, (r.count / data.reasons[0].count) * 100)}%` }} /></div>
+                {r.tip && <p className="mt-1 text-xs text-ink-3">{r.tip}</p>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section className="card">
+        <h2 className="p-4 pb-2 font-display text-lg">By item</h2>
+        <ul>
+          {data.items.map((i) => (
+            <li key={i.item} data-why={i.item} className="border-t border-ink/5 p-4 text-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-medium">{i.item} {i.high && <span className="chip bg-amber-50 text-amber-800">Higher than usual</span>}</p>
+                <p><span className="font-semibold">{plural(i.returns, 'return')}</span>{i.rate !== null && <span className="text-ink-3"> · {i.rate} per 100 orders</span>}</p>
+              </div>
+              <p className="mt-1 text-xs text-ink-3">{i.customer} from customers · {i.courier} RTO / courier{i.sku && i.returns > 1 ? ` · most from SKU ${i.sku.sku} (${i.sku.count})` : ''}</p>
+              {i.reasons.length > 0 && <p className="mt-1">{i.reasons.map((r) => `${r.reason} (${r.count})`).join(', ')}</p>}
+              {i.tip && <p className="mt-1 text-xs text-ink-2">{i.tip}</p>}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <p className="text-xs text-ink-3">Returns per 100 orders compares returns and orders of the same days, so it is a guide. It shows after 7 days and at least 20 orders.</p>
     </div>
   );
 }

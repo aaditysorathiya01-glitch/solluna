@@ -1,5 +1,6 @@
 import { budgetPlan } from './stock-budget';
 import { daysLeft, fastDaysLeft, MIN_LEAD_DAYS, recommendedAlert, refillOffer, sellWarning, showTip } from './stock-days';
+import { INSIGHT_DAYS, insightText, returnInsights } from './return-insights';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -134,6 +135,7 @@ export class StockService implements OnModuleInit {
       const r = runs.map((x) => `${(x.input as { what?: string }).what} ${x.status} ${x.updatedAt.toISOString().slice(0, 16)}${x.error ? `: ${x.error}` : ` (${(x.input as { applied?: number }).applied ?? 0} new)`}`);
       return `${lines.join('\n')}\nDays left use the average sale of ${pace.periods.join(' + ') || 'no month yet'}; new stock arrives in ${leadDays} days.\nLast runs: ${r.join('; ') || 'none'}`;
     });
+    this.agent.ownerActions.set('return_reasons', async (orgId) => ((await this.included(orgId)) ? insightText(await this.insights(orgId)) : 'Returns tracking is not in this client\'s plan (Growth and Premium).'));
     this.agent.ownerActions.set('sales_history', (orgId) => this.salesHistory(orgId));
     this.agent.ownerActions.set('stock_forecast', (orgId, input) => { const i = input as { months?: number; budget_inr?: number }; return this.forecastText(orgId, Number(i?.months ?? 1), i?.budget_inr); });
     this.agent.stockForecast = (orgId, months, budget) => this.forecastText(orgId, months, budget);
@@ -475,6 +477,23 @@ export class StockService implements OnModuleInit {
         };
       }).sort((a, b) => b.arrivedAt.getTime() - a.arrivedAt.getTime()),
     };
+  }
+
+  /** Why returns come back, last 30 days (25 Dec 2026): from the saved moves only. */
+  private async insights(orgId: string) {
+    const since = new Date(Date.now() - INSIGHT_DAYS * 86_400_000);
+    const first = (kind: string) => this.db.stockMove.findFirst({ where: { organizationId: orgId, kind }, orderBy: { at: 'asc' }, select: { at: true } });
+    const [back, out, o1, r1] = await Promise.all([
+      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: 'RETURN_IN', OR: [{ arrivedAt: { gte: since } }, { arrivedAt: null, at: { gte: since } }] }, select: { item: true, sku: true, at: true, arrivedAt: true, returnInfo: true } }),
+      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { in: ['ORDER_OUT', 'CANCEL_IN'] }, at: { gte: since } }, select: { item: true, units: true, at: true } }),
+      first('ORDER_OUT'), first('RETURN_IN'),
+    ]);
+    return returnInsights(back.map((m) => { const i = (m.returnInfo as unknown as ReturnInfo | null) ?? null; return { item: m.item, sku: m.sku, type: i?.type ?? '', reason: i?.reason ?? '', subReason: i?.subReason ?? '', at: m.arrivedAt ?? m.at }; }), out, o1?.at ?? null, r1?.at ?? null);
+  }
+
+  async returnReasons(user: AuthUser, orgIdParam?: string) {
+    const orgId = await this.orgFor(user, orgIdParam);
+    return (await this.included(orgId)) ? { included: true, ...(await this.insights(orgId)) } : { included: false };
   }
 
   async setOpening(user: AuthUser, orgIdParam: string | undefined, input: unknown) {

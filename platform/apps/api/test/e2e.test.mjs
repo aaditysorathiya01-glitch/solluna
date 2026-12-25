@@ -1789,6 +1789,20 @@ test('manager pipeline: marketplace support — issue, team raises the ticket, d
   assert.equal(r.status, 'DONE', 'done once the ticket is raised'); assert.equal(r.data.ticket_id, 'FK-77881');
 });
 
+test('returns: "Why returns" counts only this client\'s saved returns, plan-checked', async () => {
+  const c = await registerCustomer('Kia'); await pay(c, 'GROWTH');
+  const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;
+  const day = (d) => new Date(Date.now() - d * 86_400_000);
+  const move = (n, o) => ({ organizationId: orgId, item: 'WHY A', sku: 'WHY A - 1', ref: `why-${o.kind}-${n}`, units: -1, at: day(10), ...o });
+  await db.stockMove.createMany({ data: [...Array.from({ length: 40 }, (_, n) => move(n, { kind: 'ORDER_OUT' })), move(0, { kind: 'CANCEL_IN', units: 1 }), ...[1, 2].map((n) => move(n, { kind: 'RETURN_IN', units: 1, arrivedAt: day(3), returnInfo: { type: 'customer_return', reason: 'OTHER', subReason: 'DAMAGED_PRODUCT' } }))] });
+  const w = ok(await call('GET', '/stock/return-reasons', { token: c }));
+  assert.deepEqual([w.returns, w.orders, w.rate, w.items[0].item, w.items[0].reasons], [2, 39, 5.1, 'WHY A', [{ reason: 'Damaged product', count: 2 }]]);
+  const other = await registerCustomer('Lee'); await pay(other, 'GROWTH');
+  assert.equal(ok(await call('GET', '/stock/return-reasons', { token: other })).returns, 0, 'isolated per client');
+  const small = await registerCustomer('Max'); await pay(small, 'RESELLER');
+  assert.deepEqual(ok(await call('GET', '/stock/return-reasons', { token: small })), { included: false });
+});
+
 test('dashboard: in stock but 0 on Flipkart (Keep at 0), and "New reply" on a marketplace ticket per user', async () => {
   const c = await registerCustomer('Isha'); await pay(c, 'GROWTH');
   const me = ok(await call('GET', '/auth/me', { token: c })); const orgId = me.organization.id;

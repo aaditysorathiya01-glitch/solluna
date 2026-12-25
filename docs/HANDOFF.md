@@ -26,6 +26,7 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 | Stock to 0 | "500ML 0 kar do" or the dashboard button sets every SKU of the item to 0 | `portal/flipkart-stock-zero.service.ts` |
 | Almost out, still on sale | Red dashboard card + one chat message a day | `stock.service.ts` `almostOut`, stock-zero `levels` |
 | Returns & SPF | Returns day by day, barcode scanner, camera, claim bot, result checks | `spf/`, web `Returns.tsx`, `BarcodeScanner.tsx`, `PhotoCamera.tsx` |
+| Why returns | Items that come back most and why, last 30 days, from saved returns; manager tool `return_reasons` | `stock/return-insights.ts`, web `Returns.tsx` `WhyReturns` |
 | Flipkart listings | New listing bot, mapping bot, brand approval, fast copies, keyword research | `portal/flipkart-listing*`, `-mapping`, `-brand-approval`, `-fast-listing`, `-keywords` |
 | Tickets | Raise Flipkart tickets, read replies 10 AM / 6 PM, manager checks and replies | `portal/flipkart-ticket.service.ts` |
 | Reports | Flipkart + Amazon P&L (final on the 20th, temporary Flipkart on the 5th at 10 PM), CA files, ads spend match | `reports/`, `portal/flipkart-ads.service.ts` |

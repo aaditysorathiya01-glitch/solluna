@@ -9,6 +9,7 @@ export class StockController {
   constructor(private readonly s: StockService) {}
   @Get() view(@CurrentUser() u: AuthUser) { return this.s.view(u); }
   @Get('returns') returns(@CurrentUser() u: AuthUser) { return this.s.returns(u); }
+  @Get('return-reasons') returnReasons(@CurrentUser() u: AuthUser) { return this.s.returnReasons(u); }
   @Post('opening') @HttpCode(200) opening(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.setOpening(u, undefined, b); }
   @Post('items') add(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.addItem(u, undefined, b); }
   @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
@@ -23,6 +24,7 @@ export class OpsStockController {
   constructor(private readonly s: StockService) {}
   @Get() view(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.view(u, o); }
   @Get('returns') returns(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.returns(u, o); }
+  @Get('return-reasons') returnReasons(@CurrentUser() u: AuthUser, @Param('orgId') o: string) { return this.s.returnReasons(u, o); }
   @Post('opening') @HttpCode(200) opening(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.setOpening(u, o, b); }
   @Post('items') add(@CurrentUser() u: AuthUser, @Param('orgId') o: string, @Body() b: unknown) { return this.s.addItem(u, o, b); }
   @Patch('items/:id') patch(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) { return this.s.patchItem(u, id, b); }
