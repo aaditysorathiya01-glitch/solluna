@@ -578,6 +578,10 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       const job = this.ownerActions.get('flipkart_stock_zero');
       return job ? job(b.orgId, { item: d.item, from: 'CLIENT' }) : 'This is not available right now; use escalate_to_team.';
     }
+    if (name === 'ads_check') {
+      const job = this.ownerActions.get('ads_check');
+      return job ? job(b.orgId, { refresh: false }) : 'The ads check is not available right now; use escalate_to_team.';
+    }
     if (name === 'listing_health') {
       // Read only: the latest daily check (no browser from the client chat).
       const job = this.ownerActions.get('listing_health');
@@ -737,6 +741,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'stock_forecast', description: "Next month's stock requirement per item, averaged over the last `months` P&L months (1-6; \"Oct and Nov average\" = 2): sold per month, need, in stock, to buy, rate, amount and total. Show the result to the owner in full. Set budget_inr whenever an amount to spend is mentioned (\"200000 hai mere paas\", \"2 lakh ka stock\"): the plan then uses the whole budget, best split over all items. If they say the list ignored their budget, call it again with budget_inr; never explain the old list.", input_schema: { type: 'object', additionalProperties: false, properties: { months: { type: 'integer', minimum: 1, maximum: 6 }, budget_inr: { type: 'number', description: 'Rupees to spend, when an amount was given' }, send_to_client: { type: 'boolean', description: 'true when the owner says to send it to the client' } } } },
       { name: 'flipkart_stock_zero', description: 'Owner says "500ML 0 kar do" / "set 1L to zero" / "500ML band karo": the bot sets the Flipkart stock of every active SKU of that item to 0, multi packs (500ML X 3) included. One call per item. Only 0 is possible; filling stock again is done by hand on Seller Hub. The result is posted here when Flipkart shows 0.', input_schema: { type: 'object', additionalProperties: false, required: ['item'], properties: { item: { type: 'string', description: 'Item name as in the Stock tab, e.g. 500ML' } } } },
       { name: 'spf_claims', description: "This client's Flipkart SPF claims (damaged / fake / missing returns): order, status, Flipkart claim ID, approved amount and any error. Read only; the client raises a claim in Returns & SPF.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
+      { name: 'ads_check', description: "This client's Flipkart ads (Growth+): every campaign from Campaign Manager with status, budget, spend, sales, ROI as Flipkart shows them, and campaigns that need a look (spend with no sales, not running), from the daily read-only check at 8 PM. refresh=true starts a fresh read (2-3 minutes). Budget, bid or pause changes need the client's approval.", input_schema: { type: 'object', additionalProperties: false, properties: { refresh: { type: 'boolean' } } } },
       { name: 'listing_health', description: "This client's Flipkart listing health (Growth+): listing quality tips (Product Quality Insights, Seller Lens), keywords each title misses (Search Trends 1K+), and listings not buyable or not active, from the latest daily read-only check at 7 PM. refresh=true starts a fresh Flipkart check in the background (5-15 minutes). Fixing a listing needs the client's approval.", input_schema: { type: 'object', additionalProperties: false, properties: { refresh: { type: 'boolean' } } } },
       { name: 'stock_status', description: "This client's stock: every item with opening stock, balance and alert level, plus the last bot runs.", input_schema: { type: 'object', additionalProperties: false, properties: {} } },
       { name: 'stock_update_now', description: "Update this client's stock from Flipkart now: what=orders takes out To Dispatch orders, what=returns adds back returns handed over. Each order/return counts once.", input_schema: { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string', enum: ['orders', 'returns'] } } } },
@@ -821,7 +826,7 @@ ${chatText || '(no messages yet)'}`;
             await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: mgr ? `Sent to the client:\n${text}` : text, attachments: own ? ([own] as unknown as Prisma.InputJsonValue) : undefined } });
             out = `The full item-wise estimate was posted in this chat${mgr ? ' and sent to the client exactly as shown' : ''}. Do not repeat it; add at most one short line.`;
           } else out = text;
-        } else if (u.name === 'flipkart_stock_zero' || u.name === 'copy_flipkart_listing' || u.name === 'spf_claims' || u.name === 'listing_health' || u.name === 'stock_status' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {
+        } else if (u.name === 'flipkart_stock_zero' || u.name === 'copy_flipkart_listing' || u.name === 'spf_claims' || u.name === 'listing_health' || u.name === 'ads_check' || u.name === 'stock_status' || u.name === 'stock_update_now' || u.name === 'flipkart_keyword_research') {
           const job = this.ownerActions.get(u.name === 'flipkart_keyword_research' ? 'flipkart_keywords' : u.name);
           out = job ? await job(orgId, inp) : 'This skill is not available on this server.';
           await this.audit.log({ action: 'owner_chat.skill', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { skill: u.name, result: out.slice(0, 200) } });

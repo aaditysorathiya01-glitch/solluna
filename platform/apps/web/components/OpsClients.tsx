@@ -7,6 +7,7 @@ import { InventoryPanel, LabelsPanel, ThankYouPanel } from './Fulfilment';
 import { ReturnsArea } from './Returns';
 import { Home } from './Home';
 import { ListingHealthButton } from './ListingHealth';
+import { AdsCheckButton } from './AdsCheck';
 
 interface Onboarding { complete: boolean; steps: { key: string; label: string; done: boolean }[] }
 
@@ -40,7 +41,7 @@ export function OpsClients() {
           <h2 className="font-display text-2xl">{current.name}</h2>
           <SubTabs tabs={TABS} value={tab} onChange={setTab} />
           <Flash msg={flash} onClose={() => setFlash(null)} />
-          {tab === 'home' && <Home key={current.id} orgId={current.id} />}
+          {tab === 'home' && <div key={current.id} className="space-y-4"><AdsCheckButton orgId={current.id} /><Home orgId={current.id} /></div>}
           {tab === 'setup' && <Setup key={current.id} orgId={current.id} onFlash={setFlash} />}
           {tab === 'listings' && <div key={current.id} className="space-y-4"><ListingHealthButton orgId={current.id} /><OpsListings orgId={current.id} onFlash={setFlash} /></div>}
           {tab === 'mapping' && <OpsMappings key={current.id} orgId={current.id} onFlash={setFlash} />}

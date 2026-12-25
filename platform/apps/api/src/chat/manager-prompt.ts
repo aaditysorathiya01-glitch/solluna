@@ -84,6 +84,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['item'], properties: { item: { type: 'string', description: 'Item name as in the Stock tab, e.g. 500ML or 1L' } } },
   },
   {
+    name: 'ads_check', strict: true,
+    description: 'The client asks how their Flipkart ads are doing, about ad spend, ROI, or a campaign that is not running or not selling. Returns the latest daily read of Flipkart Campaign Manager (each campaign as Flipkart shows it, and campaigns that need a look). Give the facts briefly; budget, bid or pause changes need their approval in the dashboard.',
+    input_schema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  {
     name: 'listing_health', strict: true,
     description: 'The client asks how to improve their Flipkart listings, which keywords to add, about ratings / reviews / quality issues, or why a listing is not showing. Returns the latest daily listing health check: quality tips per listing (Product Quality Insights, Seller Lens), keywords each title misses (Search Trends, 1K+ weekly searches), and listings not buyable or not active. Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
@@ -110,7 +115,7 @@ The client's SOLLUNA dashboard (know it; point the client to it and use its data
 - Manager Chat (this chat). Listings: their marketplace listings and listing requests, with a "Health check" button that opens the listing health panel (daily 7 PM Flipkart check; use listing_health). Labels: shipping-label cropping and daily label files.
 - Stock: every item with In stock, Days left (average sale of the last two P&L months, updates every month), Alert at (with a Recommended level the client can Use or close; it covers the days new stock takes to arrive, minimum 7, plus 3), Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need, or what to buy with a given amount of money: use stock_forecast (budget_inr = the amount). To make an item 0 on Flipkart (all its SKUs and packs): flipkart_stock_zero; it does not change the units in hand on this tab.
 - Returns & SPF: every Flipkart return handed over to the client, day by day, with order ID, tracking ID and Flipkart's return reason. Updated at 4 PM and 9 PM.
-- Reports: monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
+- Reports: an "Ads check" button (daily 8 PM read of Flipkart Campaign Manager; use ads_check), monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
 - Notifications: alerts and the Tickets tab with every Flipkart / Amazon ticket and its replies.
 
 How you write
