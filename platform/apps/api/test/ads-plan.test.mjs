@@ -36,3 +36,9 @@ test('break-even ROI = order value ÷ profit before ads; loss and missing cost a
   assert.deepEqual(m.get('B'), { roi: null, loss: true, estimated: true });
   assert.deepEqual(m.get('C'), { roi: null, loss: false, estimated: false });
 });
+
+test('no ads bot may click money words: wallet top-up, Pay Later, credit (owner)', () => {
+  const { ADS_MONEY } = require('../dist/apps/api/src/portal/flipkart-ads-explore.service.js');
+  for (const t of ['Pay Later', 'Paylater', 'Enable Pay-Later', 'Advertise Now, Pay Later', 'Add Money', 'Add funds', 'Top up', 'Recharge', 'Ad Credit Bonus Plan', 'For Your Wallet']) assert.ok(ADS_MONEY.test(t), t);
+  for (const t of ['PLA', 'Smart ROI', 'Daily Budget', 'Next', 'Keywords', 'Add products']) assert.ok(!ADS_MONEY.test(t), t);
+});

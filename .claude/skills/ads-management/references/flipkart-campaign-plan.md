@@ -14,6 +14,11 @@ Code: `platform/apps/api/src/portal/flipkart-ads-plan.service.ts` (PortalRun kin
    - **Negative:** up to 25 about a different product, size, gender or use, plus every other-brand search found (brand rule: never target another brand).
 6. **Output:** the plan is posted in the owner's private chat (products, ₹ per product and per day, stock days, include and negative lists). The client is told only that SOLLUNA is preparing the plan.
 
+### Money rules (owner, 25 Dec 2026), no exceptions
+- **Ads wallet:** only the client adds money. The bot never tops it up, never opens the add-money page and never uses an ad-credit plan. When the balance is lower than the campaign needs, it tells the client the balance and the amount missing, and waits.
+- **Pay Later:** the bot never turns on Flipkart Ads Pay Later. Before any campaign is sent the bot must read that the wallet is the way to pay and Pay Later is off; if Pay Later is preselected or is the only choice, it stops and reports to the owner. A client who asks for it is told to do it on Seller Hub themselves.
+- In code: `ADS_MONEY` in `flipkart-ads-explore.service.ts` lists the words no ads bot may click; the launch bot must use it.
+
 ### Bot defaults the owner may change
 - 3 products at most, and the 15-day stock rule. Minimum ₹300 a day is the owner's number (`ADS_MIN_DAILY_INR`).
 

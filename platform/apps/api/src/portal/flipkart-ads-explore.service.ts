@@ -19,6 +19,8 @@ import { FLIPKART_PAGES } from './flipkart-map';
  * in the server log (prefix [ads-explore]) so the daily run can write the campaign skill from it. Read only by design.
  */
 export const EXPLORE_KIND = 'FLIPKART_ADS_EXPLORE';
+// Owner, 25 Dec 2026: the bot never adds money to the ads wallet and never turns on Pay Later. Every ads bot uses this list.
+export const ADS_MONEY = /pay[\s-]*later|pay[\s-]*after|\bcredit\b|wallet|recharge|top[\s-]*up|add\s+(money|funds|balance)/i;
 const BLOCK = /\b(create|creating|launch|launching|submit|publish|save|confirm|pay|payment|add money|recharge|top ?-?up|wallet|delete|remove|pause|resume|stop|start|activate|deactivate|archive|apply|buy|place|send|accept|redeem|withdraw|update|edit|duplicate|copy|clone|enable|disable|opt[ -]?in|opt[ -]?out|go live|finish|done|agree|request|download|upload|logout|log out|yes|ok|okay|proceed|claim|avail|subscribe|book|register|allow)\b/i;
 const OPEN_FORM = /^\s*(\+\s*)?(create|new|add)\s+(a\s+)?(new\s+)?campaigns?\s*$/i; // Flipkart's button reads "Create Campaigns" (learned 25 Dec 2026)
 const NEXT = /^\s*(next|continue)\s*(→|>)?\s*$/i;
@@ -98,6 +100,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     };
     /** Clicks a visible element with exactly this text, only if the text is not a blocked (changing / final) word. */
     const safeClick = async (t: string, allowOpenForm = false) => {
+      if (ADS_MONEY.test(t)) return false;
       if (!allowOpenForm && BLOCK.test(t)) return false;
       if (allowOpenForm && !OPEN_FORM.test(t)) return false;
       const el = page.locator('button, [role=tab], [role=button], [role=radio], label, a').filter({ hasText: new RegExp(`^\\s*${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) }).first();
