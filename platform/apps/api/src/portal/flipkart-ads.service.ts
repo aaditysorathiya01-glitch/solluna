@@ -134,7 +134,7 @@ export class FlipkartAdsService implements OnModuleInit {
       if (d) have.set(m, d.id); else todo.push(m);
     }
     if (todo.length) {
-      const opened = await this.bot.openPage('ops-flipkart', orgId);
+      const opened = await this.bot.openPage('ops-flipkart', orgId, 'ADS');
       try {
         const page = () => opened.holder.page;
         await this.bot.flipkartLogin(page(), orgId);

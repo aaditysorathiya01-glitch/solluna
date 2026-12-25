@@ -107,7 +107,7 @@ export class FlipkartMappingService implements OnModuleInit {
     if (!runs.length) throw new BadRequestException('No submitted mapping run to check');
     if (runs[0].kind === 'AMAZON_MAPPING') return this.checkLiveAmazon(user, runs.filter((r) => r.kind === 'AMAZON_MAPPING'));
     const out: { id: string; live: boolean }[] = [];
-    const opened = await this.bot.openPage('ops-flipkart', runs[0].organizationId);
+    const opened = await this.bot.openPage('ops-flipkart', runs[0].organizationId, 'LISTING_CHECK');
     try {
       // One seller per sign-in: this batch checks the first run's client only.
       await this.bot.flipkartLogin(opened.holder.page, runs[0].organizationId);
@@ -232,7 +232,7 @@ export class FlipkartMappingService implements OnModuleInit {
     let close: (() => Promise<void>) | undefined;
     try {
       const orgOfRun = (await this.db.portalRun.findUniqueOrThrow({ where: { id }, select: { organizationId: true } })).organizationId;
-      const opened = await this.bot.openPage('ops-flipkart', orgOfRun);
+      const opened = await this.bot.openPage('ops-flipkart', orgOfRun, 'MAPPING');
       close = opened.close;
       const pg = () => opened.holder.page;
       await this.bot.flipkartLogin(pg(), orgOfRun);
@@ -309,7 +309,7 @@ export class FlipkartMappingService implements OnModuleInit {
     let close: (() => Promise<void>) | undefined;
     try {
       const orgOfRun = (await this.db.portalRun.findUniqueOrThrow({ where: { id }, select: { organizationId: true } })).organizationId;
-      const opened = await this.bot.openPage('ops-amazon', orgOfRun);
+      const opened = await this.bot.openPage('ops-amazon', orgOfRun, 'MAPPING');
       close = opened.close;
       const pg = () => opened.holder.page;
       await this.bot.amazonLogin(pg());
@@ -350,7 +350,7 @@ export class FlipkartMappingService implements OnModuleInit {
   /** Amazon live check: Manage All Inventory searched by SKU shows the SKU with status Active. */
   private async checkLiveAmazon(user: AuthUser | null, runs: { id: string; organizationId: string; requestId: string | null; listingRef: string | null; error: string | null; input: Prisma.JsonValue; shots: Prisma.JsonValue }[]) {
     const out: { id: string; live: boolean }[] = [];
-    const opened = await this.bot.openPage('ops-amazon', runs[0]?.organizationId);
+    const opened = await this.bot.openPage('ops-amazon', runs[0]?.organizationId, 'LISTING_CHECK');
     try {
       await this.bot.amazonLogin(opened.holder.page);
       for (const run of runs.filter((r) => r.organizationId === runs[0].organizationId)) {

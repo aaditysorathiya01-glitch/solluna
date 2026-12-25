@@ -148,7 +148,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
   /** Staff: read Flipkart's stock now, without a message to the client. */
   async levelsNow(user: AuthUser, orgId: string) {
     await this.access.assertOrg(user, orgId);
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'STOCK_CHECK');
     try { await this.bot.flipkartLogin(opened.holder.page, orgId); await this.levels(orgId, opened.holder.page, false); } finally { await opened.close(); }
     return { almostOut: await this.stock.almostOut(orgId), zeroButInHand: await this.stock.zeroButInHand(orgId), items: await this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' }, select: { item: true, balance: true, fkUnits: true, fkSkus: true, fkListed: true } }) };
   }
@@ -227,7 +227,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
     try {
       input.rounds = (input.rounds ?? 0) + 1;
       if (input.rounds > 6) throw new Error('not finished after 6 browser rounds');
-      opened = await this.bot.openPage('ops-flipkart', orgId);
+      opened = await this.bot.openPage('ops-flipkart', orgId, 'STOCK_UPDATE');
       const page = opened.holder.page, t0 = Date.now();
       const snap = async (step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
       const asks = this.listen(page);

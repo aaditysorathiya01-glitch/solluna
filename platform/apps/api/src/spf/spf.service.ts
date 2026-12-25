@@ -233,7 +233,7 @@ export class SpfService implements OnModuleInit {
 
   private async inBrowser<T>(orgId: string, fn: (page: Page) => Promise<T>): Promise<T> {
     const t0 = Date.now();
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'SPF');
     this.log.log(`spf browser open ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     const page = opened.holder.page;
     page.on('request', (q) => { if (q.url().includes('/napi/graphql') && q.headers()['fk-csrf-token']) this.headers.set(page, pageHeaders(q.headers())); });

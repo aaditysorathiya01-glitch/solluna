@@ -213,7 +213,7 @@ export class LabelAutoService implements OnModuleInit {
     if (reused && Date.now() - reused.since > 10 * 60_000) { this.dropBrowser(run.organizationId); reused = undefined; }
     if (reused) clearTimeout(reused.timer);
     const since = reused?.since ?? Date.now();
-    const opened = reused?.opened ?? await this.bot.openPage('ops-flipkart', run.organizationId);
+    const opened = reused?.opened ?? await this.bot.openPage('ops-flipkart', run.organizationId, 'LABELS');
     const page = opened.holder.page;
     const shot = async (label: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step: label, png: png.toString('base64') }); };
     try {

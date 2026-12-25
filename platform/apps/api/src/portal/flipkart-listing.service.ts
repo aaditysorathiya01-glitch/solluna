@@ -255,7 +255,7 @@ export class FlipkartListingService implements OnModuleInit {
     const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
     const input = run.input as unknown as RunState;
     const sku = input.sku;
-    const opened = await this.bot.openPage('ops-flipkart', run.organizationId, { keepAssets: true });
+    const opened = await this.bot.openPage('ops-flipkart', run.organizationId, 'LISTING_CHECK', { keepAssets: true });
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, run.organizationId);
@@ -407,7 +407,7 @@ export class FlipkartListingService implements OnModuleInit {
     let current: Page | undefined;
     await this.db.portalRun.update({ where: { id }, data: { status: 'RUNNING', error: null } });
     try {
-      const opened = await this.bot.openPage('ops-flipkart', run.organizationId, { keepAssets: true });
+      const opened = await this.bot.openPage('ops-flipkart', run.organizationId, 'NEW_LISTING', { keepAssets: true });
       close = opened.close;
       // Stopped by the owner while it waited for the browser: do nothing.
       if ((await this.db.portalRun.findUnique({ where: { id }, select: { status: true } }))?.status === 'REJECTED') return;
@@ -658,7 +658,7 @@ export class FlipkartListingService implements OnModuleInit {
     let current: Page | undefined;
     try {
       if (!input.draftUrl) throw new Error('No Flipkart draft saved for this run');
-      const opened = await this.bot.openPage('ops-flipkart', run.organizationId, { keepAssets: true });
+      const opened = await this.bot.openPage('ops-flipkart', run.organizationId, 'NEW_LISTING', { keepAssets: true });
       close = opened.close;
       const page = opened.holder.page; current = page;
       await this.bot.flipkartLogin(page, run.organizationId);

@@ -68,7 +68,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     const seen: Seen[] = [];
     const shots: { step: string; png: string }[] = [];
     const reqs = new Map<string, string>();
-    const opened = await this.bot.openPage('ops-flipkart', orgId).catch(async (e: Error) => {
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'ADS').catch(async (e: Error) => {
       const error = `browser did not open: ${e.message.split('\n')[0].slice(0, 300)}`;
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error } }).catch(() => undefined);
       this.log.warn(`[ads-explore] ${run.id} FAILED: ${error}`);

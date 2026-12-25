@@ -70,7 +70,7 @@ export class FlipkartListingFileService implements OnModuleInit {
   private async run(runId: string, orgId: string, check = 0) {
     const shots: Shot[] = [];
     const snap = async (page: Page, step: string) => { const png = await page.screenshot({ type: 'png' }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'STOCK_ITEMS');
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);

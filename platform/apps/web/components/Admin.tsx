@@ -16,7 +16,7 @@ const ROLES = ['SUPER_ADMIN', 'OPERATIONS_MANAGER', 'LISTING_EXECUTIVE', 'ADS_MA
 
 export function AdminConsole({ role }: { role: string }) {
   const superAdmin = role === 'SUPER_ADMIN';
-  const tabs = [['overview', 'Overview'], ['clients', 'Clients'], ['team', 'Team'], ['plans', 'Plans'], ['payments', 'Payments'], ['manager-cost', 'Manager cost'], ['ops-mail', 'Ops mailbox'], ['inquiries', 'Enquiries'], ['announce', 'Announcements'], ...(superAdmin ? [['portal-bot', 'Portal bot'] as const, ['promo', 'Promo codes'] as const, ['audit', 'Audit log'] as const] : [])] as const;
+  const tabs = [['overview', 'Overview'], ['clients', 'Clients'], ['team', 'Team'], ['plans', 'Plans'], ['payments', 'Payments'], ['manager-cost', 'Manager cost'], ['ops-mail', 'Ops mailbox'], ['inquiries', 'Enquiries'], ['announce', 'Announcements'], ...(superAdmin ? [['portal-bot', 'Portal bot'] as const, ['bot-time', 'Bot time'] as const, ['promo', 'Promo codes'] as const, ['audit', 'Audit log'] as const] : [])] as const;
   const [tab, setTab] = useState<string>('overview');
   const [flash, setFlash] = useState<FlashMsg>(null);
   return (
@@ -33,6 +33,7 @@ export function AdminConsole({ role }: { role: string }) {
       {tab === 'ops-mail' && <OpsMailPanel />}
       {tab === 'inquiries' && <InquiriesPanel onFlash={setFlash} />}
       {tab === 'announce' && <AnnouncePanel onFlash={setFlash} />}
+      {tab === 'bot-time' && superAdmin && <BotTimePanel />}
       {tab === 'portal-bot' && superAdmin && <PortalBotPanel onFlash={setFlash} />}
       {tab === 'promo' && superAdmin && <PromoPanel onFlash={setFlash} />}
       {tab === 'audit' && superAdmin && <AuditPanel />}
@@ -374,6 +375,48 @@ function AuditPanel() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+interface TaskTime { task: string; label: string; minutes: number; sessions: number; average: number; longest: number }
+interface BotTime { month: string; since: string | null; minutes: number; sessions: number; cutShort: number; tasks: TaskTime[]; clients: { organizationId: string | null; name: string; minutes: number; sessions: number; tasks: TaskTime[] }[] }
+const mins = (n: number) => (n >= 60 ? `${Math.floor(n / 60)} h ${Math.round(n % 60)} min` : `${n} min`);
+
+/** How long the bots keep a cloud browser open, per task and per client (measured, not estimated). */
+function BotTimePanel() {
+  const [month, setMonth] = useState(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7));
+  const u = useApi<BotTime>(`/admin/portal-bot/time?month=${month}`);
+  const table = (rows: TaskTime[], label: string) => (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[520px] text-sm" aria-label={label}>
+        <thead><tr className="border-b border-ink/10 text-left text-xs uppercase tracking-wider text-ink-3"><th className="p-3">Task</th><th className="text-right">Times</th><th className="text-right">Average</th><th className="text-right">Longest</th><th className="p-3 text-right">Total</th></tr></thead>
+        <tbody>{rows.map((t) => <tr key={t.task} className="border-t border-ink/5"><td className="p-3 font-medium">{t.label}</td><td className="text-right">{t.sessions}</td><td className="text-right">{mins(t.average)}</td><td className="text-right">{mins(t.longest)}</td><td className="p-3 text-right font-semibold">{mins(t.minutes)}</td></tr>)}</tbody>
+      </table>
+    </div>
+  );
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <div><label className="label" htmlFor="bot-month">Month</label><input id="bot-month" type="month" className="input w-auto" value={month} onChange={(e) => setMonth(e.target.value)} /></div>
+        {u.data?.since && <p className="text-sm text-ink-3">Measured since {dt(u.data.since)}</p>}
+      </div>
+      {u.error && <Empty>{u.error}</Empty>}
+      {u.data && !u.data.sessions && <Empty>No bot browser time measured in this month.</Empty>}
+      {u.data && u.data.sessions > 0 && (<>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Kpi label="Browser time this month" value={mins(u.data.minutes)} sub={`${u.data.sessions} browser${u.data.sessions === 1 ? '' : 's'} opened`} />
+          <Kpi label="Longest task" value={u.data.tasks[0].label} sub={mins(u.data.tasks[0].minutes)} />
+          <Kpi label="Cut by a restart" value={u.data.cutShort} sub="Not in the minutes" />
+        </div>
+        <div className="card">{table(u.data.tasks, 'Bot time per task')}</div>
+        {u.data.clients.map((c) => (
+          <details key={c.organizationId ?? 'none'} className="card">
+            <summary className="flex cursor-pointer flex-wrap justify-between gap-2 p-4 text-sm"><span className="font-semibold">{c.name}</span><span>{mins(c.minutes)}</span></summary>
+            {table(c.tasks, `Bot time for ${c.name}`)}
+          </details>
+        ))}
+      </>)}
     </div>
   );
 }

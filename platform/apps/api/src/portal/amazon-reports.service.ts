@@ -125,7 +125,7 @@ export class AmazonReportsService implements OnModuleInit {
     if (row.purpose === 'PL') return this.runPl(row);
     const files = row.files as unknown as FileSpec[];
     const tStart = Date.now();
-    const opened = await this.bot.openPage('ops-amazon', row.organizationId);
+    const opened = await this.bot.openPage('ops-amazon', row.organizationId, 'REPORTS');
     try {
       const page = opened.holder.page;
       await this.bot.amazonLogin(page);
@@ -201,7 +201,7 @@ export class AmazonReportsService implements OnModuleInit {
   private async runPl(row: { id: string; organizationId: string; period: string; files: Prisma.JsonValue; checks: number; createdAt: Date }) {
     const id = row.id;
     const files = row.files as unknown as PlFileSpec[];
-    const opened = await this.bot.openPage('ops-amazon', row.organizationId);
+    const opened = await this.bot.openPage('ops-amazon', row.organizationId, 'REPORTS');
     try {
       const page = opened.holder.page;
       await this.bot.amazonLogin(page);

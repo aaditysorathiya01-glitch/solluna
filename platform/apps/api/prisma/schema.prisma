@@ -1317,6 +1317,18 @@ model PortalRun {
   @@index([status])
 }
 
+/// One cloud browser a bot opened: how long it was open, for which client and task. endedAt null = still open, or cut by a restart.
+model BotSession {
+  id             String    @id @default(cuid())
+  organizationId String?
+  task           String
+  startedAt      DateTime
+  endedAt        DateTime?
+  seconds        Int?
+
+  @@index([startedAt])
+}
+
 /// Flipkart order-level P&L for one month (owner's method, 24 Nov 2026): Orders report + Settlement reports → one line per
 /// order item (lines, compact). Purchase cost and SKU → item mapping are applied when the report is read, so edits show at once.
 model OrdersPl {

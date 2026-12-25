@@ -198,7 +198,7 @@ export class ListingHealthService implements OnModuleInit {
    * = on sale but not buyable. Nothing is clicked or changed.
    */
   private async exact(orgId: string): Promise<{ states: Record<string, number>; read: number; total: number; zeroStock: number; issues: HealthIssue[]; fields: string[]; titles: { sku: string; title: string }[] }> {
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'LISTING_HEALTH');
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);

@@ -138,7 +138,7 @@ export class FlipkartFastListingService implements OnModuleInit {
   private async session(batch: PortalRun): Promise<{ more: boolean; error: string | null }> {
     const orgId = batch.organizationId;
     const b = batch.input as { sourceSku: string; count: number; by: string; dry?: boolean };
-    const opened = await this.bot.openPage('ops-flipkart', orgId, { keepAssets: true });
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'FAST_COPY', { keepAssets: true });
     const page = opened.holder.page;
     const started = Date.now();
     try {
@@ -369,7 +369,7 @@ export class FlipkartFastListingService implements OnModuleInit {
     for (const r of runs) if ((r.input as { fkRequestId?: string } | null)?.fkRequestId) byOrg.set(r.organizationId, [...(byOrg.get(r.organizationId) ?? []), r]);
     for (const [orgId, rs] of byOrg) {
       try {
-        const opened = await this.bot.openPage('ops-flipkart', orgId);
+        const opened = await this.bot.openPage('ops-flipkart', orgId, 'LISTING_CHECK');
         let list: FkDraft[] = [];
         try { await this.bot.flipkartLogin(opened.holder.page, orgId); list = (await this.drafts(opened.holder.page)).list; } finally { await opened.close(); }
         const live: string[] = [];

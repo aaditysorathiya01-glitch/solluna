@@ -684,7 +684,7 @@ export class StockService implements OnModuleInit {
 
   private async run(orgId: string, what: What, slot: string, dry = false, tile = 'pendingToDispatch') {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND_RUN, status: 'RUNNING', input: { what, slot, dry } } });
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'STOCK_CHECK');
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);

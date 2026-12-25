@@ -1789,6 +1789,17 @@ test('manager pipeline: marketplace support — issue, team raises the ticket, d
   assert.equal(r.status, 'DONE', 'done once the ticket is raised'); assert.equal(r.data.ticket_id, 'FK-77881');
 });
 
+test('admin: bot time per client and task, super admin only', async () => {
+  const c = await registerCustomer('Nia'); const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;
+  const s = (task, seconds) => ({ organizationId: orgId, task, startedAt: new Date('2025-03-31T19:00:00Z'), endedAt: seconds ? new Date('2025-03-31T19:09:00Z') : null, seconds });
+  await db.botSession.createMany({ data: [s('LABELS', 300), s('LABELS', 540), s('TICKETS', 60), s('TICKETS', null)] }); // 00:30 on 1 April in India
+  const t = ok(await call('GET', '/admin/portal-bot/time?month=2025-04', { token: S.admin }));
+  assert.deepEqual([t.minutes, t.sessions, t.cutShort, t.tasks.map((x) => [x.label, x.minutes, x.sessions, x.average, x.longest])], [15, 3, 1, [['Daily labels', 14, 2, 7, 9], ['Marketplace tickets', 1, 1, 1, 1]]]);
+  assert.equal(t.clients.length, 1); assert.equal(t.clients[0].organizationId, orgId);
+  assert.equal(ok(await call('GET', '/admin/portal-bot/time?month=2025-03', { token: S.admin })).sessions, 0);
+  assert.equal((await call('GET', '/admin/portal-bot/time', { token: c })).status, 403);
+});
+
 test('returns: "Why returns" counts only this client\'s saved returns, plan-checked', async () => {
   const c = await registerCustomer('Kia'); await pay(c, 'GROWTH');
   const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;

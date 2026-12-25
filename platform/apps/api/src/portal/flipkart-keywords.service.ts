@@ -101,7 +101,7 @@ export class FlipkartKeywordsService implements OnModuleInit {
   /** `detail` (optional) is filled with the full kept list and the dropped brand-only keywords (ads plan, 25 Dec 2026). */
   async run(orgId: string, topic: string, post = true, detail?: { keep?: Debranded[]; dropped?: string[] }): Promise<string[]> {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_KEYWORDS', status: 'RUNNING', input: { topic } } });
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'KEYWORDS');
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);

@@ -136,6 +136,9 @@ export class AdminClientsController {
   @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { const note = typeof body?.note === 'string' ? body.note : undefined; return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.reject(u, id, note) : this.fkMap.reject(u, id, note); }
   @Post('portal-bot/runs/:id/answers') @HttpCode(200) @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER') answerRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { answers?: unknown }) { return this.fkListing.staffAnswer(u, id, body?.answers); }
 
+  /** Bot browser minutes per client and task for a month. */
+  @Get('portal-bot/time') @StaffOnly('SUPER_ADMIN') botTime(@Query('month') month?: string) { return this.bot.botTime(month); }
+
   /** Amazon SP-API connection check with the test seller (super admin). */
   @Post('amazon/test') @HttpCode(200) @StaffOnly('SUPER_ADMIN') amazonTest() { return this.spapi.testConnection(); }
 

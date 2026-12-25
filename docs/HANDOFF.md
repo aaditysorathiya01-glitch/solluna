@@ -27,6 +27,7 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 | Almost out, still on sale | Red dashboard card + one chat message a day | `stock.service.ts` `almostOut`, stock-zero `levels` |
 | Returns & SPF | Returns day by day, barcode scanner, camera, claim bot, result checks | `spf/`, web `Returns.tsx`, `BarcodeScanner.tsx`, `PhotoCamera.tsx` |
 | Why returns | Items that come back most and why, last 30 days, from saved returns; manager tool `return_reasons` | `stock/return-insights.ts`, web `Returns.tsx` `WhyReturns` |
+| Bot time | Admin → Bot time (super admin): measured cloud browser minutes per task and client, one row per browser opened (`BotSession`) from 25 Dec 2026. A new `openPage` call must name its task | `portal/bot-time.ts`, `PortalBotService.botTime` |
 | Flipkart listings | New listing bot, mapping bot, brand approval, fast copies, keyword research | `portal/flipkart-listing*`, `-mapping`, `-brand-approval`, `-fast-listing`, `-keywords` |
 | Tickets | Raise Flipkart tickets, read replies 10 AM / 6 PM, manager checks and replies | `portal/flipkart-ticket.service.ts` |
 | Reports | Flipkart + Amazon P&L (final on the 20th, temporary Flipkart on the 5th at 10 PM), CA files, ads spend match | `reports/`, `portal/flipkart-ads.service.ts` |

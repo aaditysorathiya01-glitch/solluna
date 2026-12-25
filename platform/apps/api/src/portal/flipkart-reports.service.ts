@@ -109,7 +109,7 @@ export class FlipkartReportsService implements OnModuleInit {
   private async run(id: string) {
     const row = await this.db.reportFetch.findUniqueOrThrow({ where: { id } });
     const files = row.files as unknown as FileSpec[];
-    const opened = await this.bot.openPage('ops-flipkart', row.organizationId);
+    const opened = await this.bot.openPage('ops-flipkart', row.organizationId, 'REPORTS');
     try {
       const page = () => opened.holder.page;
       await this.bot.flipkartLogin(page(), row.organizationId);

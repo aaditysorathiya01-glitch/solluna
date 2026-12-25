@@ -4,6 +4,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { z } from 'zod';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
+import { sumBotTime, type BotTask } from './bot-time';
 import { config } from '../common/config';
 import { parse } from '../common/zod';
 import { OpsMailService } from '../ops-mail/ops-mail.service';
@@ -138,13 +139,16 @@ export class PortalBotService {
    * on its own seller account, so no switching between clients), its jobs run one at a time (a per-client queue), and
    * different clients run in parallel up to BOT_MAX_SESSIONS browsers at once. No orgId (admin probes): the shared ops profile.
    */
-  async openPage(profile: 'ops-flipkart' | 'ops-amazon', orgId?: string, opts: { keepAssets?: boolean } = {}) {
+  async openPage(profile: 'ops-flipkart' | 'ops-amazon', orgId: string | undefined, task: BotTask, opts: { keepAssets?: boolean } = {}) {
     if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
     const key = orgId ? `${profile}:${orgId}` : profile;
     const releaseLocks = await this.acquire(key);
+    const startedAt = new Date();
     let session: { connectUrl: string; release: () => Promise<void> };
     try { session = await this.startSession(key); } catch (e) { releaseLocks(); throw e; }
     const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 }).catch(async (e) => { await session.release(); releaseLocks(); throw e; });
+    // Bot time (Admin → Bot time): never allowed to stop a job, so errors are ignored.
+    const timed = this.db.botSession.create({ data: { organizationId: orgId ?? null, task, startedAt }, select: { id: true } }).catch(() => null);
     const ctx = browser.contexts()[0];
     // Speed (owner, 21 Dec 2026): pictures, fonts and videos are not loaded; the bot reads text and clicks buttons.
     // Login / captcha hosts always load in full. BOT_BLOCK_ASSETS=off turns it off; jobs that look at images opt out.
@@ -167,8 +171,27 @@ export class PortalBotService {
       await browser.close().catch(() => undefined);
       await session.release();
       releaseLocks();
+      const t = await timed, endedAt = new Date();
+      if (t) await this.db.botSession.update({ where: { id: t.id }, data: { endedAt, seconds: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000) } }).catch(() => undefined);
     };
     return { holder, close };
+  }
+
+  /** Bot browser time of one IST month per client and task (OPEN_DISCUSSIONS §9.3). */
+  async botTime(month?: string) {
+    const m = month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7);
+    const [y, mo] = m.split('-').map(Number);
+    const at = (k: number) => new Date(Date.UTC(y, k, 1) - 330 * 60_000);
+    const range = { gte: at(mo - 1), lt: at(mo) };
+    const [rows, cut, first] = await Promise.all([
+      this.db.botSession.groupBy({ by: ['organizationId', 'task'], where: { startedAt: range, endedAt: { not: null } }, _sum: { seconds: true }, _max: { seconds: true }, _count: { _all: true } }),
+      // Never closed: the server restarted while the browser was open. Its minutes are not known, so they are only counted.
+      this.db.botSession.count({ where: { startedAt: { ...range, lt: new Date(Math.min(range.lt.getTime(), Date.now() - 30 * 60_000)) }, endedAt: null } }),
+      this.db.botSession.findFirst({ orderBy: { startedAt: 'asc' }, select: { startedAt: true } }),
+    ]);
+    const ids = [...new Set(rows.flatMap((r) => (r.organizationId ? [r.organizationId] : [])))];
+    const orgs = new Map((await this.db.organization.findMany({ where: { id: { in: ids } }, select: { id: true, legalName: true, brandName: true } })).map((o) => [o.id, o.brandName ?? o.legalName]));
+    return { month: m, since: first?.startedAt ?? null, ...sumBotTime(rows.map((r) => ({ organizationId: r.organizationId, task: r.task, seconds: r._sum.seconds ?? 0, longest: r._max.seconds ?? 0, sessions: r._count._all })), (id) => orgs.get(id) ?? id), cutShort: cut };
   }
 
   // Per-client queue + global browser cap. A job waits for the same client's previous job, then for a free browser slot.

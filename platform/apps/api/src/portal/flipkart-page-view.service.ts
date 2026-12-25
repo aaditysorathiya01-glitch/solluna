@@ -22,7 +22,7 @@ export class FlipkartPageViewService implements OnModuleInit {
     if (!p) return `Unknown page. Use one of: ${FLIPKART_PAGES.filter((x) => x.open).map((x) => x.key).join(', ')}`;
     if (!p.open || isBlocked(p.url)) return `${p.menu} → ${p.name} is a payments / bank / wallet / loans page. The bot never opens it; the owner checks it by hand.`;
     if (!this.bot.configured) return 'The portal bot is not set up on this server.';
-    const opened = await this.bot.openPage('ops-flipkart', orgId);
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'PAGE_READ');
     const page = opened.holder.page;
     try {
       await this.bot.flipkartLogin(page, orgId);
