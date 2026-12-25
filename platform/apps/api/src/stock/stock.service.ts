@@ -392,6 +392,9 @@ export class StockService implements OnModuleInit {
   }
 
   /** Units kept by customers per month and item: average of the latest two P&L months (final, else temporary). Kept in memory until a month or a mapping changes. */
+  /** Units sold per month per item (latest two P&L months), for other services (ads plan, 25 Dec 2026). */
+  async monthlyPace(orgId: string) { return (await this.pace(orgId)).monthly; }
+
   private async pace(orgId: string): Promise<{ periods: string[]; monthly: Map<string, number> }> {
     const [rows, names] = await Promise.all([
       this.db.ordersPl.findMany({ where: { organizationId: orgId, status: 'DONE' }, orderBy: { createdAt: 'desc' }, select: { id: true, marketplace: true, periodMonth: true } }),

@@ -84,6 +84,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['item'], properties: { item: { type: 'string', description: 'Item name as in the Stock tab, e.g. 500ML or 1L' } } },
   },
   {
+    name: 'plan_flipkart_ads', strict: true,
+    description: 'The client wants Flipkart ads and gives a total budget ("5000 ka ads chalao"). Call it with that budget (and the product only if they named one). Do not ask for days, keywords or products: SOLLUNA decides them. It starts the plan; tell the client the SOLLUNA team is preparing the campaign plan and will confirm before anything goes live. Nothing is spent yet.',
+    input_schema: { type: 'object', additionalProperties: false, required: ['budget_inr', 'item'], properties: { budget_inr: { type: 'number', description: 'Total ad budget in rupees' }, item: { type: 'string', description: 'Product the client named, or ""' } } },
+  },
+  {
     name: 'ads_check', strict: true,
     description: 'The client asks how their Flipkart ads are doing, about ad spend, ROI, or a campaign that is not running or not selling. Returns the latest daily read of Flipkart Campaign Manager (each campaign as Flipkart shows it, and campaigns that need a look). Give the facts briefly; budget, bid or pause changes need their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },

@@ -98,7 +98,8 @@ export class FlipkartKeywordsService implements OnModuleInit {
     });
   }
 
-  async run(orgId: string, topic: string, post = true): Promise<string[]> {
+  /** `detail` (optional) is filled with the full kept list and the dropped brand-only keywords (ads plan, 25 Dec 2026). */
+  async run(orgId: string, topic: string, post = true, detail?: { keep?: Debranded[]; dropped?: string[] }): Promise<string[]> {
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_KEYWORDS', status: 'RUNNING', input: { topic } } });
     const opened = await this.bot.openPage('ops-flipkart', orgId);
     const page = opened.holder.page;
@@ -110,6 +111,7 @@ export class FlipkartKeywordsService implements OnModuleInit {
       const ourBrand = org?.brandName?.trim() || null;
       const marks = raw.length ? await splitBrands(raw.map((x) => x.query), ourBrand) : new Map();
       const { list: keep, dropped } = debrand(raw, marks, ourBrand);
+      if (detail) { detail.keep = keep; detail.dropped = dropped; }
       const pct = (n: number | null) => (n === null ? '' : `${n > 0 ? '+' : ''}${n}%`);
       const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : String(n));
       const insp = (d: Debranded) => d.inspiredBy.map((x) => `${x.query} (${k(x.volume)})`).join(', ');

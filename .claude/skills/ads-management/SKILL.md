@@ -9,6 +9,7 @@ description: Plan, monitor, optimize, and report authorized Amazon India and Fli
 - **What runs:** every day at 8 PM IST, for each Growth / Premium client with a Flipkart account, the bot opens Seller Hub → Ads → Campaign Manager **read only** (nothing clicked). Haiku copies one row per campaign exactly as shown (status, budget, spend, sales, ROI, orders, clicks, period); nothing is computed. Saved as a `PortalRun` of kind `FLIPKART_ADS_HEALTH`. Code: `platform/apps/api/src/portal/ads-health.service.ts`. `ADS_CHECK=off` stops it.
 - **Flags (numbers only):** spend with zero sales or zero orders; a campaign paused / stopped / out of budget. No ROI cut-off yet: that threshold is the owner's decision. New flags go to the owner's private chat.
 - **Where:** client → Reports → **Ads check** button; staff → Clients → Dashboard → **Ads check** (with **Read now**, runs in the background). Manager tool `ads_check` (client chat: latest read; owner chat: `refresh=true` reads again).
+- **Campaign from a budget (owner, 25 Dec 2026):** the client gives only a budget; the bot plans products, days, daily budget and include / negative keywords (tool `plan_flipkart_ads`). Plan only; launching is not built yet. Steps, defaults and what the owner must show: `references/flipkart-campaign-plan.md`.
 - **Limits:** only what Campaign Manager shows on first load (its default period and visible rows). Budget, bid, pause or new-campaign changes stay approval-gated (§10, §15) and are never done by this check.
 
 ## 1. Role
