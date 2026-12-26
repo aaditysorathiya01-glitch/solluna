@@ -24,14 +24,18 @@ export const PLAN_KIND = 'FLIPKART_ADS_PLAN';
 const MAX_DAYS = 365, MAX_PRODUCTS = 3;
 const MIN_STOCK_DAYS = 15;        // stock a product must have: the campaign's days, at most this many
 const MIN_DAILY = Number(process.env.ADS_MIN_DAILY_INR ?? 300); // Flipkart's daily minimum per the owner (25 Dec 2026)
+const GST = 1.18;                 // Flipkart: "The campaign budget is exclusive of tax" (create form, 25 Dec 2026)
 const MAX_INCLUDE = 25, MAX_NEGATIVE = 25;
 
 export interface PlanProduct { item: string; monthly: number; stockDays: number | null; budget: number; daily: number; topic: string; include: string[]; negative: string[]; breakEvenRoi: number | null; roiEstimated: boolean }
 export interface AdsPlan { budget: number; days: number; daily: number; products: PlanProduct[]; notes: string[]; from: 'CLIENT' | 'OWNER'; by: string | null; approvalId: string | null }
 
-/** Daily budget for the days the client chose; null when it is under Flipkart's daily minimum. */
+/** What goes into Flipkart's budget box: the client's total holds the 18% GST too, so nothing is ever spent above it. */
+export const beforeTax = (total: number) => Math.floor(total / GST + 1e-6);
+
+/** Daily budget (before GST) for the days the client chose; null when it is under Flipkart's daily minimum. */
 export function planDays(budget: number, days: number, minDaily = MIN_DAILY): { days: number; daily: number } | null {
-  const daily = Math.floor(budget / days);
+  const daily = Math.floor(beforeTax(budget) / days);
   return daily < minDaily ? null : { days, daily };
 }
 
@@ -71,15 +75,15 @@ export class FlipkartAdsPlanService implements OnModuleInit {
     if (days > MAX_DAYS) throw new BadRequestException(`${days} days is too long; at most ${MAX_DAYS} days`);
     const d = planDays(budget, days);
     if (!d) {
-      const most = Math.floor(budget / MIN_DAILY);
-      throw new BadRequestException(`Flipkart needs at least ₹${MIN_DAILY} a day: ${days} days need ₹${MIN_DAILY * days}${most >= 1 ? `, or ₹${budget} runs for at most ${most} day${most > 1 ? 's' : ''}` : ''}. Ask the client which one they want`);
+      const most = Math.floor(beforeTax(budget) / MIN_DAILY);
+      throw new BadRequestException(`Flipkart needs at least ₹${MIN_DAILY} a day plus 18% GST: ${days} days need ₹${Math.ceil(MIN_DAILY * days * GST)} in all${most >= 1 ? `, or ₹${budget} runs for at most ${most} day${most > 1 ? 's' : ''}` : ''}. Ask the client which one they want`);
     }
     if (!this.bot.configured) throw new BadRequestException('The portal bot is not set up on this server');
     if (this.running.has(orgId)) return 'An ad plan for this client is already being made.';
     this.running.add(orgId); // before the approval is saved: two messages at once never make two
     const approvalId = from === 'CLIENT' ? await this.approve(orgId, budget, days, item).catch((e) => { this.running.delete(orgId); throw e; }) : null;
     void this.plan(orgId, budget, days, item, from, approvalId).catch((e) => this.log.warn(`ads plan ${orgId}: ${(e as Error).message}`)).finally(() => this.running.delete(orgId));
-    return `Started the Flipkart ad plan for ₹${budget}: ${d.days} days at about ₹${d.daily} a day. Products, budget per product and keywords (include + negative) come in the owner's chat in about 5-15 minutes. Nothing is created on Flipkart yet.`;
+    return `Started the Flipkart ad plan for ₹${budget}: ${d.days} days at about ₹${d.daily} a day before 18% GST (GST is inside the ₹${budget}). Products, budget per product and keywords (include + negative) come in the owner's chat in about 5-15 minutes. Nothing is created on Flipkart yet.`;
   }
 
   /**
@@ -132,7 +136,7 @@ export class FlipkartAdsPlanService implements OnModuleInit {
         if (c.stockDays !== null && c.stockDays < days) notes.push(`${c.item}: stock lasts about ${Math.round(c.stockDays)} days at the normal sale, the ads run ${days}; ads make it run out sooner.`);
         if (asked && roiOf(c.item)?.loss) notes.push(`${c.item} made no profit even before ads in the last P&L: every ad rupee is a loss until its price or cost changes.`);
       }
-      const split = splitBudget(cands, budget, d.days);
+      const split = splitBudget(cands, beforeTax(budget), d.days);
       const products: PlanProduct[] = [];
       for (const c of split) {
         const topic = await this.topic(orgId, c.item);
@@ -158,7 +162,7 @@ export class FlipkartAdsPlanService implements OnModuleInit {
       `  Include (${x.include.length}): ${x.include.join(', ') || '—'}`,
       `  Negative (${x.negative.length}): ${x.negative.join(', ') || '—'}`,
     ].join('\n'));
-    return [`Flipkart ad plan (${p.from === 'CLIENT' ? 'client' : 'owner'} budget ₹${p.budget}): ${p.days} days, about ₹${p.daily}/day in all.`, ...lines, ...p.notes.map((n) => `Note: ${n}`),
+    return [`Flipkart ad plan (${p.from === 'CLIENT' ? 'client' : 'owner'} budget ₹${p.budget}): ${p.days} days. In Flipkart's budget box: ₹${beforeTax(p.budget)} (₹${p.daily}/day) before 18% GST, so the total with GST stays within ₹${p.budget}.`, ...lines, ...p.notes.map((n) => `Note: ${n}`),
       p.approvalId ? `The client's budget message is the approval: at most ₹${p.budget} in all, for ${p.days} days.` : 'Budget given by the owner; no client approval is recorded for it.',
       'Nothing is created on Flipkart yet: the campaign launch step is not built.'].join('\n');
   }

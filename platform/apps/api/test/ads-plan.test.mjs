@@ -5,14 +5,15 @@ import { createRequire } from 'node:module';
 process.env.JWT_SECRET ??= 'test-only-not-a-secret-test-only-not-a-secret';
 const require = createRequire(import.meta.url);
 require('reflect-metadata');
-const { planDays, splitBudget } = require('../dist/apps/api/src/portal/flipkart-ads-plan.service.js');
+const { planDays, splitBudget, beforeTax } = require('../dist/apps/api/src/portal/flipkart-ads-plan.service.js');
 const { OrdersPlService } = require('../dist/apps/api/src/reports/orders-pl.service.js');
 
 test('the days the client chose are kept; under ₹300 a day is refused', () => {
-  assert.deepEqual(planDays(5000, 7), { days: 7, daily: 714 });
-  assert.deepEqual(planDays(27000, 90), { days: 90, daily: 300 });
-  assert.deepEqual(planDays(300, 1), { days: 1, daily: 300 });
-  assert.equal(planDays(2000, 7), null);
+  assert.deepEqual(planDays(5000, 7), { days: 7, daily: 605 });
+  assert.deepEqual(planDays(31860, 90), { days: 90, daily: 300 });
+  assert.deepEqual(planDays(354, 1), { days: 1, daily: 300 });
+  assert.deepEqual(planDays(2478, 7), { days: 7, daily: 300 });
+  assert.equal(planDays(2477, 7), null);
 });
 
 test('the split never goes above the budget and every product gets ₹300 a day', () => {
@@ -41,4 +42,16 @@ test('no ads bot may click money words: wallet top-up, Pay Later, credit (owner)
   const { ADS_MONEY } = require('../dist/apps/api/src/portal/flipkart-ads-explore.service.js');
   for (const t of ['Pay Later', 'Paylater', 'Enable Pay-Later', 'Advertise Now, Pay Later', 'Add Money', 'Add funds', 'Top up', 'Recharge', 'Ad Credit Bonus Plan', 'For Your Wallet']) assert.ok(ADS_MONEY.test(t), t);
   for (const t of ['PLA', 'Smart ROI', 'Daily Budget', 'Next', 'Keywords', 'Add products']) assert.ok(!ADS_MONEY.test(t), t);
+});
+
+test('GST is inside the client budget: box amount + 18% never goes above it', () => {
+  for (const b of [354, 2478, 5000, 9999, 31860]) assert.ok(beforeTax(b) * 1.18 <= b + 0.01, String(b));
+});
+
+test('the learning bot stops every saving request of Flipkart Ads and lets reads pass', () => {
+  const { isAdsWrite } = require('../dist/apps/api/src/portal/flipkart-ads-explore.service.js');
+  const api = 'https://seller.flipkart.com/fed-ads/api';
+  assert.ok(isAdsWrite(api, JSON.stringify({ operationName: 'X', variables: {}, query: 'mutation X($a: Int) { x(a: $a) }' })));
+  assert.ok(isAdsWrite(api, JSON.stringify([{ query: 'mutation {\n  x }' }])));
+  assert.ok(!isAdsWrite(api, JSON.stringify({ operationName: 'getListings', query: 'query getListings($d: Z!) { getListings(data: $d) { totalCount } }' })));
 });

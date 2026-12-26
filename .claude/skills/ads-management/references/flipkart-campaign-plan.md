@@ -7,7 +7,7 @@ Code: `platform/apps/api/src/portal/flipkart-ads-plan.service.ts` (PortalRun kin
 
 1. **Trigger:** client tells the manager a budget ("5000 ka ads chalao") and, when asked, the days → client tool `plan_flipkart_ads`; or the owner in the private chat → owner tool `plan_flipkart_ads` (`budget_inr`, `days`, optional `item`). Plan check: Growth / Premium (`ADS_MANAGEMENT`).
 2. **Products:** the product the client named; otherwise up to 3 best sellers (units per month from the latest two P&L months) that made a profit before ads in the last Flipkart P&L and have stock for the campaign (at most 15 days are required; a longer campaign gets a note). Items left out are named in the plan.
-3. **Days and daily budget:** the client's days; daily = budget ÷ days, at least ₹300. Below that nothing starts: Kabir tells the client what those days would cost, or how many days the budget covers.
+3. **Days and daily budget:** the client's days; daily = budget before GST ÷ days, at least ₹300. Flipkart's budget box is without tax, so the client's total is divided by 1.18 first: the total with GST never goes above what the client said (7 days need at least ₹2,478). Below that nothing starts: Kabir tells the client what those days would cost, or how many days the budget covers.
 4. **Budget per product:** by share of units sold; a product whose share is under the daily minimum is dropped and the rest share the budget.
 5. **Keywords per product:** a shopper's search phrase is made from the item, its SKUs and product names; Flipkart Search Trends research runs on it (keyword research skill: 1,000+ weekly searches, other brands turned generic). From that list:
    - **Include:** up to 25 that a buyer of exactly this product types, highest searches first.
@@ -48,7 +48,17 @@ This session has no Seller Hub login (credentials live only on the server), so a
   - **PCA:** by user intent, on Search, Browse, Homepage and Product Page; pays per click (CPC); allows branding.
   - **PCA Spotlight:** guaranteed top slot on Search; pays per 1,000 views (vCPM), for selected keywords.
   - Below them "Campaign Recommendations": single-click campaigns made by Flipkart.
-- **Not seen yet: the forms behind the cards.** The bot now clicks the cards; its next run after a deploy reads each form. Unknown until then: the fields and which are required, where products, budget, dates, keywords and negative keywords go, how payment (wallet / Pay Later) is shown, and the last button.
+- **PLA form** (`…/ads/campaigns/seller-pla/create`, "New PLA Campaign", third run 25 Dec 2026), 3 steps: **1 Campaign Details → 2 Adgroup Details → 3 Review**. Buttons on step 1: Discard Campaign, Continue. Step 1:
+  | Box | What it is |
+  |---|---|
+  | Campaign Name (`campaignName`) | free text |
+  | Campaign Type (`costModel`) | **CPC (Cost Per Click)** or **SmartROI** |
+  | Campaign Duration | from, to, or **No End Date** (`budgetEnds`) |
+  | Budget | **Campaign Budget Limit** (total for the campaign, min ₹300) or **Daily Budget Limit**; "The campaign budget is **exclusive of tax**" |
+  | Add Budget Rule | optional, new |
+  | Choose Products | list of the seller's listings with SKU ID, Quality Score, Selling Price, Stock, Views, Clicks, Units, CTR, CVR; search by SKU ID, filters Category / Date Added, one checkbox per listing (named by listing ID, `LST…`), Include Variants, Upload Listing IDs, Use Template |
+- **PCA and PCA Spotlight** answered "Unable to fetch Campaign details" on this account; PLA is the type to build.
+- **Not seen yet:** step 2 (ad group: bids, keywords, negative keywords) and step 3 (Review, payment, last button). The next run fills step 1 with throw-away values to open them; every saving request to Flipkart Ads is stopped inside the bot's browser (`isAdsWrite`), so nothing can be created, and the last button is never pressed.
 
 ## Not built: launching the campaign
 Creating the campaign on Flipkart spends the client's money and changes their account, so it is built on a separate `feature/` branch and deployed only with the owner's yes. The Campaign Manager create steps are **not known** and are never guessed.

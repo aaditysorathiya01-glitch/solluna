@@ -21,10 +21,14 @@ import { FLIPKART_PAGES } from './flipkart-map';
 export const EXPLORE_KIND = 'FLIPKART_ADS_EXPLORE';
 // Owner, 25 Dec 2026: the bot never adds money to the ads wallet and never turns on Pay Later. Every ads bot uses this list.
 export const ADS_MONEY = /pay[\s-]*later|pay[\s-]*after|\bcredit\b|wallet|recharge|top[\s-]*up|add\s+(money|funds|balance)/i;
-const BLOCK = /\b(create|creating|launch|launching|submit|publish|save|confirm|pay|payment|add money|recharge|top ?-?up|wallet|delete|remove|pause|resume|stop|start|activate|deactivate|archive|apply|buy|place|send|accept|redeem|withdraw|update|edit|duplicate|copy|clone|enable|disable|opt[ -]?in|opt[ -]?out|go live|finish|done|agree|request|download|upload|logout|log out|yes|ok|okay|proceed|claim|avail|subscribe|book|register|allow)\b/i;
+const BLOCK = /\b(create|creating|launch|launching|submit|publish|save|confirm|pay|payment|add money|recharge|top ?-?up|wallet|delete|remove|pause|resume|stop|start|activate|deactivate|archive|discard|apply|buy|place|send|accept|redeem|withdraw|update|edit|duplicate|copy|clone|enable|disable|opt[ -]?in|opt[ -]?out|go live|finish|done|agree|request|download|upload|logout|log out|yes|ok|okay|proceed|claim|avail|subscribe|book|register|allow)\b/i;
 const OPEN_FORM = /^\s*(\+\s*)?(create|new|add)\s+(a\s+)?(new\s+)?campaigns?\s*$/i; // Flipkart's button reads "Create Campaigns" (learned 25 Dec 2026)
 const NEXT = /^\s*(next|continue)\s*(→|>)?\s*$/i;
-const istHour = () => new Date(Date.now() + 330 * 60_000).getUTCHours();
+/** IST minutes of the day between the daily runs (profile check, labels, stock, SPF). */
+const QUIET: [number, number][] = [[9 * 60 + 15, 9 * 60 + 45], [11 * 60 + 50, 12 * 60 + 40], [14 * 60, 15 * 60 + 40], [16 * 60 + 25, 17 * 60 + 40]];
+const quietNow = () => { const d = new Date(Date.now() + 330 * 60_000), m = d.getUTCHours() * 60 + d.getUTCMinutes(); return QUIET.some(([a, b]) => m >= a && m <= b); };
+/** A request that would save something on Flipkart Ads (a GraphQL mutation). The learning bot never lets one leave the browser. */
+export const isAdsWrite = (url: string, body: string | null) => /\/fed-ads\//i.test(url) && /"query"\s*:\s*"\s*mutation\b|\bmutation\s+\w+\s*[({]/i.test(body ?? '');
 
 interface Field { tag: string; type: string; name: string; label: string; placeholder: string; required: boolean; options: string[] }
 interface Seen { step: string; url: string; text: string; clickables: string[]; fields?: Field[] }
@@ -42,17 +46,15 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       return 'Started: the bot is learning the Flipkart Ads section (all pages, tabs and the create-campaign form, no final button pressed). The summary comes in this chat in about 10-15 minutes.';
     });
     if (process.env.ADS_EXPLORE === 'off') return;
-    // Once after a deploy, only in the quiet afternoon slot (no label run), and only if not learned in the last 7 days.
+    // Once after a deploy, only between the daily bot runs, and only if not learned in the last 7 days.
     setTimeout(() => { this.auto().catch((e) => this.log.warn(`explore auto: ${(e as Error).message}`)); }, 60_000).unref();
   }
 
   private async auto() {
-    // Owner, 25 Dec 2026: learn now, without waiting for the afternoon slot (that day only).
-    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10) === '2026-12-25';
-    if (!this.bot.configured || (!today && (istHour() < 14 || istHour() >= 16))) return;
-    // Learned = a run in the last 7 days that got inside the PLA form; a run in the last 30 minutes is not repeated either.
+    if (!this.bot.configured || !quietNow()) return;
+    // Learned = a run in the last 7 days that reached the last step of the PLA form; a run in the last 30 minutes is not repeated either.
     const recent = await this.db.portalRun.findMany({ where: { kind: EXPLORE_KIND, createdAt: { gt: new Date(Date.now() - 7 * 86_400_000) } }, select: { status: true, createdAt: true, input: true } });
-    if (recent.some((r) => r.createdAt.getTime() > Date.now() - 30 * 60_000 || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('PLA form'))))) return;
+    if (recent.some((r) => r.createdAt.getTime() > Date.now() - 30 * 60_000 || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('PLA step 3'))))) return;
     const orgs = await this.db.organization.findMany({ where: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } }, marketplaceAccounts: { some: { marketplace: 'FLIPKART' } } }, select: { id: true } });
     for (const o of orgs) if (this.ent.check(await this.ent.context(o.id), 'ADS_MANAGEMENT').allowed) return this.explore(o.id, 'auto after deploy');
   }
@@ -116,6 +118,14 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     };
     try {
       await this.bot.flipkartLogin(page, orgId);
+      // Nothing can be created: every saving request is noted and stopped before it leaves the browser.
+      await page.route(/\/fed-ads\//, (route) => {
+        const q = route.request(), body = q.postData();
+        if (!isAdsWrite(q.url(), body)) return route.fallback();
+        const k = `STOPPED ${/"operationName":"(\w+)"/.exec(body ?? '')?.[1] ?? q.url().slice(-60)}`;
+        if (!reqs.has(k)) reqs.set(k, (body ?? '').slice(0, 4000));
+        return route.abort();
+      });
       // The other Ads pages are read once; later runs go straight to the create form.
       const known = await this.db.portalRun.count({ where: { kind: EXPLORE_KIND, status: 'DONE' } });
       const adsPages = FLIPKART_PAGES.filter((p) => p.menu === 'Ads' && p.open && !isBlocked(p.url) && (!known || p.key === 'ads_campaigns'));
@@ -130,8 +140,8 @@ export class FlipkartAdsExploreService implements OnModuleInit {
           const entry = s.clickables.find((c) => OPEN_FORM.test(c));
           if (entry && await safeClick(entry, true)) {
             await snap(`Create-campaign form (opened with "${entry}")`, true, true);
-            // The type cards are not buttons (learned 25 Dec 2026): PLA, PCA and PCA Spotlight, each opened on its own.
-            for (const [type, card] of [['PLA', 'Product Listing Ads'], ['PCA', 'PCA'], ['PCA Spotlight', 'PCA Spotlight']] as const) await this.typeForm(page, type, card, entry, p.url, safeClick, snap);
+            // PLA only: PCA and PCA Spotlight answered "Unable to fetch Campaign details" on 25 Dec 2026.
+            await this.plaSteps(page, entry, p.url, safeClick, snap);
           }
         }
       }
@@ -159,38 +169,52 @@ export class FlipkartAdsExploreService implements OnModuleInit {
   }
 
   /**
-   * One campaign type: opens the create drawer again, clicks the type's card, reads the form, tries the form's own options
-   * (choosing is not saving) and presses Next at most twice with nothing filled, to see what each step requires.
+   * The PLA form, step by step (Campaign Details → Adgroup Details → Review; step 1 learned 25 Dec 2026). Step 1 is filled with
+   * throw-away values (₹300, one product in stock) only to open steps 2 and 3; saving requests are stopped in the browser and
+   * the button of the last step is never pressed. The form is left by closing the browser.
    */
-  private async typeForm(page: Page, type: string, card: string, entry: string, listUrl: string, safeClick: (t: string, open?: boolean) => Promise<boolean>, snap: (step: string, withFields?: boolean, shot?: boolean) => Promise<Seen>) {
-    await page.goto('about:blank').catch(() => undefined);
-    await page.goto(listUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    await page.waitForTimeout(6000);
-    if (!(await safeClick(entry, true))) return;
-    const drawer = await snap(`${type}: type choice`);
-    if (!(await safeClick(card))) { this.log.warn(`[ads-explore] ${type}: card "${card}" not clickable`); return; }
+  private async plaSteps(page: Page, entry: string, listUrl: string, safeClick: (t: string, open?: boolean) => Promise<boolean>, snap: (step: string, withFields?: boolean, shot?: boolean) => Promise<Seen>) {
+    if (!(await safeClick('Product Listing Ads'))) throw new Error('the PLA card could not be opened');
+    await page.waitForURL(/seller-pla\/create/, { timeout: 30_000 });
+    await page.locator('input[name=campaignName]').waitFor({ timeout: 30_000 });
     await page.waitForTimeout(5000);
-    const form = await snap(`${type} form`, true, true);
-    if (form.text === drawer.text) { form.step = `${type}: card did not open`; return; }
-    const skip = new Set([...drawer.clickables, 'Close', 'Fix Stock', 'Back', 'Cancel']);
-    const at = page.url();
-    const tried = new Set<string>();
-    const options = async (from: Seen, where: string, max: number) => {
-      for (const o of from.clickables.filter((c) => !BLOCK.test(c) && !ADS_MONEY.test(c) && !NEXT.test(c) && !skip.has(c) && !tried.has(c)).slice(0, max)) {
-        if (!page.url().includes('#dashboard/ads')) return; // an option led out of the Ads section
-        tried.add(o);
-        if (await safeClick(o)) await snap(`${where}: option "${o}"`, true);
+    await snap('PLA step 1', true, true);
+    const model = (label: string) => page.locator('label').filter({ hasText: new RegExp(`^\\s*${label}`, 'i') }).first();
+    // Smart ROI is only looked at; the campaign the plan needs (keywords) is CPC.
+    await model('SmartROI').click({ timeout: 8000 }).catch(() => undefined); await page.waitForTimeout(2000); await snap('PLA step 1: SmartROI chosen', true);
+    await model('CPC').click({ timeout: 8000 }).catch(() => undefined); await page.waitForTimeout(1500);
+    await safeClick('Daily Budget Limit'); await snap('PLA step 1: Daily Budget Limit chosen', true);
+    await page.locator('input[name=campaignName]').fill('draft not to be launched');
+    await page.locator('input[name=campaignBudget]').first().fill('300');
+    const ends = page.locator('input[name=budgetEnds]').first();
+    if (!(await ends.isChecked().catch(() => false))) await safeClick('No End Date');
+    // The first product row that is not out of stock.
+    const picked = await page.evaluate(() => {
+      for (const box of Array.from(document.querySelectorAll<HTMLInputElement>('input[type=checkbox][name^="LST"]'))) {
+        let row: HTMLElement | null = box;
+        while (row?.parentElement && row.parentElement.querySelectorAll('input[type=checkbox][name^="LST"]').length === 1) row = row.parentElement;
+        if (row && !/no stock/i.test(row.innerText)) { (box.closest('label') ?? box).click(); return true; }
       }
-    };
-    if (type === 'PCA Spotlight') return; // guaranteed-slot brand ads: the first screen is enough for now
-    await options(form, `${type} form`, 10);
-    if (page.url() !== at) return;
-    for (let i = 1; i <= 2; i++) {
-      const before = await snap(`${type} form before Next ${i}`, true);
-      const next = before.clickables.find((c) => NEXT.test(c));
-      if (!next || !(await safeClick(next))) return;
-      const after = await snap(`${type} form after Next ${i} (nothing filled)`, true, true);
-      if (after.text !== before.text) await options(after, `${type} step after Next ${i}`, 6);
+      return false;
+    });
+    await page.waitForTimeout(2000);
+    let before = await snap(`PLA step 1 filled${picked ? '' : ' (no product in stock found)'}`, true, true);
+    const tried = new Set<string>();
+    for (const n of [2, 3]) {
+      if (!(await safeClick('Continue'))) return;
+      await page.waitForTimeout(6000);
+      const now = await snap(`PLA after Continue to step ${n}`, true, true);
+      if (now.text === before.text) return; // Flipkart kept us on the same step
+      before = now;
+      if (n === 3 || !/ad ?group|bid|keyword|placement/i.test(now.text)) { if (n === 3) await snap('PLA step 3 (last; its button is not pressed)', true, true); return; }
+      now.step = 'PLA step 2';
+      const skip = /^(campaigns?|close|back|cancel|discard.*|previous|fix stock|rate card|fsn|lid|new customer|profit and loss report|key listings.*|gmv .*|\d+)$/i;
+      for (const o of now.clickables.filter((c) => !BLOCK.test(c) && !ADS_MONEY.test(c) && !NEXT.test(c) && !skip.test(c)).slice(0, 14)) {
+        if (tried.has(o) || !page.url().includes('/create')) continue;
+        tried.add(o);
+        if (await safeClick(o)) await snap(`PLA step 2: "${o}"`, true, true);
+      }
+      if (!page.url().includes('/create')) return;
     }
   }
 }
