@@ -25,7 +25,7 @@ const BLOCK = /\b(create|creating|launch|launching|submit|publish|save|confirm|p
 const OPEN_FORM = /^\s*(\+\s*)?(create|new|add)\s+(a\s+)?(new\s+)?campaigns?\s*$/i; // Flipkart's button reads "Create Campaigns" (learned 25 Dec 2026)
 const NEXT = /^\s*(next|continue)\s*(→|>)?\s*$/i;
 /** IST minutes of the day between the daily runs (profile check, labels, stock, SPF). */
-const QUIET: [number, number][] = [[9 * 60 + 15, 9 * 60 + 45], [11 * 60 + 50, 12 * 60 + 40], [14 * 60, 15 * 60 + 40], [16 * 60 + 25, 17 * 60 + 40]];
+const QUIET: [number, number][] = [[7 * 60, 8 * 60 + 2], [9 * 60 + 15, 9 * 60 + 45], [11 * 60 + 50, 12 * 60 + 40], [14 * 60, 15 * 60 + 40], [16 * 60 + 25, 17 * 60 + 40]];
 const quietNow = () => { const d = new Date(Date.now() + 330 * 60_000), m = d.getUTCHours() * 60 + d.getUTCMinutes(); return QUIET.some(([a, b]) => m >= a && m <= b); };
 /** A request that would save something on Flipkart Ads (a GraphQL mutation). The learning bot never lets one leave the browser. */
 export const isAdsWrite = (url: string, body: string | null) => /\/fed-ads\//i.test(url) && /"query"\s*:\s*"\s*mutation\b|\bmutation\s+\w+\s*[({]/i.test(body ?? '');
