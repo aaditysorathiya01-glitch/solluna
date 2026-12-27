@@ -24,7 +24,7 @@ export const cleanSku = (v: Cell) => s(v).replace(/"/g, '').replace(/^SKU:/i, ''
 /** Key for matching SKUs (case and spacing ignored). */
 export const skuKey = (sku: string) => sku.toUpperCase().replace(/\s+/g, ' ').trim();
 
-function header(rows: Cell[][], want: string[], maxScan = 6) {
+export function header(rows: Cell[][], want: string[], maxScan = 6) {
   for (let i = 0; i < Math.min(rows.length, maxScan); i++) {
     const h = rows[i].map((c) => s(c).toLowerCase().replace(/\s+/g, ' '));
     if (want.every((w) => h.some((x) => x.startsWith(w)))) return { at: i, col: (w: string) => h.findIndex((x) => x.startsWith(w)) };

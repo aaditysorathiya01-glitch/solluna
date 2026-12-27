@@ -2187,3 +2187,48 @@ test('security: login brute force is rate limited per IP', async () => {
   assert.ok(limited, 'expected HTTP 429 after repeated failed logins');
   assert.ok(await db.auditLog.count({ where: { action: 'auth.login_failed' } }) > 5, 'failed logins are audited');
 });
+
+test('stock after a break: shipped orders leave the stock once, wrong IDs change nothing, only this client', async () => {
+  process.env.JWT_SECRET ??= 'test-only'; process.env.DATABASE_URL ??= DATABASE_URL;
+  const { StockService } = require(join(apiDir, 'dist/apps/api/src/stock/stock.service.js'));
+  const c = await registerCustomer('Gap'); await pay(c, 'GROWTH');
+  const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;
+  const day = (n) => new Date(Date.now() - n * 86_400_000), d = (n) => day(n).toISOString().slice(0, 10);
+  let file = [];
+  const svc = new StockService(db, { log: async () => {} }, {}, { emit: async () => {} }, {}, {}, { ownerActions: new Map() }, { get: async () => flipkartOrders(file) });
+  const line = (id, n = 1) => ({ ref: `4387805378689100${id}`, sku: 'GAP A - 1', qty: n });
+  await svc.apply(orgId, 'ORDER_OUT', [line('01')]);
+  const item = (await db.stockMove.findFirst({ where: { organizationId: orgId } })).item;
+  await db.stockMove.deleteMany({ where: { organizationId: orgId } });
+  await db.stockItem.update({ where: { organizationId_item: { organizationId: orgId, item } }, data: { opening: 100, balance: 100, openingSetAt: day(30) } });
+  const balance = async () => (await db.stockItem.findUnique({ where: { organizationId_item: { organizationId: orgId, item } } })).balance;
+  // Five orders counted the day before the break.
+  const since = day(6);
+  for (let i = 1; i <= 5; i++) await svc.apply(orgId, 'ORDER_OUT', [{ ...line(`0${i}`), movedAt: day(7) }]);
+  assert.equal(await balance(), 95);
+
+  // The last good check is six days old: the report of that time is asked for, once.
+  const run = await db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_STOCK', status: 'DONE', input: { what: 'orders', dry: false }, createdAt: since } });
+  await db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_STOCK', status: 'DONE', input: { what: 'orders', dry: true } } });
+  const last = await svc.lastCheck(orgId, 'orders');
+  assert.equal(last.getTime(), run.createdAt.getTime(), 'a trial run is not a check'); assert.equal(await svc.lastCheck(orgId, 'returns'), null);
+  await svc.fetchGap(orgId, last); await svc.fetchGap(orgId, last); await svc.fetchGap(orgId, new Date());
+  const asked = await db.reportFetch.findMany({ where: { organizationId: orgId } });
+  assert.deepEqual(asked.map((r) => [r.purpose, r.status, r.period]), [['STOCK', 'REQUEST', since.toISOString()]]);
+
+  const doc = await db.document.create({ data: { organizationId: orgId, kind: 'FLIPKART_ORDERS_REPORT', title: 'Orders', fileName: 'o.xlsx', visibility: 'INTERNAL', fileKey: 'x', sha256: 'x', mimeType: 'x', sizeBytes: 1, uploadedById: 'portal-bot' } });
+  const rep = (id, date, status, qty = 1) => ({ id: `4387805378689100${id}`, date, status, sku: 'GAP A - 1', qty });
+  const input = { since: since.toISOString(), documentIds: [doc.id] };
+  file = [{ ...rep('01', d(4), 'DELIVERED'), id: '99900000000000001' }];
+  await assert.rejects(svc.catchUp(orgId, input), /nothing was changed/); assert.equal(await balance(), 95);
+  file = [rep('01', d(8), 'DELIVERED'), rep('05', d(7), 'IN_TRANSIT'), rep('10', d(4), 'DELIVERED', 2), rep('11', d(3), 'SHIPPED'), rep('12', d(3), 'CANCELLED'), rep('13', d(1), 'READY_TO_SHIP')];
+  await svc.catchUp(orgId, input); assert.equal(await balance(), 92);
+  await svc.catchUp(orgId, input); assert.equal(await balance(), 92, 'a second time changes nothing');
+  const moved = await db.stockMove.findFirst({ where: { organizationId: orgId, ref: '438780537868910010' } });
+  assert.equal(moved.at.toISOString().slice(0, 10), d(4), 'kept on the day it happened, not today'); assert.equal(moved.units, -2);
+  // The normal check later still sees the one waiting for pickup.
+  await svc.apply(orgId, 'ORDER_OUT', [line('13')]); assert.equal(await balance(), 91);
+  const other = await registerCustomer('Nog'); await pay(other, 'GROWTH');
+  const otherId = ok(await call('GET', '/auth/me', { token: other })).organization.id;
+  await assert.rejects(svc.catchUp(otherId, input), /file is missing/, 'another client cannot use this file');
+});

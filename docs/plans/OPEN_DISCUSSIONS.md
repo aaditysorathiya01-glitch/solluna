@@ -85,6 +85,7 @@ Owner: "client se saari permission nahi le sakte, zarurat wali hi lenge, tier wi
   - Never: bank / payment / settlement / user permissions (also blocked in the bot).
 - The add-user guide, help page screenshots and the access-verification step then show the client's plan's list, and the bot reports "Access Required" pages as a clear missing-permission message instead of failing.
 - **Built 27 Dec 2026 (Amazon part, not live yet):** `platform/packages/permissions/src/marketplace-access.ts` lists the areas per service, so the list follows the client's plan. Shown in the chat guide, on the client's Seller accounts page and on the help page; when Amazon says "Access Required" the bot alerts the owner with the page, once a day per client.
+- **On hold (owner, 27 Dec 2026):** everything about Amazon, the Payments question too.
 - **Open:** (1) Flipkart gives one role per user; the bots were taught with Admin, so it stays Admin until a smaller role is tried on Seller Hub. (2) The Amazon P&L bot reads Payments → Reports Repository (owner, 8 Dec), but the client is told payment sections are not needed: a client who gives only the listed areas may block that file. Owner to decide if "Payments: View" is asked for. (3) The real names of the areas after Orders are not seen yet on Amazon India.
 
 ## 9. Before the website launch (owner, 24 Nov 2026) — REMIND THE OWNER

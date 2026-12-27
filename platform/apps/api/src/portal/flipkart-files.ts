@@ -1,7 +1,8 @@
 /** Flipkart Reports Centre files for one month (pure; shared by the portal bot and the profit report). */
 export type Kind = 'ORDERS' | 'SETTLEMENT' | 'GSTR' | 'SALES' | 'TDS' | 'PNL';
 /** PNL: Flipkart's own Profit and Loss Report for the temporary P&L on the 5th (owner, 12 Dec 2026). */
-export type Purpose = 'PL' | 'CA' | 'OWNER' | 'PNL';
+/** STOCK: orders shipped while the stock check was off (`period` = the last check's time). */
+export type Purpose = 'PL' | 'CA' | 'OWNER' | 'PNL' | 'STOCK';
 export interface FileSpec { kind: Kind; from: string; to: string; requestedAt?: string; documentId?: string }
 
 export function filesFor(period: string, purpose: Purpose = 'PL'): FileSpec[] {

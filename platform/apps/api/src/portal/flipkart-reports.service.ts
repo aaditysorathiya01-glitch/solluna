@@ -123,7 +123,7 @@ export class FlipkartReportsService implements OnModuleInit {
       // WAITING: download whatever is generated.
       for (const f of files) if (!f.documentId) {
         const buf = await this.download(page(), f);
-        if (buf) f.documentId = await this.save(row.organizationId, row.purpose === 'OWNER' ? f.from.slice(0, 7) : row.period, f, buf, row.purpose === 'OWNER');
+        if (buf) f.documentId = await this.save(row.organizationId, ['OWNER', 'STOCK'].includes(row.purpose) ? f.from.slice(0, 7) : row.period, f, buf, ['OWNER', 'STOCK'].includes(row.purpose));
       }
       const done = files.every((f) => f.documentId);
       const checks = row.checks + 1;
@@ -131,6 +131,7 @@ export class FlipkartReportsService implements OnModuleInit {
         const ordersPlId = row.purpose === 'PL' ? await this.opl.startSystem(row.organizationId, row.period, files.map((f) => f.documentId!))
           : row.purpose === 'PNL' ? await this.opl.startProvisional(row.organizationId, row.period, files[0].documentId!) : null;
         await this.db.reportFetch.update({ where: { id }, data: { status: 'DONE', files: files as unknown as Prisma.InputJsonValue, checks, ordersPlId } });
+        if (row.purpose === 'STOCK') await this.stockGap(row.organizationId, row.period, files);
         if (row.purpose === 'CA') await this.caDone(row.organizationId, row.period);
         if (row.purpose === 'OWNER') { const then = row.period.split('|')[1]; if (then) await this.afterOwner(row.organizationId, then); else await this.ownerDeliver(row.organizationId, files); }
         return;
@@ -138,6 +139,7 @@ export class FlipkartReportsService implements OnModuleInit {
       const ageH = (Date.now() - row.createdAt.getTime()) / 3_600_000;
       if (ageH > 48) {
         await this.db.reportFetch.update({ where: { id }, data: { status: 'FAILED', files: files as unknown as Prisma.InputJsonValue, checks, error: 'Flipkart had not generated every report after 48 hours' } });
+        if (row.purpose === 'STOCK') await this.stockGap(row.organizationId, row.period, null);
         if (row.purpose === 'OWNER') await this.ownerDeliver(row.organizationId, files, 'Flipkart had not generated every report after 48 hours');
         return;
       }
@@ -308,6 +310,18 @@ export class FlipkartReportsService implements OnModuleInit {
     await this.audit.log({ action: 'portal_bot.report_fetch', entity: 'ReportFetch', entityId: row.id, organizationId: orgId, after: { purpose: 'OWNER', files: files.map((f) => `${f.kind} ${f.from}..${f.to}${f.documentId ? ' (have)' : ''}`) } });
     const reused = files.filter((f) => f.documentId).length;
     return `Requested from Flipkart Reports Centre: ${label} (${files.length - reused} to fetch${reused ? `, ${reused} already downloaded` : ''}). Flipkart usually builds them within minutes; the bot checks after 30 s, 1, 5, 10, 20 minutes with the browser closed in between, and posts all files here together.${note}`;
+  }
+
+  /** Orders shipped while the stock check was off: the stock service takes them out. No files = the owner is told. */
+  private async stockGap(orgId: string, since: string, files: FileSpec[] | null) {
+    try {
+      if (!files) throw new Error('Flipkart had not made the Orders report after 48 hours');
+      await this.agent.ownerActions.get('after_stock_gap')?.(orgId, { since, documentIds: files.map((f) => f.documentId!) });
+    } catch (e) {
+      const msg = (e as Error).message.split('\n')[0].slice(0, 300);
+      this.log.warn(`stock gap ${orgId}: ${msg}`);
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock: orders shipped while the stock check was off could not be taken out (${msg}). The stock shown may be too high; please have the client check the count.` } }).catch(() => undefined);
+    }
   }
 
   /** A follow-up job waiting for these files (e.g. ads reconciliation), registered by another service. */

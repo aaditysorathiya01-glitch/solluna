@@ -1,5 +1,7 @@
 import { budgetPlan } from './stock-budget';
 import { daysLeft, fastDaysLeft, MIN_LEAD_DAYS, recommendedAlert, refillOffer, sellWarning, showTip } from './stock-days';
+import { readXlsx } from '../reports/xlsx';
+import { gapFiles, returnDays, shippedSince } from './catch-up';
 import { INSIGHT_DAYS, insightText, returnInsights } from './return-insights';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -37,7 +39,7 @@ const istNow = (d = new Date()) => new Date(d.getTime() + 330 * 60_000);
 const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
 
 export interface ReturnInfo { orderId: string; tracking: string; returnId: string; type: string; reason: string; subReason: string; title: string; qty: number }
-export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string; at?: string; ret?: ReturnInfo }
+export interface StockLine { ref: string; sku: string; qty: number; orderId?: string; note?: string; at?: string; ret?: ReturnInfo; /** when it really happened, for a move entered later */ movedAt?: Date }
 type Kind = 'ORDER_OUT' | 'RETURN_IN';
 type What = 'orders' | 'returns' | 'cancelled';
 const CANCEL_URL = 'https://seller.flipkart.com/index.html#dashboard/cancelled_orders';
@@ -148,6 +150,7 @@ export class StockService implements OnModuleInit {
       try { const r = await this.run(orgId, what, `owner-${Date.now()}`); return `Done: ${r.found} ${what === 'orders' ? 'order item(s) to dispatch' : 'return(s) handed over'} found, ${r.applied} new stock change(s).`; }
       catch (e) { return `Failed: ${(e as Error).message}`; }
     });
+    this.agent.ownerActions.set('after_stock_gap', (orgId, input) => this.catchUp(orgId, input as { since: string; documentIds: string[] }));
     if (process.env.STOCK_BOT !== 'off') pace.every(5 * 60_000, () => this.tick().catch((e) => this.log.warn(`stock tick: ${(e as Error).message}`)));
   }
 
@@ -573,7 +576,7 @@ export class StockService implements OnModuleInit {
         const before = Boolean(row.openingSetAt && at && !Number.isNaN(at.getTime()) && at < row.openingSetAt);
         const counted = row.openingSetAt !== null && !before;
         const arrival = l.ret ? { arrivedAt: at && !Number.isNaN(at.getTime()) ? at : null, returnInfo: l.ret as unknown as Prisma.InputJsonValue } : {};
-        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, note: [l.orderId && `order ${l.orderId}`, l.note, before && 'reached you before the opening stock was entered'].filter(Boolean).join(' · ') || null, ...arrival }], skipDuplicates: true });
+        const made = await tx.stockMove.createMany({ data: [{ organizationId: orgId, item, sku: l.sku, units, kind, ref: l.ref, counted, ...(l.movedAt && l.movedAt < new Date() ? { at: l.movedAt } : {}), note: [l.orderId && `order ${l.orderId}`, l.note, before && 'reached you before the opening stock was entered'].filter(Boolean).join(' · ') || null, ...arrival }], skipDuplicates: true });
         if (!made.count) {
           // Seen before without its return details: fill them in, the stock stays as it is.
           if (l.ret) await tx.stockMove.updateMany({ where: { organizationId: orgId, kind, ref: l.ref, arrivedAt: null }, data: arrival });
@@ -683,7 +686,45 @@ export class StockService implements OnModuleInit {
     return this.run(orgId, d.what, `manual-${Date.now()}`, d.dry, d.dry ? d.tile : undefined);
   }
 
+  /** When this check last finished: `what` is read from the run's own input. */
+  private async lastCheck(orgId: string, what: What, before = new Date()) {
+    const r = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND_RUN, status: 'DONE', createdAt: { lt: before }, AND: [{ input: { path: ['what'], equals: what } }, { input: { path: ['dry'], equals: false } }] }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+    return r?.createdAt ?? null;
+  }
+
+  /** The orders check was off for more than 36 hours: ask Flipkart for the Orders report of that time (read only). */
+  private async fetchGap(orgId: string, last: Date | null) {
+    const files = gapFiles(last);
+    if (!files || !last) return;
+    const period = last.toISOString();
+    await this.db.reportFetch.upsert({
+      where: { organizationId_marketplace_purpose_period: { organizationId: orgId, marketplace: 'FLIPKART', purpose: 'STOCK', period } },
+      create: { organizationId: orgId, purpose: 'STOCK', period, files: files as unknown as Prisma.InputJsonValue }, update: {},
+    });
+    await this.audit.log({ action: 'stock.catch_up_requested', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { since: period, files: files.map((f) => `${f.from}..${f.to}`) } });
+  }
+
+  /** The Orders report is here: take out every order item that left while the check was off. */
+  private async catchUp(orgId: string, d: { since: string; documentIds: string[] }) {
+    const since = new Date(d.since);
+    const docs = await this.db.document.findMany({ where: { organizationId: orgId, id: { in: d.documentIds }, deletedAt: null } });
+    if (docs.length !== d.documentIds.length) throw new Error('the Orders report file is missing');
+    const lines: StockLine[] = [], ids: string[] = [];
+    for (const doc of docs) { const r = shippedSince(readXlsx(await this.storage.get(doc.fileKey)), since); lines.push(...r.lines); ids.push(...r.ids); }
+    // The report also holds the week before the break. If none of the orders counted then are in it, the order item IDs do not
+    // match (e.g. another format) and everything would be taken out twice: stop instead.
+    const known = await this.db.stockMove.findMany({ where: { organizationId: orgId, kind: 'ORDER_OUT', at: { gte: new Date(since.getTime() - 5 * 86_400_000), lte: since } }, select: { ref: true } });
+    const all = new Set(ids);
+    if (known.length >= 5 && !known.some((k) => all.has(k.ref))) throw new Error('none of the orders counted before the break are in the report, so nothing was changed');
+    const applied = await this.apply(orgId, 'ORDER_OUT', lines);
+    await this.audit.log({ action: 'stock.catch_up', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { since: d.since, shipped: lines.length, applied } });
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock caught up after a break: ${applied} order item(s) that were shipped since ${istDay(since)} without a stock check were taken out, from Flipkart's Orders report (${lines.length} shipped in it; the rest were already counted). Please compare a few items with the real count.` } });
+    if (applied) await this.alertLow(orgId);
+    return `Took out ${applied} order item(s).`;
+  }
+
   private async run(orgId: string, what: What, slot: string, dry = false, tile = 'pendingToDispatch') {
+    const last = await this.lastCheck(orgId, what);
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND_RUN, status: 'RUNNING', input: { what, slot, dry } } });
     const opened = await this.bot.openPage('ops-flipkart', orgId, 'STOCK_CHECK');
     const page = opened.holder.page;
@@ -696,15 +737,16 @@ export class StockService implements OnModuleInit {
         await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(short ? { short } : {}) }, filled: back as unknown as Prisma.InputJsonValue } });
         return { found: lines.length, applied, lines: back };
       }
-      const lines = what === 'orders' ? await this.readOrders(page, tile) : await this.readReturns(page);
+      let fullPage = false;
+      const lines = what === 'orders' ? await this.readOrders(page, tile) : await this.readReturns(page, returnDays(last), () => { fullPage = true; });
       const applied = dry ? 0 : await this.apply(orgId, what === 'orders' ? 'ORDER_OUT' : 'RETURN_IN', lines);
       // The returns check also adds back orders cancelled before dispatch, in the same browser. A problem there never undoes the returns.
       let cancelled: number | undefined;
       if (what === 'returns' && !dry) {
         try {
-          const c = await this.readCancelled(page);
+          const c = await this.readCancelled(page, last);
           cancelled = (await this.applyCancelled(orgId, c.lines, false)).length;
-          if (c.short) throw new Error('more than 100 cancelled orders in 2 days, only the newest 100 were read');
+          if (c.short) throw new Error('more than 100 cancelled orders since the last check, only the newest 100 were read');
         } catch (e) {
           const msg = (e as Error).message.split('\n')[0].slice(0, 400);
           this.log.warn(`stock cancelled ${orgId}: ${msg}`);
@@ -713,6 +755,8 @@ export class StockService implements OnModuleInit {
       }
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(cancelled !== undefined ? { cancelled } : {}) }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
       if (!dry) await this.alertLow(orgId);
+      if (!dry && fullPage) await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock: Flipkart shows 200 or more returns in one list for the last ${returnDays(last)} days; only the first 200 were read. Some returns may be missing in the stock.` } }).catch(() => undefined);
+      if (!dry && what === 'orders') await this.fetchGap(orgId, last).catch((e) => this.log.warn(`stock gap ${orgId}: ${(e as Error).message}`));
       // Same browser and login: Flipkart's own stock per item. A problem here never undoes the stock update.
       if (!dry && this.flipkartLevels) await this.flipkartLevels(orgId, page).catch(async (e: Error) => {
         const msg = e.message.split('\n')[0].slice(0, 300);
@@ -780,7 +824,7 @@ export class StockService implements OnModuleInit {
   }
 
   /** Orders → Cancellations (read only). The page's own list request, with more orders per page. */
-  private async readCancelled(page: Page): Promise<{ lines: CancelLine[]; short: boolean }> {
+  private async readCancelled(page: Page, last: Date | null = null): Promise<{ lines: CancelLine[]; short: boolean }> {
     const got: unknown[] = [];
     await page.route('**/napi/cancelled_orders/fetchV2**', (route: Route) => route.continue({ url: route.request().url().replace(/page_size=\d+/, 'page_size=100') }));
     page.on('response', (r) => { if (r.url().includes('/napi/cancelled_orders/fetchV2')) void r.json().then((json) => { got.push(json); }, () => undefined); });
@@ -790,9 +834,9 @@ export class StockService implements OnModuleInit {
     if (!got.length) throw new Error('Flipkart cancelled orders page did not load its list');
     if (!Array.isArray((got[0] as { items?: unknown } | null)?.items)) throw new Error('Flipkart sent the cancelled orders in a new format');
     const lines = parseCancelled(got[0]);
-    // 100 orders are about 10 days; fewer than 2 days on a full page means some were not read.
+    // 100 orders are about 10 days; a full page that does not reach back to the last check (at least 2 days) means some were not read.
     const oldest = new Date((lines.at(-1)?.at ?? '').replace(/^[^=]*=/, '')).getTime();
-    return { lines, short: Boolean((got[0] as { hasMore?: boolean }).hasMore) && Date.now() - oldest < 2 * 86_400_000 };
+    return { lines, short: Boolean((got[0] as { hasMore?: boolean }).hasMore) && oldest > Math.min(Date.now() - 2 * 86_400_000, last?.getTime() ?? Infinity) };
   }
 
   /**
@@ -823,12 +867,12 @@ export class StockService implements OnModuleInit {
   }
 
   /** Returns → Important for today → Handed Over (state=delivered), eKart non-large and large (read only). */
-  private async readReturns(page: Page): Promise<StockLine[]> {
+  private async readReturns(page: Page, days = 5, onFull?: () => void): Promise<StockLine[]> {
     const lists: unknown[] = [];
     let errors = 0;
-    // The last 5 days, not only today: Flipkart moves packages to Handed Over hours later, and a missed day is caught up.
+    // The last 5 days (longer after a break, see returnDays), not only today: Flipkart moves packages to Handed Over hours later, and a missed day is caught up.
     // Each return counts once (unique ref), and those that came before the opening stock are not counted.
-    const from = istDay(new Date(Date.now() - 5 * 86_400_000));
+    const from = istDay(new Date(Date.now() - days * 86_400_000));
     await page.route('**/napi/graphql**', async (route: Route) => {
       const req = route.request();
       const body = req.postData() ?? '';
@@ -857,6 +901,7 @@ export class StockService implements OnModuleInit {
       await page.locator('text=/eKart-Large \\(/').first().evaluate((b) => (b as HTMLElement).click(), undefined, { timeout: 10_000 });
       for (let i = 0; i < 20 && lists.length === n; i++) await page.waitForTimeout(1000);
     }
+    if (lists.some((j) => ((j as { data?: { response?: { return_item_list?: unknown[] } } }).data?.response?.return_item_list?.length ?? 0) >= 200)) onFull?.();
     const seen = new Set<string>();
     return lists.flatMap(parseReturns).filter((l) => (seen.has(l.ref) ? false : (seen.add(l.ref), true)));
   }

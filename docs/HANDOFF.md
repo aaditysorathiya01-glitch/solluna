@@ -45,6 +45,8 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 - Barcode scanner and camera on a real phone.
 
 ## 5. Pending
+- **Amazon on hold (owner, 27 Dec 2026):** items 7 and every Amazon question (Payments: View too) wait until the owner takes Amazon up again. Flipkart only.
+- **Stock after the outage (built 27 Dec, not live, not proven on real Flipkart):** the first 1 PM check after the site is back asks for the Orders report from 18 Dec on and takes out the orders shipped meanwhile. Check then: does the report have a `dispatched_date` column, which fulfilment names FBF orders carry, and does Flipkart accept a returns list from more than 5 days back.
 - **Database chain (27 Dec 2026): built and tested locally, not live.** Waits for Neon to open and for the owner's Supabase, Aiven and R2 accounts (values in Render only). First start with it: check `[db] using NEON`, the full copies, Admin → Database, then the first 3 AM backup. The deploy after that also lets Neon sleep (`common/pace.ts`).
 1. Dashboard card "In stock, but 0 on Flipkart" and the Flipkart stock fill (dashboard and chat): owner said yes on 25 Dec, built the same day. Still to prove on real Flipkart: how a row at 0 looks and opens.
 2. (done with 1)
