@@ -28,7 +28,6 @@ Two things live in this repo. Know which one you are touching.
 Run `cd platform && npm run verify:skills` after changing any of them; it fails on drift.
 
 ## Platform non-negotiables
-**Amazon work is on hold (owner, 27 Dec 2026): finish Flipkart first; no new Amazon features, questions or permissions until the owner takes it up again.**
 1. **Tenant isolation:** every tenant row has `organizationId`; every query is scoped by it.
 2. **Plan limits live in the DB** (`PlanFeature`, admin-editable) and are enforced in the API (`checkEntitlement`), never by hiding UI. If the plan can't be verified, the result is `PENDING_VERIFICATION`.
 3. **Approvals** (`Approval` model) are action-specific and required before: ad spend or budget changes, purchases, marketplace fees, price or offer changes, material listing changes, consequential order actions, third-party data sharing, and out-of-plan work.
