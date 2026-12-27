@@ -45,6 +45,7 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 - Barcode scanner and camera on a real phone.
 
 ## 5. Pending
+- **Database chain (27 Dec 2026): built and tested locally, not live.** Waits for Neon to open and for the owner's Supabase, Aiven and R2 accounts (values in Render only). First start with it: check `[db] using NEON`, the full copies, Admin → Database, then the first 3 AM backup. The deploy after that also lets Neon sleep (`common/pace.ts`).
 1. Dashboard card "In stock, but 0 on Flipkart" and the Flipkart stock fill (dashboard and chat): owner said yes on 25 Dec, built the same day. Still to prove on real Flipkart: how a row at 0 looks and opens.
 2. (done with 1)
 3. Offers and price change bot; needs the owner's page links and steps, and client approval each time.

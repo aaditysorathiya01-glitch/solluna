@@ -6,7 +6,7 @@ import { dt, errText, useApi } from './ui';
 interface Issue { sku: string; title: string; problem: string; reason: string }
 interface Quality { sku: string; title: string; issue: string; fix: string }
 interface KeywordTip { sku: string; title: string; topic: string; missing: string[]; tip: string }
-interface Rating { sku: string; title: string; rating: number; count: number | null; best: number; since: string | null; change: number; fell: boolean }
+interface Rating { sku: string; title: string; rating: number; count: number | null; best: number; since: string | null; change: number; fell: boolean; why?: { read: boolean; reasons: { reason: string; quotes: string[] }[] } }
 interface Snapshot { checkedAt: string; day: string; counts: Record<string, number>; issues: Issue[]; newIssues?: Issue[]; notes: string; pages: { listings: boolean; inventory: boolean }; quality?: Quality[]; keywords?: { topics: { topic: string; at: string; keywords: string[] }[]; listings: KeywordTip[] } }
 interface View { included: boolean; latest: Snapshot | null; ratings: Rating[] | null; history: { checkedAt: string; counts: Record<string, number>; issues: number }[]; failed: { at: string; error: string | null } | null }
 
@@ -52,12 +52,19 @@ export function ListingHealth({ orgId }: { orgId?: string }) {
             <p className="text-xs text-ink-3">As Flipkart shows them, compared with the best rating of the last 30 days of checks.</p>
             <ul className="divide-y divide-ink/10">
               {data.ratings.map((r, n) => (
-                <li key={n} className="flex items-start justify-between gap-3 py-2 text-sm">
+                <li key={n} className="py-2 text-sm">
+                  <div className="flex items-start justify-between gap-3">
                   <span className="min-w-0 break-words font-medium">{r.sku || r.title}{r.sku && r.title && <span className="block text-xs font-normal text-ink-3">{r.title}</span>}</span>
                   <span className="shrink-0 text-right tabular-nums">
                     {r.rating.toFixed(1)} / 5
                     <span className={`block text-xs ${r.fell ? 'text-red-700' : 'text-ink-3'}`}>{r.fell ? `Fell from ${r.best.toFixed(1)}` : r.since ? 'No big change' : 'First check'}{r.count !== null ? ` · ${r.count.toLocaleString('en-IN')} ratings` : ''}</span>
                   </span>
+                  </div>
+                  {r.fell && r.why && (r.why.reasons.length ? (
+                    <ul className="mt-1 space-y-1 text-xs text-ink-2">
+                      {r.why.reasons.map((x, i) => <li key={i} className="break-words">{x.reason}: {x.quotes.map((q) => `“${q}”`).join(', ')}</li>)}
+                    </ul>
+                  ) : <p className="mt-1 text-xs text-ink-3">{r.why.read ? 'The comments shown give no clear reason.' : 'The review comments could not be read.'}</p>)}
                 </li>
               ))}
             </ul>

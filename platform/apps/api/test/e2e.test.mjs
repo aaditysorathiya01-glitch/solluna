@@ -1804,7 +1804,8 @@ test('returns: "Why returns" counts only this client\'s saved returns, plan-chec
   const c = await registerCustomer('Kia'); await pay(c, 'GROWTH');
   const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;
   const day = (d) => new Date(Date.now() - d * 86_400_000);
-  const move = (n, o) => ({ organizationId: orgId, item: 'WHY A', sku: 'WHY A - 1', ref: `why-${o.kind}-${n}`, units: -1, at: day(10), ...o });
+  const tenDays = day(10); // one time for every row: the window starts at the first return, to the millisecond
+  const move = (n, o) => ({ organizationId: orgId, item: 'WHY A', sku: 'WHY A - 1', ref: `why-${o.kind}-${n}`, units: -1, at: tenDays, ...o });
   await db.stockMove.createMany({ data: [...Array.from({ length: 40 }, (_, n) => move(n, { kind: 'ORDER_OUT' })), move(0, { kind: 'CANCEL_IN', units: 1 }), ...[1, 2].map((n) => move(n, { kind: 'RETURN_IN', units: 1, arrivedAt: day(3), returnInfo: { type: 'customer_return', reason: 'OTHER', subReason: 'DAMAGED_PRODUCT' } }))] });
   const w = ok(await call('GET', '/stock/return-reasons', { token: c }));
   assert.deepEqual([w.returns, w.orders, w.rate, w.items[0].item, w.items[0].reasons], [2, 39, 5.1, 'WHY A', [{ reason: 'Damaged product', count: 2 }]]);
