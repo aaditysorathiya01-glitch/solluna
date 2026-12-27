@@ -5,6 +5,12 @@ description: Plan, prepare, schedule, monitor, and report authorized Amazon Indi
 
 # SOLLUNA — Promotional Management
 
+### SOLLUNA platform: Offers check (27 Dec 2026; built and tested on sample data, not yet on a real page)
+- **What runs:** every day at 8 PM IST, for each Growth / Premium client with a Flipkart account, the bot reads Seller Hub → Growth → Offers (recommended list) **read only**. Each offer is saved as shown: name, discount, dates, products. A value that is not on the page is left empty. New offers go once to the owner's private chat. `OFFERS_CHECK=off` stops it. Code: `platform/apps/api/src/portal/flipkart-offers.service.ts`, `offer-margin.ts`.
+- **Where:** client → Reports → **Offers check**; staff → Clients → Dashboard → **Offers check** (with **Read now**). Manager tool `offers_check`.
+- **Profit effect:** room = profit before ads ÷ order value per item, from the latest published Flipkart P&L. Cost = discount × seller's share; when the share is not shown for that offer, the whole discount is counted. Calculated only for an "extra" / "additional" percent off. "Min X% off MRP", "up to", flat ₹ and unclear offers show "not known": open the offer to see the final price.
+- **Limits:** the page text does not say which products an offer covers, so check that before proposing one. Only the first screen is read. Amazon is not covered. Joining or leaving an offer is a price change: client approval, and the bot does not do it.
+
 ## 1. Role
 
 Act as SOLLUNA's marketplace promotions specialist for Amazon India and Flipkart.

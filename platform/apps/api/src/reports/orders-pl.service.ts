@@ -227,6 +227,23 @@ export class OrdersPlService implements OnModuleInit {
     return out;
   }
 
+  /**
+   * Offers check (27 Dec 2026): profit before ads per 100 rupees of order value, per item, from the latest PUBLISHED Flipkart
+   * P&L (the client sees it). room null = purchase cost missing; loss = no profit already.
+   */
+  async profitRoom(orgId: string): Promise<{ month: string | null; items: { item: string; room: number | null; loss: boolean; estimated: boolean }[] }> {
+    const row = await this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE', publishedAt: { not: null } }, orderBy: [{ periodMonth: 'desc' }, { createdAt: 'desc' }], select: { lines: true, periodMonth: true } });
+    if (!row?.lines) return { month: null, items: [] };
+    const v = await this.compute(orgId, row.periodMonth, row.lines as unknown as StoredLine[]);
+    const value = new Map<string, number>();
+    for (const l of v.lines) if (l.settled) value.set(l.item, (value.get(l.item) ?? 0) + l.sale);
+    const items = v.items.filter((i) => (value.get(i.item) ?? 0) > 0).map((i) => {
+      const known = i.unitCost !== null;
+      return { item: i.item, room: known ? Math.floor((i.profit / value.get(i.item)!) * 1000) / 10 : null, loss: known && i.profit <= 0, estimated: known && !i.costConfirmed };
+    });
+    return { month: monthName(row.periodMonth.toISOString().slice(0, 7)), items };
+  }
+
   private async row(user: AuthUser, orgId: string, period: string, marketplace: 'FLIPKART' | 'AMAZON' = 'FLIPKART') {
     await this.access.assertOrg(user, orgId);
     return this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace, periodMonth: periodDate(period), ...(user.type === 'CUSTOMER' ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' } });

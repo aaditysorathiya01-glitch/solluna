@@ -14,6 +14,7 @@ import { LabelCropper } from './LabelCropper';
 import { ReturnsArea } from './Returns';
 import { ListingHealthButton } from './ListingHealth';
 import { AdsCheckButton } from './AdsCheck';
+import { OffersCheckButton } from './OffersCheck';
 import { StockArea } from './Stock';
 import { Home } from './Home';
 import { Modal, SubTabs } from './ui';
@@ -178,7 +179,7 @@ export function Dashboard() {
         {current === 'labels' && <LabelsArea managerLabels={allowed('SHIPPING_LABEL_GENERATION') || allowed('PERSONALIZED_THANK_YOU_NOTES')} />}
         {current === 'stock' && <StockArea />}
         {current === 'returns' && <ReturnsArea />}
-        {current === 'reports' && <div className="space-y-8"><AdsCheckButton />{hasPlan && <CaRequest onDone={setFlash} />}<ClientReporting /></div>}
+        {current === 'reports' && <div className="space-y-8"><AdsCheckButton /><OffersCheckButton />{hasPlan && <CaRequest onDone={setFlash} />}<ClientReporting /></div>}
         {current === 'notifications' && <NotificationsCenter approvals={pendingApprovals} onDecide={decide} onRead={refreshUnread} />}
         {current === 'settings' && <AccountSettings me={me} onDone={(m) => { setFlash(m); api<Me>('/auth/me').then(setMe).catch(() => undefined); }} />}
         {current === 'documents' && <div className="space-y-4"><h1 className="font-display text-3xl">Documents</h1><DocumentsPanel myId={me.user.id} /></div>}
