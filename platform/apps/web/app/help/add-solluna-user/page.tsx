@@ -34,11 +34,11 @@ const PLAN_ACCESS = (['RESELLER', 'GROWTH', 'PREMIUM'] as const).map((p) => ({ p
 function AmazonAreas() {
   const areas = PLAN_ACCESS[2].rows.map((r) => ({ area: r.area, why: r.why, levels: PLAN_ACCESS.map(({ rows }) => rows.find((x) => x.area === r.area)?.level ?? 'None') }));
   return (
-    <div className="mt-6 overflow-x-auto" data-testid="amazon-access">
-      <table className="w-full min-w-[34rem] text-left text-sm">
-        <caption className="mb-2 text-left text-sm font-semibold">Areas to set on Amazon, by plan</caption>
-        <thead><tr className="border-b border-ink/10 text-xs text-ink-3"><th className="py-2 pr-3 font-medium">Area</th><th className="py-2 pr-3 font-medium">Reseller</th><th className="py-2 pr-3 font-medium">Growth</th><th className="py-2 font-medium">Premium</th></tr></thead>
-        <tbody>{areas.map((a) => <tr key={a.area} className="border-b border-ink/5 align-top"><td className="py-2 pr-3">{a.area}<span className="block text-xs text-ink-3">{a.why}</span></td>{a.levels.map((l, i) => <td key={i} className={`whitespace-nowrap py-2 pr-3 ${l === 'None' ? 'text-ink-3' : ''}`}>{l}</td>)}</tr>)}</tbody>
+    <div className="mt-6" data-testid="amazon-access">
+      <table className="block w-full text-left sm:table text-sm">
+        <caption className="mb-2 block sm:table-caption text-left text-sm font-semibold">Areas to set on Amazon, by plan</caption>
+        <thead className="hidden sm:table-header-group"><tr className="border-b border-ink/10 text-xs text-ink-3"><th className="py-2 pr-3 font-medium">Area</th><th className="py-2 pr-3 font-medium">Reseller</th><th className="py-2 pr-3 font-medium">Growth</th><th className="py-2 font-medium">Premium</th></tr></thead>
+        <tbody className="block sm:table-row-group">{areas.map((a) => <tr key={a.area} className="grid grid-cols-3 border-b border-ink/5 py-2 align-top sm:table-row"><td className="col-span-3 sm:py-2 sm:pr-3">{a.area}<span className="block text-xs text-ink-3">{a.why}</span></td>{a.levels.map((l, i) => <td key={i} className={`whitespace-nowrap pt-2 sm:py-2 sm:pr-3 ${l === 'None' ? 'text-ink-3' : ''}`}><span className="block text-xs text-ink-3 sm:hidden">{['Reseller', 'Growth', 'Premium'][i]}</span>{l}</td>)}</tr>)}</tbody>
       </table>
       <p className="mt-2 text-xs text-ink-3">Leave everything else on None. Names on Amazon can differ a little.</p>
     </div>
