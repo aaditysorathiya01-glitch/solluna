@@ -1,6 +1,6 @@
 # Free database + automatic shifting: plan (27 Dec 2026)
 
-**Status: Aaditya ki haan 27 Dec 2026, in badlaavon ke saath: Neon pehla, Supabase doosra; koi alert nahi, 85% pe apne aap shift; server database ko kam jagaye. Code bana aur 3 local databases pe test hua. Live nahi hai: pehle Neon khulna aur free accounts banna baaki hai.**
+**Status: Aaditya ki haan 27 Dec 2026, in badlaavon ke saath: Neon pehla, Supabase doosra; koi alert nahi, 85% pe apne aap shift; server database ko kam jagaye. Code bana aur 3 local databases pe test hua. Live nahi hai. **Faisla 27 Dec: Neon Launch nahi lena, 1 January ke free reset tak rukna.** Us din pehla kaam: Neon khulte hi naya version deploy, data ki poori copy Supabase aur Aiven pe, phir backup.
 
 **Section 3 se 7 mein jahan bhi purani soch likhi hai, ye version sahi hai:**
 - **Main: Neon. Doosra: Supabase. Teesri copy: Aiven. Files aur backup: Cloudflare R2.** Naya mahina shuru hone pe main raat ko apne aap Neon pe wapas aata hai.
