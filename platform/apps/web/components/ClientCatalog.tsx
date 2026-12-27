@@ -27,7 +27,7 @@ export function ClientCatalog() {
 
 export function MarketplaceAccounts({ onFlash }: { onFlash: (m: FlashMsg) => void }) {
   const rows = useApi<MarketplaceRow[]>('/marketplaces');
-  const ops = useApi<{ role: string; name: string; email: string; phone?: string }>('/marketplaces/access-user');
+  const ops = useApi<{ role: string; name: string; email: string; phone?: string; amazonAccess: { area: string; level: string; why: string }[] }>('/marketplaces/access-user');
   return (
     <div className="space-y-4">
       <section className="card space-y-3 p-6" aria-label="Add SOLLUNA as a user">
@@ -35,7 +35,7 @@ export function MarketplaceAccounts({ onFlash }: { onFlash: (m: FlashMsg) => voi
         <p className="text-sm text-ink-2"><strong>We never need your password or OTP.</strong> Add SOLLUNA as a user in your seller account with the details below. SOLLUNA signs in with its own login; you can remove this user at any time.</p>
         <ol className="list-decimal space-y-1 pl-5 text-sm text-ink-2">
           <li><strong>Flipkart Seller Hub:</strong> Profile → Manage Users → Add a new user.</li>
-          <li><strong>Amazon Seller Central:</strong> Settings → User Permissions → Add new user.</li>
+          <li><strong>Amazon Seller Central:</strong> Settings → Manage permissions → Actions → Invite Employee.</li>
           <li>Fill in exactly these details and send the invite. Your manager collects your store details in chat.</li>
         </ol>
         {ops.data && (
@@ -45,6 +45,13 @@ export function MarketplaceAccounts({ onFlash }: { onFlash: (m: FlashMsg) => voi
                 {(k !== 'Phone number' || ops.data?.phone) && <button type="button" className="btn-ghost py-1 text-xs" onClick={() => void navigator.clipboard?.writeText(v)} aria-label={`Copy ${k}`}>Copy</button>}</div>
             ))}
           </dl>
+        )}
+        {!!ops.data?.amazonAccess.length && (
+          <div data-testid="amazon-access">
+            <h3 className="text-sm font-semibold">On Amazon, set only these areas for your plan</h3>
+            <ul className="mt-2 divide-y divide-ink/5 text-sm">{ops.data.amazonAccess.map((a) => <li key={a.area} className="flex items-start justify-between gap-3 py-2"><span>{a.area}<span className="block text-xs text-ink-3">{a.why}</span></span><span className="shrink-0 font-medium">{a.level}</span></li>)}</ul>
+            <p className="mt-1 text-xs text-ink-3">Leave everything else on None. Names on Amazon can differ a little.</p>
+          </div>
         )}
         <p className="text-xs text-ink-3">SOLLUNA never changes your bank details, payment settings or users. Price, ads budget, offers and major listing changes happen only after your approval. Status turns <em>Connected</em> only after we confirm access in Seller Central / Seller Hub.</p>
       </section>

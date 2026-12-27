@@ -1,3 +1,4 @@
+import { accessDenied } from '../../../../packages/permissions/src/marketplace-access';
 import type { Page } from 'playwright-core';
 
 /**
@@ -25,7 +26,7 @@ export async function openOffer(page: Page, asin: string) {
   const ok = await page.locator(SKU).first().waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false);
   if (ok) { await page.waitForTimeout(2000); return; }
   const text = (await page.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ');
-  if (/access required|right permissions/i.test(text)) throw new Error('Amazon: SOLLUNA user lacks the "Inventory → Manage Inventory/Add a Product" permission on this seller account');
+  if (accessDenied(text)) throw new Error('Amazon: SOLLUNA user lacks the "Inventory → Manage Inventory/Add a Product" permission on this seller account');
   if (/apply to sell|approval required|requires approval|listing limitations/i.test(text)) throw new Error(`Amazon: this ASIN needs category or brand approval before the seller can list it (${asin})`);
   if (/you already have an offer|already listed/i.test(text)) throw new Error(`Amazon: this seller already has an offer on ${asin}`);
   throw new Error(`Amazon: the offer form did not open for ${asin}`);

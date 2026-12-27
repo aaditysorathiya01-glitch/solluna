@@ -2,13 +2,14 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from
 import { CurrentUser, CustomerOnly, StaffOnly } from '../auth/decorators';
 import type { AuthUser } from '../auth/auth.types';
 import { CatalogService } from './catalog.service';
+import { EntitlementsService } from '../features/entitlements.service';
 import { config } from '../common/config';
 import { MarketplaceApiService } from '../connectors/marketplace-api.service';
 
 @Controller()
 @CustomerOnly()
 export class CatalogController {
-  constructor(private readonly catalog: CatalogService, private readonly apiKeys: MarketplaceApiService) {}
+  constructor(private readonly catalog: CatalogService, private readonly apiKeys: MarketplaceApiService, private readonly ent: EntitlementsService) {}
 
   /** Client's own official API keys: save (tested at once), re-test, remove. Never returned. */
   @Put('marketplaces/:mp/api-keys') saveApiKeys(@CurrentUser() u: AuthUser, @Param('mp') mp: string, @Body() body: unknown) { return this.apiKeys.save(u, mp, body); }
@@ -17,7 +18,7 @@ export class CatalogController {
 
   @Get('onboarding') onboarding(@CurrentUser() u: AuthUser) { return this.catalog.onboarding(u); }
   /** The SOLLUNA user the client adds in Seller Central / Seller Hub. */
-  @Get('marketplaces/access-user') accessUser() { return config.opsUser; }
+  @Get('marketplaces/access-user') async accessUser(@CurrentUser() u: AuthUser) { return { ...config.opsUser, amazonAccess: await this.ent.amazonAccess(u.organizationId!) }; }
   @Get('marketplaces') marketplaces(@CurrentUser() u: AuthUser) { return this.catalog.marketplaces(u); }
   @Put('marketplaces/:mp') saveMarketplace(@CurrentUser() u: AuthUser, @Param('mp') mp: string, @Body() body: unknown) { return this.catalog.saveMarketplace(u, mp, body); }
   @Get('products') products(@CurrentUser() u: AuthUser) { return this.catalog.products(u); }

@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from 'crypto';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { z } from 'zod';
 import { AuditService } from '../common/audit.service';
+import { accessDenied } from '../../../../packages/permissions/src/marketplace-access';
 import { pace } from '../common/pace';
 import { PrismaService } from '../common/prisma.service';
 import { sumBotTime, type BotTask } from './bot-time';
@@ -171,6 +172,7 @@ export class PortalBotService {
     const close = async () => {
       if (closed) return;
       closed = true;
+      if (orgId && profile === 'ops-amazon') await this.noteAccess(orgId, holder.page);
       pace.bots--;
       pace.touch();
       await browser.close().catch(() => undefined);
@@ -180,6 +182,18 @@ export class PortalBotService {
       if (t) await this.db.botSession.update({ where: { id: t.id }, data: { endedAt, seconds: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000) } }).catch(() => undefined);
     };
     return { holder, close };
+  }
+
+  /** Amazon refused the page the job ended on: tell the owner which page, once a day per client. Never stops a job. */
+  private async noteAccess(orgId: string, page: Page) {
+    try {
+      const text = await page.locator('body').innerText({ timeout: 2000 });
+      if (!accessDenied(text)) return;
+      const path = new URL(page.url()).pathname;
+      const start = 'Amazon: SOLLUNA does not have permission';
+      if (await this.db.ownerMessage.findFirst({ where: { organizationId: orgId, kind: 'alert', body: { startsWith: start }, createdAt: { gte: new Date(Date.now() - 86_400_000) } }, select: { id: true } })) return;
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `${start} for a page this work needs (${path}). The client sets it in Seller Central → Settings → Manage permissions → SOLLUNA → Manage. The areas for their plan are on their Seller accounts page.` } });
+    } catch { /* page already closed, or no text */ }
   }
 
   /** Bot browser time of one IST month per client and task (OPEN_DISCUSSIONS §9.3). */

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, Subscription } from '@prisma/client';
 import { FEATURES, FEATURE_KEYS, type FeatureKey, type PlanCode } from '../../../../packages/permissions/src/features';
+import { amazonAccess } from '../../../../packages/permissions/src/marketplace-access';
 import { checkEntitlement, type EntitlementContext, type EntitlementResult } from '../../../../packages/permissions/src/entitlements';
 import { FEATURE_CONNECTORS } from '../../../../packages/permissions/src/connectors';
 import { PrismaService } from '../common/prisma.service';
@@ -65,6 +66,12 @@ export class EntitlementsService {
 
   check(e: OrgEntitlements, key: FeatureKey): EntitlementResult {
     return checkEntitlement(e.ctx, key);
+  }
+
+  /** What SOLLUNA needs on the client's Amazon account, by their plan. No plan yet: the smallest plan's list. */
+  async amazonAccess(orgId: string) {
+    const { ctx } = await this.context(orgId);
+    return amazonAccess((k) => (ctx.features.size ? ctx.features.get(k)?.enabled ?? false : FEATURES[k].plans.RESELLER.enabled));
   }
 
   /** Customer-facing catalog: all 28 services, the skill that delivers each, and this org's access. */

@@ -241,9 +241,9 @@ test('register → billing details → GST total → Razorpay checkout → verif
   const opts = await page.evaluate(() => ({ amount: window.__rzpOptions.amount, key: window.__rzpOptions.key, currency: window.__rzpOptions.currency }));
   assert.deepEqual(opts, { amount: 589882, key: KEY_ID, currency: 'INR' }, 'Razorpay charged ₹4,999 + 18% IGST');
 
-  // The plan dashboard opens on Manager Chat; only the five work areas are in the menu.
+  // After payment the client lands on Manager Chat; only the client's work areas are in the menu.
   await page.getByRole('region', { name: 'Your account manager' }).waitFor();
-  assert.deepEqual((await page.locator('nav[aria-label="Dashboard"] button').allInnerTexts()).map((t) => t.replace(/\d+$/, '').trim()), ['Manager Chat', 'Listings & Mapping', 'Labels', 'Reports', 'Notifications']);
+  assert.deepEqual((await page.locator('nav[aria-label="Dashboard"] button').allInnerTexts()).map((t) => t.replace(/\d+$/, '').trim()), ['Dashboard', 'Manager Chat', 'Listings & Mapping', 'Labels', 'Stock', 'Returns & SPF', 'Reports', 'Notifications']);
   await accountMenu(page, 'Plan & billing');
   await page.click('text=View tax invoice');
   await page.waitForURL(/\/invoices\//);
@@ -469,6 +469,7 @@ test('public site: services, about, FAQ, legal pages render from the shared head
   const firstGuide = await page.locator('main section h2').first().innerText();
   assert.equal(firstGuide, 'Amazon Seller Central');
   assert.ok((await page.locator('main').innerText()).includes('ops@solluna.co.in'));
+  assert.deepEqual(await page.getByTestId('amazon-access').locator('tr', { hasText: 'Advertising' }).locator('td').allInnerTexts().then((t) => t.slice(1)), ['None', 'View & Edit', 'View & Edit'], 'Reseller is not asked for ads access');
   await page.goto(webBase);
   for (const [path, heading] of [['/about', /Specialists for the work/], ['/faq', /Questions sellers ask/], ['/terms', 'Terms & Conditions'], ['/privacy', 'Privacy Policy'], ['/refund-policy', 'Refund & Cancellation Policy']]) {
     await page.goto(webBase + path);
@@ -634,11 +635,10 @@ test('client: onboarding checklist, marketplace details (no passwords), product 
   await c.getByText('Amazon new listing: Jute Table Runner (SKU JTR-01)').waitFor();
   await c.screenshot({ path: join(SHOTS, '10-catalog.png'), fullPage: true });
 
-  // Tickets are raised with the manager; their updates arrive in Notifications.
+  // Tickets are raised with the manager; their updates arrive in Notifications → All (the Tickets tab holds marketplace tickets).
   const tk = await c.request.post(`${webBase}/api/tickets`, { data: { category: 'SHIPPING_LABELS', subject: 'Label missing for order 171-001', description: 'Order 171-0011223 has no label in today’s batch.', priority: 'P2' } });
   assert.equal(tk.status(), 201);
   await c.click('nav[aria-label="Dashboard"] >> text=Notifications');
-  await c.getByRole('tab', { name: 'Tickets' }).click();
   await c.getByText(/Ticket #\d+ received/).first().waitFor();
 
   // Reports: ask SOLLUNA to send the month's pack to the client's CA.

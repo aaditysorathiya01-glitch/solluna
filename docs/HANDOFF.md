@@ -55,7 +55,7 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 7. Amazon: stock, new listings, brand approval, case replies and final send (with the first real complaint), seller switching.
 8. Settlement-based financial reports when the owner teaches them.
 9. Client's legal name for ticket sign-offs on the second client: the owner said "abhi rehne do".
-10. Before launch: OPEN_DISCUSSIONS §9.
+10. Before launch: OPEN_DISCUSSIONS §9 (item 1, permissions per plan: Amazon part built 27 Dec, see §8).
 Owner decisions open in the daily chat: ROI cut-off, approval rule for launching campaigns, client messages for listing / ad flags, competitor monitoring on public pages.
 
 ## 6. Routines

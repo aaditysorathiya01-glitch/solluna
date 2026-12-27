@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { PageShell } from '@/components/Site';
+import { FEATURES } from '../../../../../packages/permissions/src/features';
+import { amazonAccess } from '../../../../../packages/permissions/src/marketplace-access';
 import { GuideShots } from './GuideShots';
 
 export const metadata: Metadata = { title: 'Add SOLLUNA as a user — SOLLUNA', description: 'Step-by-step: give SOLLUNA access to your Flipkart Seller Hub or Amazon Seller Central without sharing your password.' };
@@ -22,10 +24,26 @@ const GUIDES = {
       'Open Seller Central and click the Settings icon (gear, top right).',
       'Click Manage permissions.',
       'On Manage Employees, click Actions → Invite Employee.',
-      `Fill in Name: ${OPS.name} and E-mail: ${OPS.email}, keep sellerCentral ticked, then click Send Invite. After we accept, click Confirm next to SOLLUNA and give View & Edit for Inventory (Manage Inventory/Add a Product), Products (View Products) and Orders (Manage permissions → SOLLUNA → Manage → set these to View & Edit → Continue). Bank and payment sections are not needed.`,
+      `Fill in Name: ${OPS.name} and E-mail: ${OPS.email}, keep sellerCentral ticked, then click Send Invite. After we accept, click Confirm next to SOLLUNA, then Manage permissions → SOLLUNA → Manage. Set only the areas in the list below that belong to your plan, then Continue. Bank and payment sections are not needed.`,
     ],
   },
 } as const;
+
+const PLAN_ACCESS = (['RESELLER', 'GROWTH', 'PREMIUM'] as const).map((p) => ({ p, rows: amazonAccess((k) => FEATURES[k].plans[p].enabled) }));
+
+function AmazonAreas() {
+  const areas = PLAN_ACCESS[2].rows.map((r) => ({ area: r.area, why: r.why, levels: PLAN_ACCESS.map(({ rows }) => rows.find((x) => x.area === r.area)?.level ?? 'None') }));
+  return (
+    <div className="mt-6 overflow-x-auto" data-testid="amazon-access">
+      <table className="w-full min-w-[34rem] text-left text-sm">
+        <caption className="mb-2 text-left text-sm font-semibold">Areas to set on Amazon, by plan</caption>
+        <thead><tr className="border-b border-ink/10 text-xs text-ink-3"><th className="py-2 pr-3 font-medium">Area</th><th className="py-2 pr-3 font-medium">Reseller</th><th className="py-2 pr-3 font-medium">Growth</th><th className="py-2 font-medium">Premium</th></tr></thead>
+        <tbody>{areas.map((a) => <tr key={a.area} className="border-b border-ink/5 align-top"><td className="py-2 pr-3">{a.area}<span className="block text-xs text-ink-3">{a.why}</span></td>{a.levels.map((l, i) => <td key={i} className={`whitespace-nowrap py-2 pr-3 ${l === 'None' ? 'text-ink-3' : ''}`}>{l}</td>)}</tr>)}</tbody>
+      </table>
+      <p className="mt-2 text-xs text-ink-3">Leave everything else on None. Names on Amazon can differ a little.</p>
+    </div>
+  );
+}
 
 export default async function AddSollunaUser({ searchParams }: { searchParams: Promise<{ mp?: string }> }) {
   const { mp } = await searchParams;
@@ -44,6 +62,7 @@ export default async function AddSollunaUser({ searchParams }: { searchParams: P
                 </li>
               ))}
             </ol>
+            {key === 'amazon' && <AmazonAreas />}
           </section>
         ))}
         <p className="text-sm text-ink-3">Stuck on a step? Send a screenshot to your manager in Manager Chat.</p>

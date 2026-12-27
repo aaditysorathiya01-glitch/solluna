@@ -16,6 +16,7 @@ import { OrchestratorService } from '../orchestrator/orchestrator.service';
 import { ChatService, typingMs, type ChatMessage } from './chat.service';
 import { systemPrompt, TOOLS } from './manager-prompt';
 import { PipelineService } from './pipeline.service';
+import { EntitlementsService } from '../features/entitlements.service';
 import { PIPELINE_KEYS, accessGuide, stepsOf } from './pipelines';
 import { checkInput, checkOutput, flagNotes, rewriteNote, SAFE_FALLBACK, SOFT_VIOLATIONS, type InputFlag, type OutputViolation } from './guardrails';
 import { pace } from '../common/pace';
@@ -94,6 +95,7 @@ export class ManagerAgentService implements OnModuleInit {
     private readonly pipelines: PipelineService,
     private readonly storage: StorageService,
     private readonly forms: CatalogFormsService,
+    private readonly ent: EntitlementsService,
   ) {
     // Listings & Mapping form submitted: assign the task to the client's manager, move the pipeline to the team step,
     // and let the manager acknowledge it in chat (owner, 19 Nov 2026).
@@ -556,7 +558,7 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       const d = z.object({ marketplace: z.enum(['AMAZON', 'FLIPKART']) }).parse(input);
       const a = await this.db.managerAssignment.findFirst({ where: { organizationId: b.orgId, isPrimary: true, endedAt: null }, select: { managerId: true } });
       if (!a) return 'No manager assigned yet; the guide was not sent.';
-      const g = accessGuide(d.marketplace);
+      const g = accessGuide(d.marketplace, d.marketplace === 'AMAZON' ? await this.ent.amazonAccess(b.orgId) : []);
       await this.chat.typeAndPost(b.orgId, a.managerId, g.text, { byAgent: true, images: g.images });
       return `The exact ${d.marketplace === 'FLIPKART' ? 'Flipkart' : 'Amazon'} steps with screenshots were sent to the client. Do not repeat them; add at most one short line.`;
     }

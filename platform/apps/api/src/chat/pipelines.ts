@@ -4,6 +4,7 @@
  * a step is complete. Team steps are done by SOLLUNA staff (or the portal bot later) and advanced from the ops panel.
  */
 import { config } from '../common/config';
+import type { AccessRow } from '../../../../packages/permissions/src/marketplace-access';
 
 export type Marketplace = 'AMAZON' | 'FLIPKART';
 /** form = the client submitted a Listings & Mapping form (checked on the server). */
@@ -31,15 +32,15 @@ const PIN = /^\d{6}$/;
 
 const ADMIN_PATH: Record<Marketplace, string> = {
   FLIPKART: `Flipkart Seller Hub: store name (top right) → Profile → Manage Users (View) → Add New User. Role "${ops.role}", Name "${ops.name}", Email Id "${ops.email}", Phone number = the client's own mobile (owner, 19 Nov 2026), then Save.`,
-  AMAZON: `Amazon Seller Central (India): Home → Settings → Manage permissions → Action → Invite employee. Invite "${ops.email}" (name "${ops.name}"). After SOLLUNA accepts, the client clicks Confirm next to SOLLUNA and gives View & Edit for Inventory (Manage Inventory/Add a Product), Products (View Products) and Orders; bank / payment sections are not needed.`,
+  AMAZON: `Amazon Seller Central (India): Home → Settings → Manage permissions → Action → Invite employee. Invite "${ops.email}" (name "${ops.name}"). After SOLLUNA accepts, the client clicks Confirm next to SOLLUNA and sets only the areas listed by send_access_guide (the list follows the client's plan); bank / payment sections are not needed.`,
 };
 
 const grantAdmin = (mp: Marketplace): PipeStep[] => [
-  { key: 'grant_admin', title: 'Client adds SOLLUNA as admin user', by: 'client',
-    instructions: `Walk the client through giving SOLLUNA admin access, one step at a time: ${ADMIN_PATH[mp]} Never ask for their password or OTP in this step. When they say the invite is sent, save invite_sent = yes.`,
+  { key: 'grant_admin', title: 'Client adds SOLLUNA as a user', by: 'client',
+    instructions: `Walk the client through adding SOLLUNA as a user, one step at a time: ${ADMIN_PATH[mp]} Never ask for their password or OTP in this step. When they say the invite is sent, save invite_sent = yes.`,
     fields: [{ key: 'invite_sent', label: 'Invite sent', kind: 'confirm', required: true }] },
   { key: 'verify_access', title: 'SOLLUNA accepts the invite and verifies access', by: 'team',
-    instructions: 'The team is accepting the invite and checking access. Tell the client it is being verified and you will confirm shortly. Do not ask for anything else in this step. (Team: open the invite from solluna.ops@gmail.com in an Incognito window and sign up / sign in as ops@solluna.co.in only, never with a personal login; on Amazon the client then clicks Confirm and gives View & Edit. Mark this step done once you can see the seller account.)', fields: [] },
+    instructions: 'The team is accepting the invite and checking access. Tell the client it is being verified and you will confirm shortly. Do not ask for anything else in this step. (Team: open the invite from solluna.ops@gmail.com in an Incognito window and sign up / sign in as ops@solluna.co.in only, never with a personal login; on Amazon the client then clicks Confirm and sets the areas from the access guide. Mark this step done once you can see the seller account.)', fields: [] },
 ];
 
 const CHECKLIST: Record<Marketplace, string> = {
@@ -330,12 +331,12 @@ export function amazonSearchTerms(keywords: string[], maxBytes = 250) {
  * Client-facing "add SOLLUNA as a user" guide (owner, 19 Nov 2026): exact steps sent by the server, never written by the
  * model (it once invented a wrong menu path). The help page shows the same steps with screenshots.
  */
-export function accessGuide(mp: Marketplace) {
+export function accessGuide(mp: Marketplace, access: AccessRow[] = []) {
   const images = [1, 2, 3, 4].map((n) => `/guides/${mp.toLowerCase()}-${n}.png`);
-  return { text: accessGuideText(mp), images };
+  return { text: accessGuideText(mp, access), images };
 }
 
-function accessGuideText(mp: Marketplace) {
+function accessGuideText(mp: Marketplace, access: AccessRow[]) {
   if (mp === 'FLIPKART') return [
     'How to add SOLLUNA on Flipkart Seller Hub:',
     '1. Open Seller Hub → click your store name (top right) → Profile.',
@@ -351,7 +352,9 @@ function accessGuideText(mp: Marketplace) {
     '2. Click Manage permissions.',
     '3. On Manage Employees, click Actions → Invite Employee.',
     `4. Fill in Name: ${ops.name} · E-mail: ${ops.email}, keep sellerCentral ticked → Send Invite.`,
-    'After we accept, click Confirm next to SOLLUNA and give View & Edit for Inventory (Manage Inventory/Add a Product), Products (View Products) and Orders (Manage permissions → SOLLUNA → Manage → set these to View & Edit → Continue). Bank and payment sections are not needed.',
+    'After we accept, click Confirm next to SOLLUNA, then Manage permissions → SOLLUNA → Manage. Set only these, then Continue:',
+    ...access.map((a) => `• ${a.area}: ${a.level} (${a.why})`),
+    'Leave everything else on None. Bank and payment sections are not needed. Names on Amazon can differ a little; send us a screenshot if you are not sure.',
     'Screenshots of each step are below 👇',
   ].join('\n');
 }
