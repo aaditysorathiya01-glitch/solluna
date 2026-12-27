@@ -6,8 +6,9 @@ import { dt, errText, useApi } from './ui';
 interface Issue { sku: string; title: string; problem: string; reason: string }
 interface Quality { sku: string; title: string; issue: string; fix: string }
 interface KeywordTip { sku: string; title: string; topic: string; missing: string[]; tip: string }
+interface Rating { sku: string; title: string; rating: number; count: number | null; best: number; since: string | null; change: number; fell: boolean }
 interface Snapshot { checkedAt: string; day: string; counts: Record<string, number>; issues: Issue[]; newIssues?: Issue[]; notes: string; pages: { listings: boolean; inventory: boolean }; quality?: Quality[]; keywords?: { topics: { topic: string; at: string; keywords: string[] }[]; listings: KeywordTip[] } }
-interface View { included: boolean; latest: Snapshot | null; history: { checkedAt: string; counts: Record<string, number>; issues: number }[]; failed: { at: string; error: string | null } | null }
+interface View { included: boolean; latest: Snapshot | null; ratings: Rating[] | null; history: { checkedAt: string; counts: Record<string, number>; issues: number }[]; failed: { at: string; error: string | null } | null }
 
 const key = (i: Issue) => `${(i.sku || i.title).toLowerCase()}|${i.problem.toLowerCase()}`;
 
@@ -45,6 +46,23 @@ export function ListingHealth({ orgId }: { orgId?: string }) {
       {msg && <p className="text-xs text-ink-2">{msg}</p>}
       {data.failed && <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-800">The last check on {dt(data.failed.at)} could not read Flipkart{data.failed.error ? `: ${data.failed.error}` : ''}. It tries again at the next check.</p>}
       {s && (<>
+        <div className="space-y-2">
+          <h4 className="text-sm font-semibold">Ratings</h4>
+          {!data.ratings ? <p className="text-xs text-ink-3">Not read in this check.</p> : data.ratings.length ? (<>
+            <p className="text-xs text-ink-3">As Flipkart shows them, compared with the best rating of the last 30 days of checks.</p>
+            <ul className="divide-y divide-ink/10">
+              {data.ratings.map((r, n) => (
+                <li key={n} className="flex items-start justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0 break-words font-medium">{r.sku || r.title}{r.sku && r.title && <span className="block text-xs font-normal text-ink-3">{r.title}</span>}</span>
+                  <span className="shrink-0 text-right tabular-nums">
+                    {r.rating.toFixed(1)} / 5
+                    <span className={`block text-xs ${r.fell ? 'text-red-700' : 'text-ink-3'}`}>{r.fell ? `Fell from ${r.best.toFixed(1)}` : r.since ? 'No big change' : 'First check'}{r.count !== null ? ` · ${r.count.toLocaleString('en-IN')} ratings` : ''}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>) : <p className="text-xs text-ink-3">Flipkart showed no product rating on its quality page.</p>}
+        </div>
         <div className="space-y-2">
           <h4 className="text-sm font-semibold">Listing quality</h4>
           {s.quality === undefined ? <p className="text-xs text-ink-3">Not checked yet in this result.</p> : s.quality.length ? (

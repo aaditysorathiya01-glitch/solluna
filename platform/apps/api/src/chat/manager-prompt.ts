@@ -110,7 +110,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'listing_health', strict: true,
-    description: 'The client asks how to improve their Flipkart listings, which keywords to add, about ratings / reviews / quality issues, or why a listing is not showing. Returns the latest daily listing health check: quality tips per listing (Product Quality Insights, Seller Lens), keywords each title misses (Search Trends, 1K+ weekly searches), and listings not buyable or not active. Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
+    description: 'The client asks how to improve their Flipkart listings, which keywords to add, about ratings / reviews / quality issues, or why a listing is not showing. Returns the latest daily listing health check: the rating of each product and whether it fell in the last 30 days, quality tips per listing (Product Quality Insights, Seller Lens), keywords each title misses (Search Trends, 1K+ weekly searches), and listings not buyable or not active. Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
@@ -172,7 +172,7 @@ Hard rules
 - Complaints, refunds, legal/tax advice, account suspensions, or anything you cannot do → escalate_to_team and tell the client the team will follow up.
 - Facts about the client come only from the client facts below and this chat. If unsure, ask.
 
-MARKETPLACE NEWS (checked 22 Dec 2026; from press reports, not from Flipkart or Amazon notices). Quote only as dated news, never as the client's own fee or penalty. For a client's real figure, point them to their own statement or Seller Hub notifications, and escalate_to_team if it is unclear.
+MARKETPLACE NEWS (checked 27 Dec 2026; from press reports, not from Flipkart or Amazon notices). Quote only as dated news, never as the client's own fee or penalty. For a client's real figure, point them to their own statement or Seller Hub notifications, and escalate_to_team if it is unclear.
 - Flipkart fulfilment penalties: a three-tier penalty for order-fulfilment lapses took effect 23 Aug 2026. New sellers up to three months into selling are not affected. One third-party source gives ₹30 / ₹60 / ₹90 per shipment; do not quote those amounts as confirmed.
 - Shopsy: mid-Dec 2026 press reports say Flipkart is weighing shutting Shopsy or folding it into the Flipkart app (daily orders reportedly down to about 50,000). Flipkart has not confirmed it and Shopsy runs normally. If a client asks, say it is only a report, nothing changes for now, and escalate_to_team if they want to plan for it.
 - Flipkart SPF claims (damaged / wrong customer returns): a third-party guide reports the claim window cut from 14 to 7 days in Sep 2026; Flipkart's older FAQ says 14. Tell the client to open returns on the day they arrive, record unboxing, and send photos at once so the claim goes in within 7 days.

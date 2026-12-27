@@ -10,6 +10,7 @@ import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.s
 import { PortalBotService } from './portal-bot.service';
 import { FlipkartPageViewService } from './flipkart-page-view.service';
 import { FlipkartKeywordsService } from './flipkart-keywords.service';
+import { RATING_DAYS, RatingRow, RatingView, checkedRatings, ratingChanges, ratingLine } from './ratings-watch';
 
 /**
  * Listing Health Monitoring (Growth+, daily run 23 Dec 2026). Once a day at 7 PM IST the bot opens the client's Flipkart
@@ -35,6 +36,8 @@ export interface HealthSnapshot {
   exact?: { states: Record<string, number>; read: number; total: number; zeroStock: number; fields: string[] };
   /** Owner, 24 Dec 2026: what helps improve listings. Quality from Product Quality Insights + Seller Lens (read only). */
   quality?: QualityTip[];
+  /** Ratings watch (27 Dec 2026): each product's rating as Product Quality Insights shows it. Absent = page not read. */
+  ratings?: RatingRow[];
   /** Keywords from Flipkart Search Trends (1K+ weekly searches, no other brand) that a listing's title does not use. */
   keywords?: { topics: { topic: string; at: string; keywords: string[] }[]; listings: KeywordTip[] };
 }
@@ -83,11 +86,20 @@ export class ListingHealthService implements OnModuleInit {
     return row ? { at: row.createdAt, snap: row.input as unknown as HealthSnapshot } : null;
   }
 
+  /** The latest ratings compared with the earlier checks of the last 30 days. null = the latest check could not read them. */
+  private async ratings(orgId: string, l: { at: Date; snap: HealthSnapshot }): Promise<RatingView[] | null> {
+    return l.snap.ratings ? ratingChanges(l.snap.ratings, await this.earlierRatings(orgId, l.at), l.at) : null;
+  }
+  private async earlierRatings(orgId: string, before: Date) {
+    const rows = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND, status: 'DONE', createdAt: { lt: before, gte: new Date(before.getTime() - RATING_DAYS * 86_400_000) } }, orderBy: { createdAt: 'desc' }, take: 60, select: { createdAt: true, input: true } });
+    return rows.map((r) => ({ at: r.createdAt, rows: (r.input as unknown as HealthSnapshot).ratings ?? [] }));
+  }
+
   /** Client / staff page: the latest check and the last 14 days of counts. */
   async view(user: AuthUser, orgIdParam?: string) {
     const orgId = await this.orgFor(user, orgIdParam);
     const included = await this.included(orgId);
-    if (!included) return { included, latest: null, history: [], failed: null };
+    if (!included) return { included, latest: null, ratings: null, history: [], failed: null };
     const rows = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND }, orderBy: { createdAt: 'desc' }, take: 20, select: { status: true, input: true, error: true, createdAt: true } });
     const done = rows.filter((r) => r.status === 'DONE');
     const last = done[0];
@@ -95,6 +107,7 @@ export class ListingHealthService implements OnModuleInit {
     return {
       included,
       latest: last ? { checkedAt: last.createdAt, ...(last.input as unknown as HealthSnapshot) } : null,
+      ratings: last ? await this.ratings(orgId, { at: last.createdAt, snap: last.input as unknown as HealthSnapshot }) : null,
       history: done.slice(0, 14).map((r) => ({ checkedAt: r.createdAt, counts: (r.input as unknown as HealthSnapshot).counts, issues: (r.input as unknown as HealthSnapshot).issues.length })),
       failed,
     };
@@ -122,7 +135,9 @@ export class ListingHealthService implements OnModuleInit {
     const fresh = s.newIssues?.length ? `\nNew since the previous check: ${s.newIssues.length}.` : '';
     const q = s.quality?.length ? `\nListing quality (Product Quality Insights / Seller Lens):\n${s.quality.slice(0, 20).map((x) => `- ${x.sku || x.title}: ${x.issue}${x.fix ? ` → ${x.fix}` : ''}`).join('\n')}` : '';
     const kws = s.keywords?.listings.length ? `\nKeywords the titles miss (Flipkart Search Trends, 1K+ weekly searches):\n${s.keywords.listings.slice(0, 20).map((x) => `- ${x.sku || x.title}: ${x.missing.join(', ')}${x.tip ? ` (${x.tip})` : ''}`).join('\n')}` : '';
-    return `Flipkart listing health, checked ${istNow(l.at).toISOString().slice(0, 16).replace('T', ' ')} IST (read only).${q}${kws}\nCounts: ${counts}.\nListings with a problem (${s.issues.length}):\n${issues}${fresh}${s.notes ? `\nNote: ${s.notes}` : ''}\nFixing a listing changes it on Flipkart and needs the client's approval.`;
+    const rt = await this.ratings(orgId, l);
+    const stars = rt === null ? '\nRatings: not read in this check.' : rt.length ? `\nRatings Flipkart shows (lowest first, products that fell on top):\n${rt.slice(0, 20).map((x) => `- ${ratingLine(x)}`).join('\n')}` : '\nRatings: the page showed no product rating.';
+    return `Flipkart listing health, checked ${istNow(l.at).toISOString().slice(0, 16).replace('T', ' ')} IST (read only).${stars}${q}${kws}\nCounts: ${counts}.\nListings with a problem (${s.issues.length}):\n${issues}${fresh}${s.notes ? `\nNote: ${s.notes}` : ''}\nFixing a listing changes it on Flipkart and needs the client's approval.`;
   }
 
   private async tick(now = new Date()) {
@@ -170,17 +185,23 @@ export class ListingHealthService implements OnModuleInit {
       const prev = await this.latest(orgId);
       const before = new Set((prev?.snap.issues ?? []).map(key));
       // Owner, 24 Dec 2026: quality and keyword tips are what helps improve listings. Each part fails on its own.
-      const quality = await this.quality(orgId).catch((e: Error) => { read.notes = `${read.notes} Listing quality not read: ${e.message.slice(0, 120)}`.trim(); return undefined; });
+      const found = await this.quality(orgId).catch((e: Error) => { read.notes = `${read.notes} Listing quality not read: ${e.message.slice(0, 120)}`.trim(); return undefined; });
       const titles = [...new Map([...(exact?.titles ?? []), ...read.titles].filter((t) => t.title).map((t) => [(t.sku || t.title).toLowerCase(), t])).values()].slice(0, 40);
       const keywords = await this.keywords(orgId, titles, prev?.snap.keywords?.topics ?? []).catch((e: Error) => { read.notes = `${read.notes} Keywords not checked: ${e.message.slice(0, 120)}`.trim(); return undefined; });
       const { titles: _t, ...readOut } = read;
-      const snap: HealthSnapshot = { day, ...readOut, quality, keywords, pages: { listings: ok(listings), inventory: ok(inventory), data: Boolean(exact) }, ...(exact ? { exact: { states: exact.states, read: exact.read, total: exact.total, zeroStock: exact.zeroStock, fields: exact.fields } } : {}) };
+      const snap: HealthSnapshot = { day, ...readOut, quality: found?.tips, ratings: found?.ratings, keywords, pages: { listings: ok(listings), inventory: ok(inventory), data: Boolean(exact) }, ...(exact ? { exact: { states: exact.states, read: exact.read, total: exact.total, zeroStock: exact.zeroStock, fields: exact.fields } } : {}) };
+      // Compared before this check is saved, so that it is not compared with itself.
+      const lows = (snap.ratings ? ratingChanges(snap.ratings, await this.earlierRatings(orgId, new Date())) : []).filter((x) => x.newLow);
       snap.newIssues = prev ? snap.issues.filter((i) => !before.has(key(i))) : [];
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND, status: 'DONE', input: { ...snap, by } as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'listing_health.check', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { by, counts: snap.counts, issues: snap.issues.length, newIssues: snap.newIssues.length } }).catch(() => undefined);
       if (snap.newIssues.length) {
         const lines = snap.newIssues.slice(0, 15).map((i) => `- ${i.sku || i.title}: ${i.problem}${i.reason ? ` (${i.reason})` : ''}`).join('\n');
         await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Listing health (Flipkart): ${snap.newIssues.length} new listing problem(s) since the last check.\n${lines}\nFixing them changes the listing and needs the client's approval.` } }).catch(() => undefined);
+      }
+      // Ratings watch: a product whose rating reached a new 30-day low, 0.2 or more under its best. Owner's private chat only.
+      if (lows.length) {
+        await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Ratings (Flipkart): ${lows.length} product rating(s) fell.\n${lows.slice(0, 15).map((x) => `- ${ratingLine(x)}`).join('\n')}\nLook at the newest reviews and "Why returns" for the reason first.` } }).catch(() => undefined);
       }
       return snap;
     } catch (e) {
@@ -303,21 +324,24 @@ export class ListingHealthService implements OnModuleInit {
    * Listing quality (owner, 24 Dec 2026): Growth → Product Quality Insights and Growth → Seller Lens, read only. Haiku lists
    * each listing the pages flag (ratings, reviews, quality, content or image issues) with Flipkart's point and one fix.
    */
-  private async quality(orgId: string): Promise<QualityTip[]> {
+  private async quality(orgId: string): Promise<{ tips: QualityTip[]; ratings?: RatingRow[] }> {
     const qi = await this.pages.view(orgId, { page: 'quality' });
     const lens = await this.pages.view(orgId, { page: 'seller_lens' });
     const ok = (t: string) => t.startsWith('Opened ');
     if (!ok(qi) && !ok(lens)) throw new Error('Product Quality Insights and Seller Lens could not be opened');
     const system = [
       'You read the visible text of two Flipkart Seller Hub pages of one seller: Product Quality Insights (ratings, reviews, quality issues per product) and Seller Lens (content and image insights).',
-      'Return ONLY JSON: [{"sku": string, "title": string, "issue": string, "fix": string}].',
-      'One entry per listing the text flags: low rating, bad reviews or a review theme, a quality issue, missing or weak content, image problems, or any suggestion Flipkart shows for it.',
+      'Return ONLY JSON: {"tips": [{"sku": string, "title": string, "issue": string, "fix": string}], "ratings": [{"sku": string, "title": string, "rating": number, "count": number | null}]}.',
+      'ratings: every product for which PRODUCT QUALITY INSIGHTS shows its own average star rating (1 to 5), copied exactly, sku / title exactly as shown. count = its number of ratings if shown, else null. Leave out a product with no rating shown, and never use a seller rating, a target or a category average. At most 60.',
+      'tips: one entry per listing the text flags: low rating, bad reviews or a review theme, a quality issue, missing or weak content, image problems, or any suggestion Flipkart shows for it.',
       'issue = what the page says, short, with the number when shown (e.g. "rating 3.4, 12 reviews mention leakage"). fix = one practical change to the listing or product that answers it (title, images, description, size chart, packaging, quality check). sku / title as shown, else "".',
-      'Only what the text shows: never invent a listing, number or complaint. Return [] if nothing is flagged. At most 40.',
+      'Only what the text shows: never invent a listing, number or complaint. An empty list if nothing is flagged. At most 40 tips.',
     ].join('\n');
-    const arr = await this.ask<Partial<QualityTip>[]>(orgId, 'listing health quality', system, `PRODUCT QUALITY INSIGHTS:\n${ok(qi) ? qi : '(not read)'}\n\nSELLER LENS:\n${ok(lens) ? lens : '(not read)'}`);
+    const out = await this.ask<{ tips?: Partial<QualityTip>[]; ratings?: unknown }>(orgId, 'listing health quality', system, `PRODUCT QUALITY INSIGHTS:\n${ok(qi) ? qi : '(not read)'}\n\nSELLER LENS:\n${ok(lens) ? lens : '(not read)'}`, 8000);
+    if (!Array.isArray(out.tips)) throw new Error('the quality answer had no tips list');
     const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-    return (Array.isArray(arr) ? arr : []).slice(0, 40).map((x) => ({ sku: s(x.sku, 80), title: s(x.title, 160), issue: s(x.issue, 200), fix: s(x.fix, 240) })).filter((x) => (x.sku || x.title) && x.issue);
+    const tips = out.tips.slice(0, 40).map((x) => ({ sku: s(x.sku, 80), title: s(x.title, 160), issue: s(x.issue, 200), fix: s(x.fix, 240) })).filter((x) => (x.sku || x.title) && x.issue);
+    return { tips, ...(ok(qi) ? { ratings: checkedRatings(out.ratings, qi) } : {}) };
   }
 
   /**
