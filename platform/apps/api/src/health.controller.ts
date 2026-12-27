@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { Public } from './auth/decorators';
 import { PrismaService } from './common/prisma.service';
 import { SkillsService } from './features/skills.service';
@@ -11,7 +11,9 @@ export class HealthController {
 
   @Public() @Get()
   async health() {
-    await this.db.$queryRaw`SELECT 1`;
+    // Asked every few seconds by Render: it must not wake the database (free plan). A failing database shows here
+    // because the site's own questions fail.
+    if (this.db.failingSince && Date.now() - this.db.failingSince > 60_000) throw new ServiceUnavailableException('Database cannot be reached');
     return {
       ok: true,
       skillsLoaded: this.skills.list().length,

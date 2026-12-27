@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
+import { every } from '@/lib/every';
 
 const STATUS_STYLE: Record<string, string> = {
   COMPLETED: 'bg-emerald-50 text-emerald-800', PARTIALLY_COMPLETED: 'bg-amber-50 text-amber-800', CANCELLED: 'bg-ink/5 text-ink-3',
@@ -102,7 +103,7 @@ export function NotificationBell({ dark = false }: { dark?: boolean }) {
   const refresh = useCallback(async () => {
     try { setCount((await api<{ count: number }>('/notifications/unread-count')).count); } catch { /* signed out */ }
   }, []);
-  useEffect(() => { refresh(); const t = setInterval(refresh, 60_000); return () => clearInterval(t); }, [refresh]);
+  useEffect(() => { refresh(); const stop = every(refresh, 60_000); return stop; }, [refresh]);
   async function toggle() {
     if (!open) setItems(await api<Notification[]>('/notifications'));
     setOpen(!open);

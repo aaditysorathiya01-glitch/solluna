@@ -10,6 +10,7 @@ import { EntitlementsService } from '../features/entitlements.service';
 import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.service';
 import { PortalBotService } from './portal-bot.service';
 import { FlipkartPageViewService } from './flipkart-page-view.service';
+import { pace } from '../common/pace';
 
 /**
  * Ads check (Growth+, ADS_MANAGEMENT; daily run 25 Dec 2026). Every day at 8 PM IST the bot opens the client's Flipkart
@@ -61,7 +62,7 @@ export class AdsHealthService implements OnModuleInit {
       return this.text(orgId);
     });
     if (process.env.ADS_CHECK === 'off') return;
-    setInterval(() => { this.tick().catch((e) => this.log.warn(`ads check tick: ${(e as Error).message}`)); }, 5 * 60_000).unref();
+    pace.every(5 * 60_000, () => this.tick().catch((e) => this.log.warn(`ads check tick: ${(e as Error).message}`)));
   }
 
   private async orgFor(user: AuthUser, orgId?: string) {

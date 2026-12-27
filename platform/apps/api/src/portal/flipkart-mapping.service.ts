@@ -9,6 +9,7 @@ import { PipelineService } from '../chat/pipeline.service';
 import type { AuthUser } from '../auth/auth.types';
 import { PortalBotService } from './portal-bot.service';
 import { fillOffer, offerProblems, openOffer, SUBMIT as AMAZON_SUBMIT } from './amazon-offer';
+import { pace } from '../common/pace';
 
 /**
  * Flipkart mapping bot (owner, 21 Nov 2026: "mapping AI karega, team nahi").
@@ -75,7 +76,7 @@ export class FlipkartMappingService implements OnModuleInit {
       await this.prepare(null, e.requestId).catch((err) => this.log.warn(`auto prepare ${e.requestId}: ${(err as Error).message}`));
     });
     // Live check: submitted offers are looked up in My Listings → Active (15 min after Submit, then every 3 hours, 14 days).
-    setInterval(() => this.liveSweep().catch((e) => this.log.warn(`live sweep: ${(e as Error).message}`)), 5 * 60_000).unref();
+    pace.every(5 * 60_000, () => this.liveSweep().catch((e) => this.log.warn(`live sweep: ${(e as Error).message}`)));
   }
 
   private sweeping = false;

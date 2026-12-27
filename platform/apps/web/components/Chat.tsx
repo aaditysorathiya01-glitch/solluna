@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
+import { every } from '@/lib/every';
 
 export interface ChatMessage {
   id: string; body: string; createdAt: string; readAt: string | null; isInternalNote: boolean; byAgent?: boolean; senderType: 'CUSTOMER' | 'STAFF';
@@ -280,7 +281,7 @@ function PipelinesCard({ orgId }: { orgId: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const load = useCallback(() => api<PipelineRow[]>(`/ops/chats/${orgId}/pipelines`).then(setRows).catch(() => setRows([])), [orgId]);
-  useEffect(() => { load(); const t = setInterval(load, 15_000); return () => clearInterval(t); }, [load]);
+  useEffect(() => { load(); const stop = every(load, 15_000); return stop; }, [load]);
   const act = async (path: string, label: (r: Record<string, string>) => string, body?: unknown) => {
     setErr(null); setShown(null);
     try { const r = await api<Record<string, string>>(`/ops/chats/${orgId}/pipelines/${path}`, { method: 'POST', body }); setShown(label(r)); setInputs({}); load(); }

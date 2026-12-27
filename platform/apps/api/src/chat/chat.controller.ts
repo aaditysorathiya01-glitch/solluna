@@ -14,6 +14,7 @@ import { filter, from, interval, map, merge, Observable, switchMap } from 'rxjs'
 import { CurrentUser, CustomerOnly, StaffOnly } from '../auth/decorators';
 import type { AuthUser } from '../auth/auth.types';
 import { AccessService } from '../common/access.service';
+import { ChainService } from '../chain/chain.service';
 import { ChatService, type ChatEvent } from './chat.service';
 import { ManagerAgentService } from './manager-agent.service';
 import { AgentEvalsService } from './agent-evals.service';
@@ -95,7 +96,7 @@ export class OpsChatController {
 @Controller('admin')
 @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER')
 export class AdminClientsController {
-  constructor(private readonly fast: FlipkartFastListingService, private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService, private readonly amzTicket: AmazonTicketService, private readonly fkBrand: FlipkartBrandApprovalService) {}
+  constructor(private readonly chain: ChainService, private readonly fast: FlipkartFastListingService, private readonly chat: ChatService, private readonly agent: ManagerAgentService, private readonly evals: AgentEvalsService, private readonly spapi: SpApiService, private readonly purge: TestClientPurgeService, private readonly bot: PortalBotService, private readonly fkMap: FlipkartMappingService, private readonly fkReports: FlipkartReportsService, private readonly fkListing: FlipkartListingService, private readonly amzReports: AmazonReportsService, private readonly fkTicket: FlipkartTicketService, private readonly amzTicket: AmazonTicketService, private readonly fkBrand: FlipkartBrandApprovalService) {}
 
   /** Portal bot probe (super admin): run a few steps in Seller Hub / Seller Central and get screenshots back. */
   @Post('portal-bot/probe') @HttpCode(200) @StaffOnly('SUPER_ADMIN') probe(@CurrentUser() u: AuthUser, @Body() body: unknown) { return this.bot.startProbe(u, body); }
@@ -135,6 +136,9 @@ export class AdminClientsController {
   @Post('portal-bot/new-listings/stop/:orgId') @HttpCode(200) @StaffOnly('SUPER_ADMIN') stopListings(@CurrentUser() u: AuthUser, @Param('orgId') orgId: string) { return this.fkListing.stopAll(u, orgId); }
   @Post('portal-bot/runs/:id/reject') @HttpCode(200) @StaffOnly('SUPER_ADMIN') async rejectRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { note?: string }) { const note = typeof body?.note === 'string' ? body.note : undefined; return (await this.fkMap.get(id)).kind === 'FLIPKART_NEW_LISTING' ? this.fkListing.reject(u, id, note) : this.fkMap.reject(u, id, note); }
   @Post('portal-bot/runs/:id/answers') @HttpCode(200) @StaffOnly('SUPER_ADMIN', 'OPERATIONS_MANAGER') answerRun(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() body: { answers?: unknown }) { return this.fkListing.staffAnswer(u, id, body?.answers); }
+
+  /** Main database, copies, backups and how much of the free limits is used. */
+  @Get('database') @StaffOnly('SUPER_ADMIN') database() { return this.chain.status(); }
 
   /** Bot browser minutes per client and task for a month. */
   @Get('portal-bot/time') @StaffOnly('SUPER_ADMIN') botTime(@Query('month') month?: string) { return this.bot.botTime(month); }

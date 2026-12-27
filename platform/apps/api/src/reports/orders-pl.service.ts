@@ -18,6 +18,7 @@ import { writeXlsx } from './xlsx-writer';
 import { periodDate } from './reports.service';
 import { amazonToFlipkartShape, mergeAmazonTransactions, parseAmazonOrders, parseAmazonTransactions, rangeFromName } from './amazon-orders-pl';
 import { buildLines, bySku, byItem, mergeSettlements, parseOrdersReport, parsePlReportOrders, parseSettlement, skuKey, storeLines, suggestItem, summarize, type PlLine, type SettlementFile, type StoredLine } from './flipkart-orders-pl';
+import { pace } from '../common/pace';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const monthName = (p: string) => `${MONTHS[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
@@ -59,7 +60,7 @@ export class OrdersPlService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    setInterval(() => this.tick().catch((e) => this.log.error(e)), 3000).unref();
+    pace.every(3000, () => this.tick().catch((e) => this.log.error(e)));
     this.agent.ownerActions.set('pl_report', (orgId, input) => this.ownerPl(orgId, input));
   }
 

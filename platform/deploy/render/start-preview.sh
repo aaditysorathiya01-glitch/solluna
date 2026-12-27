@@ -4,22 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 WEB_PORT="${PORT:-3000}"
-# NEON_DATABASE_URL set: move to Neon. The first start copies every row from the old database and checks the
-# counts; only a complete, verified copy switches DATABASE_URL. Later starts never touch the old database.
-if [ -n "${NEON_DATABASE_URL:-}" ]; then
-  # Accept the value as pasted from Neon (e.g. wrapped in psql '...' or quotes); keep only the URL itself.
-  NEON_URL="$(printf '%s' "$NEON_DATABASE_URL" | grep -oE "postgres(ql)?://[^'\" ]+" | head -n1 || true)"
-  NEON_URL="${NEON_URL/-pooler./.}" # migrations need the direct (non-pooled) host
-  NEON_URL="$(printf '%s' "$NEON_URL" | sed -E 's/([?&])channel_binding=[^&]*&?/\1/; s/[?&]$//')"
-  if [ -z "$NEON_URL" ]; then echo "[db] NEON_DATABASE_URL has no postgresql:// URL in it"
-  else case "$NEON_URL" in *\?*) ;; *) NEON_URL="$NEON_URL?sslmode=require" ;; esac; fi
-  if DATABASE_URL="$NEON_URL" node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma \
-    && OLD_DATABASE_URL="$DATABASE_URL" NEW_DATABASE_URL="$NEON_URL" node apps/api/prisma/copy-db.mjs; then
-    export DATABASE_URL="$NEON_URL"
-    echo "[db] using Neon"
-  else
-    echo "[db] Neon copy failed, staying on the old database"
-  fi
+# Database chain (owner, 27 Dec 2026; docs/plans/DATABASE_SAFETY_PLAN.md): NEON_DATABASE_URL first, then
+# SUPABASE_DATABASE_URL, then AIVEN_DATABASE_URL. The start step finds the main one (never an empty or outdated one).
+if [ -n "${NEON_DATABASE_URL:-}${SUPABASE_DATABASE_URL:-}${AIVEN_DATABASE_URL:-}" ]; then
+  DB_ENV_FILE="$(mktemp)"; export DB_ENV_FILE
+  PLATFORM_DIR="$PWD" node --max-old-space-size=200 apps/api/dist/apps/api/src/chain/start.js
+  # shellcheck disable=SC1090
+  . "$DB_ENV_FILE"; rm -f "$DB_ENV_FILE"
 fi
 node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma
 node apps/api/prisma/bot-admin.mjs || true # preview automation login (owner, 8 Dec 2026)

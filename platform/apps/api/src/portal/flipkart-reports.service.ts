@@ -24,6 +24,7 @@ import type { AmazonReportsService } from './amazon-reports.service';
  * whole of last month; they go into the client's CA pack and the CA pipeline's team step is completed.
  */
 import { filesFor, type FileSpec, type Kind, type Purpose } from './flipkart-files';
+import { pace } from '../common/pace';
 export { filesFor };
 interface OwnerAsk { reports?: string[]; from_month?: string; to_month?: string }
 const RC = 'https://seller.flipkart.com/index.html#dashboard/metrics/report-centre?query=';
@@ -71,7 +72,7 @@ export class FlipkartReportsService implements OnModuleInit {
   onModuleInit() {
     this.agent.caFiles = (orgId, mp, period) => this.managerCa(orgId, mp, period);
     this.agent.ownerActions.set('flipkart_reports', (orgId, input) => this.ownerFetch(orgId, input as OwnerAsk));
-    setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
+    pace.every(60_000, () => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)));
   }
 
   /** Every minute: open this month's fetches for connected Flipkart clients (from the 20th), then run what is due. */

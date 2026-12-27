@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { uploadFile } from './Chat';
+import { every } from '@/lib/every';
 
 interface OwnerMsg { id: string; sender: 'OWNER' | 'MANAGER'; kind: string; body: string; createdAt: string; attachments?: { id: string; fileName: string }[] | null }
 interface OwnerChatData { manager: string | null; messages: OwnerMsg[]; rules: { key: string; value: string }[] }
@@ -17,7 +18,7 @@ export function OwnerChat({ orgId }: { orgId: string }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const load = useCallback(() => api<OwnerChatData>(`/ops/chats/${orgId}/owner-chat`).then(setX).catch((e) => setErr((e as Error).message)), [orgId]);
-  useEffect(() => { load(); const t = setInterval(load, 30_000); return () => clearInterval(t); }, [load]);
+  useEffect(() => { load(); const stop = every(load, 30_000); return stop; }, [load]);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [x?.messages.length, busy]);
   const first = x?.manager?.split(' ')[0] ?? 'Manager';
 

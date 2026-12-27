@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from 'crypto';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { z } from 'zod';
 import { AuditService } from '../common/audit.service';
+import { pace } from '../common/pace';
 import { PrismaService } from '../common/prisma.service';
 import { sumBotTime, type BotTask } from './bot-time';
 import { config } from '../common/config';
@@ -143,12 +144,14 @@ export class PortalBotService {
     if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
     const key = orgId ? `${profile}:${orgId}` : profile;
     const releaseLocks = await this.acquire(key);
+    if (pace.frozen) { releaseLocks(); throw new BadRequestException('SOLLUNA is being updated. Please try again in a few minutes.'); }
     const startedAt = new Date();
     let session: { connectUrl: string; release: () => Promise<void> };
     try { session = await this.startSession(key); } catch (e) { releaseLocks(); throw e; }
     const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 30_000 }).catch(async (e) => { await session.release(); releaseLocks(); throw e; });
     // Bot time (Admin → Bot time): never allowed to stop a job, so errors are ignored.
     const timed = this.db.botSession.create({ data: { organizationId: orgId ?? null, task, startedAt }, select: { id: true } }).catch(() => null);
+    pace.bots++;
     const ctx = browser.contexts()[0];
     // Speed (owner, 21 Dec 2026): pictures, fonts and videos are not loaded; the bot reads text and clicks buttons.
     // Login / captcha hosts always load in full. BOT_BLOCK_ASSETS=off turns it off; jobs that look at images opt out.
@@ -168,6 +171,8 @@ export class PortalBotService {
     const close = async () => {
       if (closed) return;
       closed = true;
+      pace.bots--;
+      pace.touch();
       await browser.close().catch(() => undefined);
       await session.release();
       releaseLocks();

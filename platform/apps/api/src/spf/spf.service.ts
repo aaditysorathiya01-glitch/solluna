@@ -14,6 +14,7 @@ import { PortalBotService } from '../portal/portal-bot.service';
 import { ManagerAgentService } from '../chat/manager-agent.service';
 import type { ReturnInfo } from '../stock/stock.service';
 import { OTHER_TYPES, claimChoices, type SpfIssue } from './spf-texts';
+import { pace } from '../common/pace';
 
 /**
  * Flipkart SPF claims (owner, 22 Dec 2026). The client presses "SPF claim" on a return, picks Fake / Damaged / Something is
@@ -103,7 +104,7 @@ export class SpfService implements OnModuleInit {
       return rows.map((c) => `${c.orderId} ${c.item || c.sku}: ${c.status}${c.claimId ? ` (claim ID ${c.claimId})` : ''}${c.issue ? `, issue ${c.issue}` : ''}${c.approvedPaise ? `, approved ₹${c.approvedPaise / 100}` : ''}${c.result ? `, Flipkart: ${c.result}` : ''}${c.error ? `, error: ${c.error}` : ''}`).join('\n');
     });
     if (process.env.SPF_BOT === 'off') return;
-    setInterval(() => { this.tick().catch((e) => this.log.warn(`spf tick: ${(e as Error).message}`)); }, 60_000).unref();
+    pace.every(60_000, () => this.tick().catch((e) => this.log.warn(`spf tick: ${(e as Error).message}`)));
   }
 
   private async orgFor(user: AuthUser, orgId?: string) {

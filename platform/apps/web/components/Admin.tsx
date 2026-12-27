@@ -16,7 +16,7 @@ const ROLES = ['SUPER_ADMIN', 'OPERATIONS_MANAGER', 'LISTING_EXECUTIVE', 'ADS_MA
 
 export function AdminConsole({ role }: { role: string }) {
   const superAdmin = role === 'SUPER_ADMIN';
-  const tabs = [['overview', 'Overview'], ['clients', 'Clients'], ['team', 'Team'], ['plans', 'Plans'], ['payments', 'Payments'], ['manager-cost', 'Manager cost'], ['ops-mail', 'Ops mailbox'], ['inquiries', 'Enquiries'], ['announce', 'Announcements'], ...(superAdmin ? [['portal-bot', 'Portal bot'] as const, ['bot-time', 'Bot time'] as const, ['promo', 'Promo codes'] as const, ['audit', 'Audit log'] as const] : [])] as const;
+  const tabs = [['overview', 'Overview'], ['clients', 'Clients'], ['team', 'Team'], ['plans', 'Plans'], ['payments', 'Payments'], ['manager-cost', 'Manager cost'], ['ops-mail', 'Ops mailbox'], ['inquiries', 'Enquiries'], ['announce', 'Announcements'], ...(superAdmin ? [['database', 'Database'], ['portal-bot', 'Portal bot'] as const, ['bot-time', 'Bot time'] as const, ['promo', 'Promo codes'] as const, ['audit', 'Audit log'] as const] : [])] as const;
   const [tab, setTab] = useState<string>('overview');
   const [flash, setFlash] = useState<FlashMsg>(null);
   return (
@@ -33,6 +33,7 @@ export function AdminConsole({ role }: { role: string }) {
       {tab === 'ops-mail' && <OpsMailPanel />}
       {tab === 'inquiries' && <InquiriesPanel onFlash={setFlash} />}
       {tab === 'announce' && <AnnouncePanel onFlash={setFlash} />}
+      {tab === 'database' && superAdmin && <DatabasePanel />}
       {tab === 'bot-time' && superAdmin && <BotTimePanel />}
       {tab === 'portal-bot' && superAdmin && <PortalBotPanel onFlash={setFlash} />}
       {tab === 'promo' && superAdmin && <PromoPanel onFlash={setFlash} />}
@@ -384,6 +385,47 @@ interface BotTime { month: string; since: string | null; minutes: number; sessio
 const mins = (n: number) => (n >= 60 ? `${Math.floor(n / 60)} h ${Math.round(n % 60)} min` : `${n} min`);
 
 /** How long the bots keep a cloud browser open, per task and per client (measured, not estimated). */
+type DbUsage = { hours: number; transfer: number; size: number };
+type DbStatus = { on: false } | {
+  on: true; main: string; shiftAt: number; percent: number; usage: DbUsage | null; limits: DbUsage; missing: string[]; rescued: number;
+  copies: { provider: string; ok: boolean; syncedAt: string | null; error: string | null }[];
+  backups: { on: boolean; last: { name: string; at: string; bytes: number } | null; error: string | null }; lastTry: { at: string; to: string; result: string } | null;
+};
+const DB_NAMES: Record<string, string> = { NEON: 'Neon', SUPABASE: 'Supabase', AIVEN: 'Aiven' };
+/** Main database, its copies and backups (docs/plans/DATABASE_SAFETY_PLAN.md). */
+function DatabasePanel() {
+  const { data: d, error } = useApi<DbStatus>('/admin/database');
+  if (error) return <Empty>{error}</Empty>;
+  if (!d) return null;
+  if (!d.on) return <Empty>The database chain is not set up on this server.</Empty>;
+  const mb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
+  const used: [string, string, number][] = d.usage ? [
+    ['Hours awake this month', d.limits.hours ? `${d.usage.hours.toFixed(1)} of ${Math.round(d.limits.hours)}` : `${d.usage.hours.toFixed(1)}, no limit`, d.limits.hours ? d.usage.hours / d.limits.hours : 0],
+    ['Transfer this month (estimate)', d.limits.transfer ? `${mb(d.usage.transfer)} of ${mb(d.limits.transfer)}` : `${mb(d.usage.transfer)}, no limit`, d.limits.transfer ? d.usage.transfer / d.limits.transfer : 0],
+    ['Size', d.limits.size ? `${mb(d.usage.size)} of ${mb(d.limits.size)}` : mb(d.usage.size), d.limits.size ? d.usage.size / d.limits.size : 0],
+  ] : [];
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Kpi label="Main database" value={DB_NAMES[d.main] ?? d.main} sub={`Moves by itself at ${d.shiftAt}%`} />
+        <Kpi label="Limit used" value={d.usage ? `${d.percent}%` : 'Not measured yet'} sub="The highest of the three below" />
+        <Kpi label="Last backup" value={d.backups.last ? d.backups.last.name : d.backups.on ? 'None yet' : 'Not set up'} sub={d.backups.error ?? (d.backups.last ? `${mb(d.backups.last.bytes)}, opened and checked` : 'Every night at 3 AM')} />
+      </div>
+      {used.length > 0 && <div className="card divide-y divide-ink/5">{used.map(([label, text, part]) => (
+        <div key={label} className="p-4 text-sm">
+          <div className="flex flex-wrap justify-between gap-2"><span>{label}</span><span className="font-semibold">{text}</span></div>
+          {part > 0 && <div className="mt-2 h-1.5 rounded-full bg-ink/10"><div className="h-full rounded-full bg-ink" style={{ width: `${Math.min(100, Math.round(part * 100))}%` }} /></div>}
+        </div>))}</div>}
+      <div className="card divide-y divide-ink/5">
+        {d.copies.map((c) => <div key={c.provider} className="flex flex-wrap justify-between gap-2 p-4 text-sm"><span className="font-medium">Copy on {DB_NAMES[c.provider]}</span><span className={c.ok ? '' : 'text-red-700'}>{c.ok && c.syncedAt ? `Up to date, last change copied ${dt(c.syncedAt)}` : c.error}</span></div>)}
+        {d.missing.map((p) => <div key={p} className="flex flex-wrap justify-between gap-2 p-4 text-sm"><span className="font-medium">{DB_NAMES[p]}</span><span className="text-ink-3">Not connected</span></div>)}
+      </div>
+      {d.lastTry && <p className="text-sm text-ink-3">Last move: {dt(d.lastTry.at)} to {DB_NAMES[d.lastTry.to]}, {d.lastTry.result}</p>}
+      {d.rescued > 0 && <p className="card p-4 text-sm">{d.rescued} rows from an earlier main database had not reached the copy. They are saved and need a look.</p>}
+    </div>
+  );
+}
+
 function BotTimePanel() {
   const [month, setMonth] = useState(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7));
   const u = useApi<BotTime>(`/admin/portal-bot/time?month=${month}`);

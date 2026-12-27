@@ -9,6 +9,7 @@ import { ManagerAgentService } from '../chat/manager-agent.service';
 import type { AuthUser } from '../auth/auth.types';
 import { readXlsx } from './xlsx';
 import { parseFlipkartPl, skuProfit, type FlipkartPl } from './flipkart-pl';
+import { pace } from '../common/pace';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const monthName = (period: string) => `${MONTHS[Number(period.slice(5, 7)) - 1]} ${period.slice(0, 4)}`;
@@ -40,7 +41,7 @@ export class PlImportService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    setInterval(() => this.tick().catch((e) => this.log.error(e)), 3000).unref();
+    pace.every(3000, () => this.tick().catch((e) => this.log.error(e)));
     this.agent.factProviders.push(async (orgId) => {
       const m = await this.missingCosts(orgId);
       return m ? `Purchase price needed (${monthName(m.period)} Flipkart profit report) for ${m.skus.length} SKU(s): ${m.skus.slice(0, 15).join('; ')}${m.skus.length > 15 ? ' …' : ''}` : null;

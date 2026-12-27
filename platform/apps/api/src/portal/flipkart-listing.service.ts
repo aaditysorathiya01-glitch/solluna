@@ -15,6 +15,7 @@ import { PipelineService } from '../chat/pipeline.service';
 import { stepsOf } from '../chat/pipelines';
 import { FK_TABS, ROW_SEL, TAB_NAME, fieldErrors, fillRow, openTab, readRows, uploadImages, type FkRow } from './fk-listing-form';
 import { relevantKeywords, brandTerms, variantDescription, fromClient, fromDescription, question, rowKey, uniqueModelName, variantModelName, type Planned, type Question } from './fk-listing-plan';
+import { pace } from '../common/pace';
 
 /**
  * Flipkart new listing by the portal bot (owner, 28 Nov 2026), built step by step as the owner teaches it.
@@ -79,7 +80,7 @@ export class FlipkartListingService implements OnModuleInit {
     this.agent.ownerActions.set('listing_images', (orgId) => this.imagesFromOwner(orgId));
     this.agent.ownerActions.set('listing_answers', (orgId, inp) => this.answersFromOwner(orgId, inp as { answers?: Record<string, string> }));
     // QC result: twice a day (10 AM and 6 PM IST, like tickets) for listings sent to QC.
-    setInterval(() => { void this.qcTick().catch((e) => this.log.warn(`qc tick: ${(e as Error).message}`)); }, 10 * 60_000).unref();
+    pace.every(10 * 60_000, () => this.qcTick().catch((e) => this.log.warn(`qc tick: ${(e as Error).message}`)));
     // The client answered "Information needed": the bot continues on the same Flipkart draft.
     this.forms.infoListeners.push(async (runId) => { if (!this.bot.configured) return; void this.execute(runId, 'resume').catch((e) => this.log.error(e)); });
   }

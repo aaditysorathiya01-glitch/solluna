@@ -18,6 +18,7 @@ import { ManagerAgentService } from '../chat/manager-agent.service';
 import { StorageService } from '../documents/storage.service';
 import { writeXlsx } from '../reports/xlsx-writer';
 import { createHash } from 'node:crypto';
+import { pace } from '../common/pace';
 
 /**
  * Stock (owner, 11 Dec 2026). Items come from the client's order files (P&L SKU → item mapping). The client enters the
@@ -147,7 +148,7 @@ export class StockService implements OnModuleInit {
       try { const r = await this.run(orgId, what, `owner-${Date.now()}`); return `Done: ${r.found} ${what === 'orders' ? 'order item(s) to dispatch' : 'return(s) handed over'} found, ${r.applied} new stock change(s).`; }
       catch (e) { return `Failed: ${(e as Error).message}`; }
     });
-    if (process.env.STOCK_BOT !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`stock tick: ${(e as Error).message}`)), 5 * 60_000).unref();
+    if (process.env.STOCK_BOT !== 'off') pace.every(5 * 60_000, () => this.tick().catch((e) => this.log.warn(`stock tick: ${(e as Error).message}`)));
   }
 
   /** Rate per unit (the Stock tab's Rate column): the latest of the P&L purchase cost and the last Purchase adjustment price. */

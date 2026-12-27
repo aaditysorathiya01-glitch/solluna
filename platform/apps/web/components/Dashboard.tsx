@@ -18,6 +18,7 @@ import { StockArea } from './Stock';
 import { Home } from './Home';
 import { Modal, SubTabs } from './ui';
 import { AccountSettings, type MeFull } from './Settings';
+import { every } from '@/lib/every';
 
 type Me = MeFull;
 interface Feature { key: string; label: string; section: string; skill: string; enabled: boolean; limit: number | null; used: number | null; access: string; remaining: number | null; meta: { mode?: string } | null }
@@ -83,7 +84,7 @@ export function Dashboard() {
   }, [router, refreshUnread]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { const t = setInterval(refreshUnread, 60_000); return () => clearInterval(t); }, [refreshUnread]);
+  useEffect(() => { const stop = every(refreshUnread, 60_000); return stop; }, [refreshUnread]);
 
   const pendingApprovals = approvals.filter((a) => a.status === 'REQUESTED');
 

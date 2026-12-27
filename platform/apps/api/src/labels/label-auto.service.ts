@@ -14,6 +14,7 @@ import { PortalBotService, nextWaitMs } from '../portal/portal-bot.service';
 import { StockService } from '../stock/stock.service';
 import { LabelCropsService } from './label-crops.service';
 import type { AuthUser } from '../auth/auth.types';
+import { pace } from '../common/pace';
 
 /**
  * Daily Flipkart labels (owner, 12 Dec 2026). At the client's time each day the bot:
@@ -69,7 +70,7 @@ export class LabelAutoService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    if (process.env.LABEL_BOT !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
+    if (process.env.LABEL_BOT !== 'off') pace.every(60_000, () => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)));
   }
 
   private async included(orgId: string) { return this.ent.check(await this.ent.context(orgId), 'DAILY_LABEL_PROCESSING').allowed; }
@@ -139,6 +140,11 @@ export class LabelAutoService implements OnModuleInit {
           await this.step(r.id).catch((e) => this.log.warn(`label run ${r.id}: ${(e as Error).message}`));
         }
         this.dropBrowser(r.organizationId);
+      }
+      // Clients choose their own minute (and the recheck is 30 minutes later): be awake exactly then.
+      for (const s of await this.db.labelAutoSetting.findMany({ where: { enabled: true }, select: { time: true } })) {
+        const at = Date.parse(`${day}T${s.time}:00+05:30`);
+        for (const t of [at, at + 30 * 60_000]) { pace.wakeAt(new Date(t)); pace.wakeAt(new Date(t + 86_400_000)); }
       }
     } finally { this.busy = false; }
   }

@@ -8,6 +8,7 @@ import { AuditService } from '../common/audit.service';
 import { parse } from '../common/zod';
 import { EntitlementsService } from '../features/entitlements.service';
 import type { AuthUser } from '../auth/auth.types';
+import { pace } from '../common/pace';
 
 /**
  * Online product lookup for the Listings & Mapping forms: the client pastes a product link / ASIN / FSN and the
@@ -87,7 +88,7 @@ export class ProductLookupService implements OnModuleInit {
   get available() { return Boolean(process.env.ANTHROPIC_API_KEY); }
 
   onModuleInit() {
-    setInterval(() => this.tick().catch((e) => this.log.error(e)), 2000).unref();
+    pace.every(2000, () => this.tick().catch((e) => this.log.error(e)));
   }
 
   async start(user: AuthUser, input: unknown) {

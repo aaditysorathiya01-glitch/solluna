@@ -4,6 +4,7 @@ import { compose, detect, manualPieces, type Box, type Layout, type PageText } f
 import { SubTabs } from './ui';
 import { api, ApiError } from '@/lib/api';
 import { Status } from './ui';
+import { every } from '@/lib/every';
 
 type Mode = 'AUTO' | 'SPECIAL' | 'MANUAL';
 interface Job { id: string; mode: string; layout: string; includeInvoices: boolean; fileName: string; status: string; marketplace: string | null; labelCount: number; invoiceCount: number; unrecognisedPages: number[]; reviewPages: number[]; error: string | null; createdAt: string; expiresAt: string }
@@ -43,7 +44,7 @@ export function LabelCropper() {
   }, []);
   useEffect(() => { load().then((r) => setMode(r.modes.includes('SPECIAL') ? 'SPECIAL' : r.modes.includes('AUTO') ? 'AUTO' : 'MANUAL')).catch(() => setModes([])); }, [load]);
   const pending = jobs.some((j) => j.status === 'QUEUED' || j.status === 'PROCESSING');
-  useEffect(() => { if (!pending) return; const t = setInterval(() => { load().catch(() => undefined); }, 2500); return () => clearInterval(t); }, [pending, load]);
+  useEffect(() => { if (!pending) return; const stop = every(() => { load().catch(() => undefined); }, 2500); return stop; }, [pending, load]);
 
   const cfg = MARKETS[market];
   const allowedHere = (m: Mode) => Boolean(modes?.includes(m)) && (m !== 'SPECIAL' || cfg.specialised);

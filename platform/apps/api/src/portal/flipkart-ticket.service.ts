@@ -12,6 +12,7 @@ import { ChatService } from '../chat/chat.service';
 import Anthropic from '@anthropic-ai/sdk';
 import { PortalBotService } from './portal-bot.service';
 import { AGENT_MODEL, PRICE } from '../chat/manager-agent.service';
+import { pace } from '../common/pace';
 
 /**
  * Flipkart seller-support ticket by the portal bot (owner, 9 Dec 2026). The manager understands the issue in Manager
@@ -63,7 +64,7 @@ export class FlipkartTicketService implements OnModuleInit {
       const rows = await this.waiting(orgId);
       return rows.length ? rows.map(({ run, tr }) => `Flipkart ticket ${tr.ticketId} ("${(run.input as unknown as { values: TicketInput }).values.subject}") waits for the client since ${tr.need!.since.slice(0, 10)}: ${tr.need!.text}${tr.need!.sendingAt ? ' (their answer is being sent to Flipkart now)' : ' When the client gives it (text or files in this chat), use send_to_flipkart_ticket.'}`).join('\n') : null;
     });
-    if (process.env.TICKET_WATCH !== 'off') setInterval(() => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)), 10 * 60_000).unref();
+    if (process.env.TICKET_WATCH !== 'off') pace.every(10 * 60_000, () => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)));
     this.pipelines.teamStepListeners.push(async (run, stepKey) => {
       if (run.pipeline !== 'MARKETPLACE_SUPPORT' || run.branch !== 'FLIPKART_SUPPORT' || stepKey !== 'raise') return;
       if (!this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return;

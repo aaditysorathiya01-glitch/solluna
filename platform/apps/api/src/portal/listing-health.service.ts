@@ -11,6 +11,7 @@ import { PortalBotService } from './portal-bot.service';
 import { FlipkartPageViewService } from './flipkart-page-view.service';
 import { FlipkartKeywordsService } from './flipkart-keywords.service';
 import { RATING_DAYS, RatingRow, RatingView, checkedRatings, ratingChanges, ratingLine } from './ratings-watch';
+import { pace } from '../common/pace';
 
 /**
  * Listing Health Monitoring (Growth+, daily run 23 Dec 2026). Once a day at 7 PM IST the bot opens the client's Flipkart
@@ -70,7 +71,7 @@ export class ListingHealthService implements OnModuleInit {
       return this.text(orgId);
     });
     if (process.env.LISTING_HEALTH === 'off') return;
-    setInterval(() => { this.tick().catch((e) => this.log.warn(`listing health tick: ${(e as Error).message}`)); }, 5 * 60_000).unref();
+    pace.every(5 * 60_000, () => this.tick().catch((e) => this.log.warn(`listing health tick: ${(e as Error).message}`)));
   }
 
   private async orgFor(user: AuthUser, orgId?: string) {

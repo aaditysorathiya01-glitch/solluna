@@ -4,6 +4,7 @@ import { OrchestratorService } from '../orchestrator/orchestrator.service';
 import { DispatcherService } from '../connectors/dispatcher.service';
 import { PipelineService } from '../chat/pipeline.service';
 import { PlImportService } from './pl-import.service';
+import { pace } from '../common/pace';
 
 /**
  * Monthly report cycle (owner, 7 Nov 2026):
@@ -41,7 +42,7 @@ export class ReportCycleService implements OnModuleInit {
   onModuleInit() {
     if (process.env.REPORT_CYCLE === 'off') return;
     setTimeout(() => this.run().catch((e) => this.log.error(e)), 30_000).unref();
-    setInterval(() => this.run().catch((e) => this.log.error(e)), 30 * 60_000).unref();
+    pace.every(30 * 60_000, () => this.run().catch((e) => this.log.error(e)));
   }
 
   /** Opens last month's reporting request for every active client, once, on or after the marketplace report day. */

@@ -5,6 +5,7 @@ import { BarcodeScanner } from './BarcodeScanner';
 import { PhotoCamera } from './PhotoCamera';
 import { compressPhoto, uploadFile } from './Chat';
 import { Empty, Flash, dt, errText, human, useApi, type FlashMsg } from './ui';
+import { every } from '@/lib/every';
 
 interface Ret { id: string; item: string; sku: string; units: number; arrivedAt: string; exactTime: boolean; orderId: string; tracking: string; type: string; reason: string; subReason: string; title: string }
 type Issue = 'FAKE' | 'DAMAGED' | 'MISSING' | 'OTHER';
@@ -45,7 +46,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
   const reloadClaims = claims.reload;
   // The bot raises a claim within minutes: keep its status fresh while it works.
   const anyOpen = claims.data?.claims.some((c) => c.status === 'PROCESSING') ?? false;
-  useEffect(() => { if (!anyWorking && !anyOpen) return; const t = setInterval(() => { void reloadClaims(); }, anyWorking ? 8_000 : 60_000); return () => clearInterval(t); }, [anyWorking, anyOpen, reloadClaims]);
+  useEffect(() => { if (!anyWorking && !anyOpen) return; const stop = every(() => { void reloadClaims(); }, anyWorking ? 8_000 : 60_000); return stop; }, [anyWorking, anyOpen, reloadClaims]);
 
   if (error) return <Empty>{error}</Empty>;
   if (!data) return <Empty>Loading returns…</Empty>;

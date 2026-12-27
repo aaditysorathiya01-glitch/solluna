@@ -16,6 +16,7 @@ import { dueMonth, FlipkartReportsService } from './flipkart-reports.service';
 import { allOrdersDay, amazonDay, amazonFilesFor, amazonPlFilesFor, invoiceMonth, type FileSpec, type Kind, type PlFileSpec } from './amazon-ca-files';
 import { OrdersPlService } from '../reports/orders-pl.service';
 import { PL_DAY } from '../reports/pl-window';
+import { pace } from '../common/pace';
 
 /**
  * Amazon CA files by the portal bot (learned 8 Dec 2026 on the owner's account). From the 5th (IST), for last month:
@@ -85,7 +86,7 @@ export class AmazonReportsService implements OnModuleInit {
 
   onModuleInit() {
     this.fk.amazon = this;
-    setInterval(() => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)), 60_000).unref();
+    pace.every(60_000, () => this.tick().catch((e) => this.log.warn(`tick: ${(e as Error).message}`)));
   }
 
   /** Every minute: from the 5th, open last month's CA fetch for connected Amazon clients, then run what is due. */

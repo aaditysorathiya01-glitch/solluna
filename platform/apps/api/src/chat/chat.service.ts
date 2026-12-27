@@ -11,6 +11,7 @@ import { DispatcherService } from '../connectors/dispatcher.service';
 import { OrchestratorService } from '../orchestrator/orchestrator.service';
 import type { AuthUser } from '../auth/auth.types';
 import { BillingService, type ActivationInfo } from '../billing/billing.service';
+import { pace } from '../common/pace';
 
 /** Live events. Customers only ever receive their own org's non-internal events (filtered at the stream). */
 /** Human typing time: ~35 ms per character (AGENT_TYPING_MS_PER_CHAR), 1.2–9 s per bubble; 0 turns it off (tests). */
@@ -365,7 +366,7 @@ export class ChatService implements OnModuleInit {
   }
 
   onModuleInit() {
-    setInterval(() => this.processWelcomes().catch(() => undefined), 20_000).unref();
+    pace.every(20_000, () => this.processWelcomes().catch(() => undefined));
   }
 
   async clients() {

@@ -68,7 +68,8 @@ Run `cd platform && npm run verify:skills` after changing any of them; it fails 
 7. **P&L:** never show verified profit with missing costs. Mark it ESTIMATED or UNAVAILABLE.
 8. **Labels:** never alter official marketplace labels. Thank-you notes are separate inserts.
 9. **Naming:** customer-facing support is "Manager Chat Support".
-10. Heavy jobs (labels, reports, syncs, monitoring) run in the worker, never inside HTTP requests.
+10. **Database chain (owner, 27 Dec 2026):** Neon main, Supabase second, Aiven third copy, Cloudflare R2 for backups and old files; moves by itself at 85% of a free limit (planned move: every table compared first, any difference stops it) or after the main one is unreachable for 5 minutes. No alerts to the owner; state in Admin → Database. Never start on an empty database, never delete an old main database without the owner's yes (30 days at least), never rotate accounts at one provider. **Timers go through `pace.every` (`apps/api/src/common/pace.ts`), never `setInterval` with a database question:** Neon's free hours only last if it can sleep; a table that waits for a timer belongs in `QUEUES` there. Every new table needs a primary key. Code: `apps/api/src/chain/`, plan: `docs/plans/DATABASE_SAFETY_PLAN.md`.
+11. Heavy jobs (labels, reports, syncs, monitoring) run in the worker, never inside HTTP requests.
 
 ## Status vocabularies (from the skills, mirrored in `schema.prisma`)
 - Task (orchestrator): NEW · AWAITING_INFORMATION · AWAITING_CLIENT_APPROVAL · PLAN_VERIFICATION · QUEUED · IN_PROGRESS · BLOCKED · UNDER_MARKETPLACE_REVIEW · COMPLETED · PARTIALLY_COMPLETED · CANCELLED

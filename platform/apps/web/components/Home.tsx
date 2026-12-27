@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { d, dt, errText, useApi } from './ui';
+import { every } from '@/lib/every';
 
 /** Client dashboard (owner, 23 Dec 2026). Plan and rules: docs/plans/CLIENT_DASHBOARD.md. */
 export type HomeTab = 'chat' | 'listings' | 'labels' | 'stock' | 'returns' | 'reports' | 'notifications' | 'accounts' | 'billing';
@@ -38,7 +39,7 @@ type Go = ((t: HomeTab) => void) | undefined;
 export function Home({ orgId, name, manager, onGo }: { orgId?: string; name?: string; manager?: HomeManager | null; onGo?: (t: HomeTab) => void }) {
   const { data, error, reload } = useApi<HomeData>(orgId ? `/ops/clients/${orgId}/home` : '/home');
   const working = Boolean(data?.sell?.some((s) => s.busy) || data?.refill?.some((s) => s.busy));
-  useEffect(() => { if (!working) return; const t = setInterval(() => void reload(), 20_000); return () => clearInterval(t); }, [working, reload]);
+  useEffect(() => { if (!working) return; const stop = every(() => void reload(), 20_000); return stop; }, [working, reload]);
   return (
     <div className="space-y-6" data-testid="home">
       <div className="flex flex-wrap items-end justify-between gap-3">

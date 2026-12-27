@@ -18,6 +18,7 @@ import { systemPrompt, TOOLS } from './manager-prompt';
 import { PipelineService } from './pipeline.service';
 import { PIPELINE_KEYS, accessGuide, stepsOf } from './pipelines';
 import { checkInput, checkOutput, flagNotes, rewriteNote, SAFE_FALLBACK, SOFT_VIOLATIONS, type InputFlag, type OutputViolation } from './guardrails';
+import { pace } from '../common/pace';
 
 /**
  * Client manager agent (owner decision, 7 Nov 2026). Each client's assigned manager answers in Manager Chat through
@@ -125,8 +126,8 @@ export class ManagerAgentService implements OnModuleInit {
   get enabled() { return Boolean(process.env.ANTHROPIC_API_KEY) && process.env.MANAGER_AGENT !== 'off'; }
 
   onModuleInit() {
-    setInterval(() => this.tick().catch((e) => this.log.error(e)), 2000).unref();
-    if (process.env.PROFILE_CHECK !== 'off') setInterval(() => this.profileTick().catch((e) => this.log.warn(`profile check: ${(e as Error).message}`)), 60_000).unref();
+    pace.every(2000, () => this.tick().catch((e) => this.log.error(e)));
+    if (process.env.PROFILE_CHECK !== 'off') pace.every(60_000, () => this.profileTick().catch((e) => this.log.warn(`profile check: ${(e as Error).message}`)));
   }
 
   /**

@@ -1,6 +1,19 @@
 # Free database + automatic shifting: plan (27 Dec 2026)
 
-**Status: approval ka intezaar. Abhi kuch bana ya badla nahi hai.**
+**Status: Aaditya ki haan 27 Dec 2026, in badlaavon ke saath: Neon pehla, Supabase doosra; koi alert nahi, 85% pe apne aap shift; server database ko kam jagaye. Code bana aur 3 local databases pe test hua. Live nahi hai: pehle Neon khulna aur free accounts banna baaki hai.**
+
+**Section 3 se 7 mein jahan bhi purani soch likhi hai, ye version sahi hai:**
+- **Main: Neon. Doosra: Supabase. Teesri copy: Aiven. Files aur backup: Cloudflare R2.** Naya mahina shuru hone pe main raat ko apne aap Neon pe wapas aata hai.
+- **Alert nahi.** Halat Admin → Database page pe dikhti hai.
+- **Neon ko sone dena:** jab koi site use nahi kar raha aur bot nahi chal raha, to timers database ko nahi poochte. Sab ek saath har 30 minute mein (:00 aur :30), aur kisi kaam ke tay samay pe. Khaali din ka hisaab: 5 ghante se kam; free mein roz ke lagbhag 13 ghante milte hain. `apps/api/src/common/pace.ts`
+- **Copy:** har badlaav ke baad 1 minute ke andar Supabase aur Aiven pe. Neon jab copy ho, to raat ko ek baar.
+- **Backup:** roz 3 AM, copy se banti hai, encrypt hokar R2 pe jati hai aur usi raat khol kar gini jati hai. 14 din + 8 hafte.
+- **Files:** database mein hi rehti hain (yaani teeno databases mein). Size sabse chhoti limit ke aadhe se upar jaye tabhi 7 din se purani files R2 pe jati hain, wapas padh kar milaane ke baad.
+- **Purana main achanak shift ke baad wapas aaye:** jo rows copy tak nahi pahunchi thi wo `_rescued` mein aur poora database R2 backup `old-...` mein pehle save hota hai. R2 na ho to use haath nahi lagta.
+
+**Code:** `platform/apps/api/src/chain/`. **Test:** `npm run test:db -w @solluna/api` (3 Postgres servers chahiye, script khud banata hai). **Backup wapas laana:** `restore.ts` ke upar likha hai.
+
+**Settings (Render, chat mein kabhi nahi):** `NEON_DATABASE_URL` (pehle se hai), `SUPABASE_DATABASE_URL` (Session pooler, port 5432), `AIVEN_DATABASE_URL`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`. Neon paid plan pe ho to `NEON_LIMIT_HOURS=0`, `NEON_LIMIT_TRANSFER_GB=0`. Neon mein compute ka max size 0.25 rakhna zaroori hai, ghanton ki ginti usi pe hai.
 
 ## 1. Nateeja
 - **Ho sakta hai**, par "ek khatam, phir doosra" wali chain se nahi. Limit khatam hone ke baad database se data nahi nikalta, isliye doosri copy **pehle se taiyaar** honi chahiye.
@@ -92,11 +105,6 @@ Photos, labels, PDFs ──> Cloudflare R2
 6. Pehle 7 din roz limits ki report.
 
 **Aaditya ko karna hoga:** Supabase, Aiven aur Cloudflare R2 ke free account (R2 card maang sakta hai), connection details seedha Render settings mein (chat mein nahi), encryption key password manager mein.
-
-## 10. Approval
-1. Ye plan banayein?
-2. Achanak band hone pe automatic shift theek hai, jab 1-2 minute ka data chhoot sakta hai? Salah: haan, bot kaam Flipkart pe check hone tak ruke rahenge.
-3. Neon: aaj Launch (December ke bache din ka andaza $4), ya 1 January tak intezaar?
 
 ## Sources
 [Neon plans](https://neon.com/docs/introduction/plans) · [Neon limits](https://neon.com/faqs/free-plan-limits-and-quotas) · [Supabase database size](https://supabase.com/docs/guides/platform/database-size) · [Supabase pausing](https://supabase.com/docs/guides/platform/free-project-pausing) · [Supabase AUP](https://supabase.com/aup) · [Aiven free Postgres](https://aiven.io/docs/products/postgresql/concepts/pg-free-tier) · [Cloudflare R2](https://developers.cloudflare.com/r2/pricing) · [CockroachDB](https://www.cockroachlabs.com/docs/cockroachcloud/free-trial) · [Free Postgres comparison](https://dev.to/abhijais1/free-postgres-hosting-in-2026-every-free-tier-and-where-each-one-stops-2490)

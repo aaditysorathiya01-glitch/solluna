@@ -1,10 +1,11 @@
-import { ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { createHash, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { decrypt, encrypt } from '../common/crypto';
 import type { AuthUser } from '../auth/auth.types';
 import { classify, findOtp, parseMail } from './mime';
+import { pace } from '../common/pace';
 
 const OTP_TTL_MS = 10 * 60_000;
 const KEEP_DAYS = 30;
@@ -15,13 +16,11 @@ const KEEP_DAYS = 30;
  * deleted when staff read them, and never reach the model (CLAUDE.md rule 6). Bodies are encrypted and kept 30 days.
  */
 @Injectable()
-export class OpsMailService implements OnModuleInit, OnModuleDestroy {
-  private timer?: NodeJS.Timeout;
+export class OpsMailService implements OnModuleInit {
   private readonly log = new Logger('OpsMail');
   constructor(private readonly db: PrismaService, private readonly audit: AuditService) {}
 
-  onModuleInit() { this.timer = setInterval(() => this.sweep().catch((e) => Logger.error(e, 'OpsMail')), 60_000); this.timer.unref(); }
-  onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+  onModuleInit() { pace.every(60_000, () => this.sweep().catch((e) => Logger.error(e, 'OpsMail'))); }
 
   private checkSecret(given: string | undefined) {
     const want = process.env.OPS_MAIL_INBOUND_SECRET;

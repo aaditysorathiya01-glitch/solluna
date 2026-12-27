@@ -11,6 +11,7 @@ import { EntitlementsService } from '../features/entitlements.service';
 import type { AuthUser } from '../auth/auth.types';
 import { extractPages } from './extract';
 import { hybridDetect } from './hybrid';
+import { pace } from '../common/pace';
 
 export const MAX_LABEL_PDF_BYTES = 25 * 1024 * 1024;
 const MAX_PAGES = 600;
@@ -43,7 +44,7 @@ export class LabelCropsService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    setInterval(() => this.tick().catch((e) => this.log.error(e)), 3000).unref();
+    pace.every(3000, () => this.tick().catch((e) => this.log.error(e)));
   }
 
   /** Modes this client's plan allows, from the database (admin-editable), enforced here — not by the UI. */
@@ -158,7 +159,7 @@ export class LabelCropsService implements OnModuleInit {
     } finally {
       // Buyer names and addresses: keep the uploaded original only as long as the job needs it.
       if (job.sourceKey) {
-        await this.db.fileBlob.delete({ where: { id: job.sourceKey.slice(3) } }).catch(() => undefined);
+        await this.storage.remove([job.sourceKey]).catch(() => undefined);
         await this.db.labelCropJob.update({ where: { id }, data: { sourceKey: null } });
       }
     }
@@ -167,8 +168,7 @@ export class LabelCropsService implements OnModuleInit {
   private async purge() {
     const old = await this.db.labelCropJob.findMany({ where: { expiresAt: { lt: new Date() } }, select: { id: true, sourceKey: true, outputKey: true }, take: 50 });
     for (const j of old) {
-      const ids = [j.sourceKey, j.outputKey].filter((k): k is string => Boolean(k)).map((k) => k.slice(3));
-      if (ids.length) await this.db.fileBlob.deleteMany({ where: { id: { in: ids } } });
+      await this.storage.remove([j.sourceKey, j.outputKey].filter((k): k is string => Boolean(k)));
       await this.db.labelCropJob.delete({ where: { id: j.id } });
     }
   }
