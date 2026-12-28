@@ -2010,6 +2010,42 @@ test('Flipkart order-wise P&L: Orders + Settlement reports → background build,
   assert.equal(ok(await call('GET', '/reports/orders-pl/range?from=2026-10-01&to=2026-10-31&mp=FLIPKART', { token: other })).status, 'EMPTY', 'range isolated per client');
 });
 
+test('payment check: delivered without a payment, a late payment found in the next month\'s file, published months only, isolated', async () => {
+  const c = await registerCustomer('Pia'); await pay(c, 'RESELLER');
+  const org = ok(await call('GET', '/auth/me', { token: c })).organization;
+  const check = async (token = c, path = '/payment-check') => ok(await call('GET', path, { token }));
+  const until = async (fn) => { for (let i = 0; i < 60; i++) { const v = await fn(); if (v) return v; await new Promise((x) => setTimeout(x, 250)); } throw new Error('timed out'); };
+  assert.deepEqual((await check()).months, [], 'nothing before the first month');
+  const now = new Date(), at = (back) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1)).toISOString().slice(0, 7);
+  const last = (p) => new Date(Date.UTC(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  const [m1, m2, m3] = [at(4), at(3), at(2)];
+  const build = async (period, next, orders, settle) => {
+    const up = async (name, buf, kind) => ok(await upload(S.admin, name, buf, { organizationId: org.id, kind, period })).id;
+    const ids = [await up('o.xlsx', flipkartOrders(orders), 'FLIPKART_ORDERS_REPORT'), await up('s1.xlsx', flipkartSettlement(`${period}-01`, last(period), settle), 'FLIPKART_SETTLEMENT_REPORT'), await up('s2.xlsx', flipkartSettlement(`${next}-01`, `${next}-20`, [{ id: 9999999999, sale: 1 }]), 'FLIPKART_SETTLEMENT_REPORT')];
+    ok(await call('POST', `/ops/reports/${org.id}/${period}/orders-pl`, { token: S.admin, body: { documentIds: ids } }));
+    await until(async () => { const x = ok(await call('GET', `/ops/reports/${org.id}/${period}/orders-pl`, { token: S.admin })); if (x?.status === 'FAILED') assert.fail(x.error); return x?.status === 'DONE'; });
+  };
+  const del = (id, period) => ({ id, date: `${period}-03`, status: 'DELIVERED', sku: 'PAY A - 1', delivered: true });
+  const paid = (id) => ({ id, sale: 200, fee: -50, tax: -5 });
+  await build(m1, m2, [1, 2, 3, 4, 5].map((n) => del(3000000000 + n, m1)), [1, 2, 3].map((n) => paid(3000000000 + n)));
+  assert.equal((await check()).unpaid.length, 0, 'not published: the client sees nothing');
+  const ops = `/ops/clients/${org.id}/payment-check`;
+  assert.deepEqual((await check(S.admin, ops)).due, { count: 2, amount: 290, unpriced: 0 });
+  ok(await call('POST', `/ops/reports/${org.id}/${m1}/orders-pl/publish`, { token: S.admin }));
+  assert.equal((await check()).due.count, 2);
+  // Order 4 is paid in the next month: found in that month's settlement file, in the background.
+  await build(m2, m3, [del(3000000011, m2)], [paid(3000000011), paid(3000000004)]);
+  const v = await until(async () => { const x = await check(S.admin, ops); return !x.pending && x.due.count === 1 ? x : null; });
+  assert.deepEqual(v.unpaid.map((x) => x.id), ['3000000005']);
+  assert.equal(v.months[0].through, `${m3}-20`, 'looked through to the end of the later files');
+  assert.equal((await check()).due.count, 1, 'the client sees it too');
+  const f = await fetch(`${base}/payment-check/list.xlsx`, { headers: { authorization: `Bearer ${c}` } });
+  assert.equal(f.status, 200); assert.equal(Buffer.from(await f.arrayBuffer()).subarray(0, 2).toString(), 'PK');
+  const other = await registerCustomer('Quin'); await pay(other, 'RESELLER');
+  assert.deepEqual((await check(other)).months, [], 'isolated per client');
+  assert.equal((await call('GET', ops, { token: other })).status, 403);
+});
+
 test('Amazon SP-API: admin connection test uses LWA + marketplace participations; keys never returned', async () => {
   assert.equal((await call('POST', '/admin/amazon/test', { token: (await staff('OPERATIONS_MANAGER', S.admin)).token })).status, 403, 'super admin only');
   const r = ok(await call('POST', '/admin/amazon/test', { token: S.admin }));

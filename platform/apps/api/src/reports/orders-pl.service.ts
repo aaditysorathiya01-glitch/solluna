@@ -54,6 +54,8 @@ const MapSchema = z.object({ sku: z.string().trim().min(1).max(200), item: z.str
 export class OrdersPlService implements OnModuleInit {
   private readonly log = new Logger('OrdersPl');
   private busy = false;
+  /** Told when a final (not temporary) Flipkart month is built: payment check, 28 Dec 2026. */
+  readonly finalListeners: ((orgId: string, period: string) => Promise<unknown>)[] = [];
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly access: AccessService,
     private readonly storage: StorageService, private readonly dispatch: DispatcherService, private readonly agent: ManagerAgentService,
@@ -173,6 +175,7 @@ export class OrdersPlService implements OnModuleInit {
       // still reviewed and published by the manager.
       const auto = earlier || (row.startedById === 'portal-bot' && period < plWindow(undefined, PL_DAY[row.marketplace] ?? 25).lastDue);
       await this.db.ordersPl.update({ where: { id }, data: { status: 'DONE', lines: lines as unknown as Prisma.InputJsonValue, meta, finishedAt: new Date(), ...(auto ? { publishedAt: new Date(), publishedById: row.startedById } : {}) } });
+      if (row.marketplace === 'FLIPKART' && !provisional) for (const l of this.finalListeners) void l(row.organizationId, period).catch((e) => this.log.warn(`after the ${period} P&L: ${(e as Error).message}`));
       const v = await this.compute(row.organizationId, row.periodMonth, lines);
       if (v.summary.missingCost.length) {
         await this.agent.enqueue(row.organizationId, `The ${monthName(period)} ${row.marketplace === 'AMAZON' ? 'Amazon' : 'Flipkart'} profit report is being prepared. Purchase cost per unit is missing for ${v.summary.missingCost.length} item(s): ${v.summary.missingCost.slice(0, 15).join('; ')}${v.summary.missingCost.length > 15 ? ' …' : ''}. Ask the client for each item's purchase cost per single unit (₹). They can also enter or edit them in Reports → Purchase cost.`);

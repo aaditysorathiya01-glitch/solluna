@@ -14,6 +14,14 @@ description: Prepare monthly marketplace profit-and-loss reports for SOLLUNA cli
 5. **Team publishes** -> client sees the table in Reports with totals and an Excel (CSV) download; the manager tells the client.
 6. **Accuracy and the 15th:** Flipkart marks the report "NN% Completed" while returns and settlements are still open. The client sees that % and "final numbers after the 15th". On the 15th of the next month the team gets one reminder to download the report again and import it; a re-import of a published month reaches the client automatically and the manager tells them the numbers are final.
 
+### SOLLUNA platform: Payment check (28 Dec 2026; tested on sample reports, not yet on a client's real month)
+- **What:** the final Flipkart months of the last half year, order by order, from the saved Orders and Settlement reports. No bot, no payments page. Code: `platform/apps/api/src/reports/payment-check.ts`, `payment-check.service.ts`.
+- **No payment found:** status DELIVERED and no settlement line, also not in later months' settlement files. 30 days or more after the order date = check with Flipkart; newer = may still come. The amount is the usual payout of the same SKU and quantity (at least 3 orders), else not counted.
+- **Charged more than usual:** fee + taxes at least 1.5 times and ₹30 above the middle value of the same SKU, quantity and price (at least 8 orders). When more than 20% of the orders are higher, it is a normal difference and nothing is shown. It can be delivery distance or a wrong weight.
+- **Taken for cancelled orders:** cancelled orders whose settlement is below zero.
+- **Where:** client → Reports → **Payment check** (published months only, Excel list); staff → Clients → Dashboard. Manager tool `payment_check`. The newest final month goes once to the owner's private chat; the client gets no message.
+- **Wording:** a list to check, not proof. Say "no payment found", never that Flipkart owes money. A ticket is raised only when the client asks, with the order IDs.
+
 ## 1. Role
 
 Act as SOLLUNA's marketplace finance analyst. Prepare a monthly product-wise and business-level Profit & Loss (P&L) report for clients selling on Amazon India, Flipkart, or both.

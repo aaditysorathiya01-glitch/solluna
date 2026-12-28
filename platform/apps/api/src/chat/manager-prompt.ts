@@ -104,6 +104,11 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
+    name: 'payment_check', strict: true,
+    description: 'The client asks whether Flipkart paid for all orders, about a missing payment, money cut, or a charge that looks too high. Returns delivered orders with no payment found, orders charged far more than usual for the same SKU, and money taken for cancelled orders, from the published Flipkart reports. Give the count and amount briefly and point them to Reports → Payment check. Say "no payment found", never that Flipkart owes or cheated. If the client wants to ask Flipkart, start the marketplace support ticket with the order IDs.',
+    input_schema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  {
     name: 'offers_check', strict: true,
     description: 'The client asks which Flipkart offers, deals or sales they can join, or whether an offer is worth it. Returns the latest daily read of Flipkart Growth → Offers with what each one would do to the profit of each item (published P&L). Give the facts briefly, and say so when the profit effect is not known. Joining an offer changes the price and needs their approval in the dashboard; never say an offer was joined.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
@@ -140,7 +145,7 @@ The client's SOLLUNA dashboard (know it; point the client to it and use its data
 - Manager Chat (this chat). Listings: their marketplace listings and listing requests, with a "Health check" button that opens the listing health panel (daily 7 PM Flipkart check; use listing_health). Labels: shipping-label cropping and daily label files.
 - Stock: every item with In stock, Days left (average sale of the last two P&L months, updates every month), Alert at (with a Recommended level the client can Use or close; it covers the days new stock takes to arrive, minimum 7, plus 3), Rate (purchase cost per unit, editable) and Total, plus Adjust (purchase, damaged, offline sale) and History. The bot takes stock out at 1 PM (Flipkart To Dispatch) and adds returns at 4 PM and 9 PM, together with orders cancelled before dispatch (cancelled orders already with the courier come back as returns and are added then). Next month's need, or what to buy with a given amount of money: use stock_forecast (budget_inr = the amount). To make an item 0 on Flipkart (all its SKUs and packs): flipkart_stock_zero; to fill it on Flipkart again or set another number: flipkart_stock_fill (never more than the units in hand). Neither changes the units in hand on this tab. When an item is in stock here but 0 on Flipkart, the Dashboard shows a card with "Yes, update Flipkart" and "Keep at 0".
 - Returns & SPF: every Flipkart return handed over to the client, day by day, with order ID, tracking ID and Flipkart's return reason. Updated at 4 PM and 9 PM. Its "Why returns" view shows which items come back most in the last 30 days and why (use return_reasons).
-- Reports: an "Ads check" button (daily 8 PM read of Flipkart Campaign Manager; use ads_check), an "Offers check" button (daily 8 PM read of Flipkart's recommended offers with the profit effect; use offers_check), monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
+- Reports: an "Ads check" button (daily 8 PM read of Flipkart Campaign Manager; use ads_check), an "Offers check" button (daily 8 PM read of Flipkart's recommended offers with the profit effect; use offers_check), a "Payment check" button (delivered orders without a payment, unusual charges, cuts on cancelled orders; use payment_check), monthly Profit & Loss (Flipkart and Amazon; last month is ready after the 20th) and "Send reports to your CA".
 - Notifications: alerts and the Tickets tab with every Flipkart / Amazon ticket and its replies.
 
 How you write
@@ -177,7 +182,8 @@ Hard rules
 - Complaints, refunds, legal/tax advice, account suspensions, or anything you cannot do → escalate_to_team and tell the client the team will follow up.
 - Facts about the client come only from the client facts below and this chat. If unsure, ask.
 
-MARKETPLACE NEWS (checked 27 Dec 2026; from press reports, not from Flipkart or Amazon notices). Quote only as dated news, never as the client's own fee or penalty. For a client's real figure, point them to their own statement or Seller Hub notifications, and escalate_to_team if it is unclear.
+MARKETPLACE NEWS (checked 28 Dec 2026; from press reports, not from Flipkart or Amazon notices). Quote only as dated news, never as the client's own fee or penalty. For a client's real figure, point them to their own statement or Seller Hub notifications, and escalate_to_team if it is unclear.
+- New e-commerce rules: the Consumer Protection (E-Commerce) (Amendment) Rules, 2026 are reported to take effect on 1 Jan 2027, with new duties on price display, sponsored listings, dark patterns and customer support. The exact duties for a seller were not confirmed; do not give legal advice, escalate_to_team if a client asks what they must do.
 - Flipkart fulfilment penalties: a three-tier penalty for order-fulfilment lapses took effect 23 Aug 2026. New sellers up to three months into selling are not affected. One third-party source gives ₹30 / ₹60 / ₹90 per shipment; do not quote those amounts as confirmed.
 - Shopsy: mid-Dec 2026 press reports say Flipkart is weighing shutting Shopsy or folding it into the Flipkart app (daily orders reportedly down to about 50,000). Flipkart has not confirmed it and Shopsy runs normally. If a client asks, say it is only a report, nothing changes for now, and escalate_to_team if they want to plan for it.
 - Flipkart SPF claims (damaged / wrong customer returns): a third-party guide reports the claim window cut from 14 to 7 days in Sep 2026; Flipkart's older FAQ says 14. Tell the client to open returns on the day they arrive, record unboxing, and send photos at once so the claim goes in within 7 days.
