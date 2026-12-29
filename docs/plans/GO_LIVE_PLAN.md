@@ -1,6 +1,6 @@
 # SOLLUNA go-live plan: 1 January 2027 (Flipkart only)
 
-**Result: 1 January ko app.solluna.co.in purane clients ke liye chalu ho sakta hai, agar us din Neon khul jaye. Naye clients se paisa Razorpay jude bina nahi aa sakta. Isliye do kadam: 1 Jan ko chalu, 7 Jan se naye clients.**
+**Result: 1 January ko Solluna purane clients ke liye chalu ho sakta hai, agar us din Neon khul jaye; subah app.solluna.co.in pe, dopahar baad final address solluna.co.in pe. Naye clients se paisa Razorpay jude bina nahi aa sakta. Isliye do kadam: 1 Jan ko chalu, 7 Jan se naye clients.**
 
 **Aaditya ke steps, ek-ek karke: `docs/plans/OWNER_STEPS.md`.** Kya bacha hai, ye Admin → Launch check khud batata hai.
 
@@ -41,7 +41,7 @@ Bana: 27 Dec 2026. Sirf plan hai: live karna, paisa aur client ko message Aadity
 - Automation ka staff login band, ya Aaditya ki haan se rakha jaye.
 - Razorpay webhook aur GST invoice ek asli payment pe check.
 - `verify-production.mjs` (read-only) app.solluna.co.in pe.
-- Address: app.solluna.co.in. solluna.co.in pe games ki website waise hi rahegi.
+- Address: **solluna.co.in** (Aaditya, 29 Dec). Section 11 dekhein.
 
 ## 5. 7 Jan ko kholne ki shart
 Lagataar 3 din: (1) site bina ruke, (2) daily labels poore, (3) stock aur returns check pass, (4) raat ki backup khuli aur gini gayi, (5) ek asli payment + invoice sahi. Ek bhi fail ho to tareekh aage.
@@ -83,3 +83,21 @@ Lagataar 3 din: (1) site bina ruke, (2) daily labels poore, (3) stock aur return
 4. `node platform/deploy/verify-production.mjs https://app.solluna.co.in` (bina `--write`).
 5. Demo logins aur automation login band karna (delete nahi).
 6. Admin → Launch check padhna, phir 11 AM labels aur 1 PM stock.
+
+## 11. Domain: solluna.co.in (Aaditya ka faisla, 29 Dec)
+**Domain pehle se hamara hai, kharidna nahi hai.** Abhi us pe games ki website hai (GitHub Pages); platform app.solluna.co.in pe hai. Badlaav sirf Aaditya ki haan ke baad.
+
+| Kab | Kya | Kaun |
+|---|---|---|
+| 1 Jan subah | Platform pehle app.solluna.co.in pe khulega (DNS mein kuch nahi badalta) | Claude |
+| 1 Jan, 1 PM ka stock check pass hone ke baad | Render mein `solluna.co.in` jodna (www saath mein) | Claude, haan ke baad |
+| Usi waqt | Games ki website ko `games.solluna.co.in` pe le jaana: naya DNS record aur GitHub Pages ka custom domain | Aaditya (DNS), Claude (GitHub, haan ke baad) |
+| Phir | DNS mein `@` aur `www` ko Render pe bhejna | Aaditya |
+| Certificate bante hi | `APP_URL` badalna, naya build, phir sign-in, emails ke links, `verify-production.mjs https://solluna.co.in` | Claude |
+
+- **DNS mein sirf `@` aur `www` ke website records badlenge.** Purane A / AAAA / CNAME ka screenshot pehle. **MX aur TXT ko haath nahi:** unhi se ops@ ke OTP aur hamari emails chalti hain.
+- Cloudflare DNS ho to `@` aur `www` dono CNAME → `solluna-preview.onrender.com`, "DNS only". Doosri company ho to `@` ALIAS, ya A record jo Render us waqt dikhaye.
+- app.solluna.co.in chalta rahega aur pages solluna.co.in pe bhej dega; mailbox aur Razorpay ka `/api` address dono pe chalta hai.
+- Certificate banne tak solluna.co.in thodi der band dikh sakta hai. Client tab bhi app.solluna.co.in se kaam kar sakte hain, isliye redirect wala build certificate ke **baad** hoga.
+- **Wapsi:** `@` aur `www` ke purane records wapas, `APP_URL` wapas app.solluna.co.in, dobara build.
+- Dhyan: games ke packing / QR code pe solluna.co.in chhapa ho to log platform pe pahunchenge.

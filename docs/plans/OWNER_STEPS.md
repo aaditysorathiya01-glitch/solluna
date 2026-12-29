@@ -6,7 +6,7 @@ Render: solluna-preview → Environment → Add variable → **Save only** (depl
 ## A. Pehle ye (lagbhag 1 ghanta)
 **1. Razorpay** (sabse pehle, kyunki KYC mein din lagte hain)
 - razorpay.com pe account, business type Proprietorship, KYC documents. Terms aap khud padhkar accept karein.
-- Website: `https://app.solluna.co.in`. Site abhi band hai, isliye live keys 1 January ke baad mil sakti hain.
+- Website: `https://solluna.co.in`. Wahan abhi games ki website hai, isliye live keys domain badalne ke baad hi mil sakti hain.
 - Test Mode → API Keys → Generate. Render mein `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`.
 - Webhooks → Add: address `https://app.solluna.co.in/api/billing/webhook/razorpay`; events `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`. Secret khud banayein aur wahi Render mein `RAZORPAY_WEBHOOK_SECRET`.
 
@@ -20,14 +20,18 @@ Render: solluna-preview → Environment → Add variable → **Save only** (depl
 
 **6. Encryption key:** Render se `DATA_ENCRYPTION_KEY` copy karke password manager mein. Iske bina backup nahi khulti.
 
-## B. Paanch haan
+**7. Domain ki tayyari:** solluna.co.in ka DNS jahan hai (Cloudflare ya registrar) wahan login check karein aur maujooda records ka screenshot rakhein. Abhi kuch badalna nahi hai.
+
+## B. Chhah haan
 1. Neon khulte hi 1 January ko naya version live karna.
 2. Test switches, demo logins aur automation login band karna.
 3. Neon na khule to Launch plan, lagbhag ₹60 din.
 4. Render ka paid server, lagbhag ₹620 mahina, pehle paid client se pehle.
 5. Naye clients 7 January se, agar 3 din sab sahi chale.
+6. Domain: solluna.co.in pe platform, games ki website `games.solluna.co.in` pe.
 
 ## C. 1 January ke baad
+0. **Domain (1 PM ke stock check ke baad, jab main bolun):** DNS mein `games` ka naya record, phir `@` aur `www` ko Render pe. Exact values main us waqt dunga. **MX aur TXT records ko haath nahi lagana.**
 1. 2-3 items ki asli ginti Stock tab se milana (1 PM ke baad).
 2. KYC pass hote hi Render mein test keys ki jagah live keys, aur Live Mode mein webhook dobara banana.
 3. Ek chhoti asli payment: 99% wala promo code, Reseller plan, lagbhag ₹24. Invoice dekhna. Refund aap Razorpay se karein.

@@ -5,6 +5,12 @@ export default {
   poweredByHeader: false,
   // Shared label cropping code lives in platform/packages/labels (also used by the API).
   experimental: { externalDir: true },
+  // Once APP_URL is https://solluna.co.in (read at build time), pages on app.solluna.co.in move there, so nobody signs in
+  // twice. /api stays on both: the ops mailbox and Razorpay post to it.
+  async redirects() {
+    if ((process.env.APP_URL ?? '').replace(/\/$/, '') !== 'https://solluna.co.in') return [];
+    return [{ source: '/:path((?!api/|_next/).*)', has: [{ type: 'host', value: 'app.solluna.co.in' }], destination: 'https://solluna.co.in/:path', permanent: false }];
+  },
   async headers() {
     return [{
       source: '/:path*',
