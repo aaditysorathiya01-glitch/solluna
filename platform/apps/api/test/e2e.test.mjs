@@ -2046,6 +2046,37 @@ test('payment check: delivered without a payment, a late payment found in the ne
   assert.equal((await call('GET', ops, { token: other })).status, 403);
 });
 
+test('returns: "Not received" lists returned orders whose goods never came back; "I have it" and undo; published months only; isolated; plan', async () => {
+  const c = await registerCustomer('Rhea'); await pay(c, 'GROWTH');
+  const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;
+  const day = (d) => new Date(Date.now() - d * 86_400_000), P = '/stock/missing-returns';
+  const get = async (token = c, path = P) => ok(await call('GET', path, { token }));
+  assert.equal((await get()).lastCheck, null, 'nothing before the first returns check');
+  for (const d of [100, 75, 50, 25, 0]) await db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_STOCK', status: 'DONE', createdAt: day(d), input: { what: 'returns', dry: false } } });
+  const sent = (ref, d) => ({ organizationId: orgId, item: 'MISS A', sku: 'MISS A - 1', units: -1, kind: 'ORDER_OUT', ref: String(ref), note: `order OD${ref}`, at: day(d + 0.5) });
+  await db.stockMove.createMany({ data: [sent(501, 90), sent(502, 40), sent(503, 90), sent(504, 90), sent(505, 40), sent(506, 90), { organizationId: orgId, item: 'MISS A', units: 1, kind: 'RETURN_IN', ref: 'R9:503', at: day(20) }] });
+  await db.spfClaim.create({ data: { organizationId: orgId, orderId: 'OD506', orderItemId: '506', status: 'PROCESSING', issue: 'OTHER', createdById: 'x' } });
+  const line = (id, st) => ({ id: String(id), oid: `OD${id}`, d: '2026-01-01', st, del: 1, sku: 'MISS A - 1', q: 1, share: 1, set: 1, sale: 0, offer: 0, my: 0, add: 0, spf: 0, fee: 0, tax: 0, ref: 0, fk: 0, refAll: 0 });
+  // 507: returned too, but never seen leaving the seller (Flipkart's own warehouse).
+  const month = await db.ordersPl.create({ data: { organizationId: orgId, periodMonth: new Date(Date.UTC(day(60).getUTCFullYear(), day(60).getUTCMonth(), 1)), status: 'DONE', startedById: 'x', createdAt: day(10), lines: [line(501, 'RETURNED'), line(502, 'RETURNED'), line(503, 'RETURNED'), line(504, 'DELIVERED'), line(505, 'RETURN_REQUESTED'), line(506, 'RETURNED'), line(507, 'RETURNED')] } });
+  assert.deepEqual((await get()).rows, [], 'not published: the client does not see it');
+  const ops = `/ops/clients/${orgId}/stock/missing-returns`;
+  assert.deepEqual((await get(S.admin, ops)).rows.map((r) => [r.ref, r.ask, r.days, r.orderId]), [['501', true, 90, 'OD501'], ['502', false, 40, 'OD502']]);
+  await db.ordersPl.update({ where: { id: month.id }, data: { publishedAt: new Date() } });
+  assert.equal((await get()).rows.length, 2);
+  ok(await call('POST', `${P}/501`, { token: c, body: { received: true } })); ok(await call('POST', `${P}/501`, { token: c, body: { received: true } }));
+  assert.deepEqual((await get()).rows.map((r) => r.ref), ['502']);
+  assert.ok(!ok(await call('GET', '/stock', { token: c })).moves.some((m) => m.kind === 'RETURN_SEEN'), 'not a stock movement');
+  assert.equal(ok(await call('GET', '/stock/returns', { token: c })).returns.length, 1);
+  ok(await call('POST', `${P}/501`, { token: c, body: { received: false } })); assert.equal((await get()).rows.length, 2, 'undo');
+  assert.equal((await call('POST', `${P}/501`, { token: c, body: {} })).status, 400);
+  const other = await registerCustomer('Sia'); await pay(other, 'GROWTH');
+  assert.deepEqual((await get(other)).rows, []); assert.equal((await call('POST', `${P}/501`, { token: other, body: { received: true } })).status, 404, 'isolated per client');
+  assert.equal((await call('GET', ops, { token: other })).status, 403);
+  const small = await registerCustomer('Tia'); await pay(small, 'RESELLER');
+  assert.equal((await get(small)).included, false); assert.equal((await call('POST', `${P}/501`, { token: small, body: { received: true } })).status, 403);
+});
+
 test('Amazon SP-API: admin connection test uses LWA + marketplace participations; keys never returned', async () => {
   assert.equal((await call('POST', '/admin/amazon/test', { token: (await staff('OPERATIONS_MANAGER', S.admin)).token })).status, 403, 'super admin only');
   const r = ok(await call('POST', '/admin/amazon/test', { token: S.admin }));

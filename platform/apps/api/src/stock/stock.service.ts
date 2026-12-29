@@ -33,7 +33,9 @@ import { pace } from '../common/pace';
  */
 const ORDERS_URL = 'https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22pendingToDispatch%22%7D';
 const RETURNS_URL = 'https://seller.flipkart.com/index.html#dashboard/returnsV2?tab=important_for_today&state=delivered';
-const KIND_RUN = 'FLIPKART_STOCK';
+export const KIND_RUN = 'FLIPKART_STOCK';
+/** The client says a return is with them although the bot did not see it (0 units, never stock; missing-returns.service.ts). */
+export const SEEN_KIND = 'RETURN_SEEN';
 const itemKey = (s: string) => s.toUpperCase().replace(/\s+/g, ' ').trim();
 const istNow = (d = new Date()) => new Date(d.getTime() + 330 * 60_000);
 const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
@@ -384,7 +386,7 @@ export class StockService implements OnModuleInit {
     if (!(await this.db.stockItem.count({ where: { organizationId: orgId } }))) await this.seed(orgId);
     const [items, moves, runs, pace, tips] = await Promise.all([
       this.db.stockItem.findMany({ where: { organizationId: orgId }, orderBy: { item: 'asc' } }),
-      this.db.stockMove.findMany({ where: { organizationId: orgId }, orderBy: { at: 'desc' }, take: 1000 }),
+      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { not: SEEN_KIND } }, orderBy: { at: 'desc' }, take: 1000 }),
       this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN }, orderBy: { createdAt: 'desc' }, take: 6, select: { id: true, status: true, error: true, input: true, createdAt: true, updatedAt: true } }),
       this.pace(orgId), this.tips(orgId),
     ]);
@@ -614,6 +616,9 @@ export class StockService implements OnModuleInit {
     await this.dispatch.emit({ type: 'stock.low', organizationId: orgId, title: `Low stock · ${low.length} item${low.length > 1 ? 's' : ''}`, body: `${list}${low.length > 12 ? ` and ${low.length - 12} more` : ''}. Reorder soon so Flipkart orders are not cancelled.` });
   }
 
+  /** Told after a good returns check, with the time of the check before it (missing returns, 29 Dec 2026). */
+  readonly returnsCheckedListeners: ((orgId: string, before: Date | null) => Promise<unknown>)[] = [];
+
   /** Set by FlipkartStockZeroService: reads and saves Flipkart's stock per item in the open browser, then tells the client if needed. */
   flipkartLevels?: (orgId: string, page: Page) => Promise<void>;
 
@@ -756,6 +761,7 @@ export class StockService implements OnModuleInit {
       await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(cancelled !== undefined ? { cancelled } : {}) }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
       if (!dry) await this.alertLow(orgId);
       if (!dry && fullPage) await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock: Flipkart shows 200 or more returns in one list for the last ${returnDays(last)} days; only the first 200 were read. Some returns may be missing in the stock.` } }).catch(() => undefined);
+      if (!dry && what === 'returns') for (const l of this.returnsCheckedListeners) await l(orgId, last).catch((e) => this.log.warn(`after the returns check ${orgId}: ${(e as Error).message}`));
       if (!dry && what === 'orders') await this.fetchGap(orgId, last).catch((e) => this.log.warn(`stock gap ${orgId}: ${(e as Error).message}`));
       // Same browser and login: Flipkart's own stock per item. A problem here never undoes the stock update.
       if (!dry && this.flipkartLevels) await this.flipkartLevels(orgId, page).catch(async (e: Error) => {

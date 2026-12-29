@@ -39,7 +39,7 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
   const [scanning, setScanning] = useState(false);
   const spf = orgId ? `/ops/clients/${orgId}/spf/claims` : '/spf/claims';
   const claims = useApi<ClaimsView>(spf);
-  const [view, setView] = useState<'returns' | 'why' | 'claims'>('returns');
+  const [view, setView] = useState<'returns' | 'missing' | 'why' | 'claims'>('returns');
   const [claiming, setClaiming] = useState<Ret | null>(null);
   const [flash, setFlash] = useState<FlashMsg>(null);
   const anyWorking = claims.data?.claims.some(working) ?? false;
@@ -71,12 +71,14 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
 
       <Flash msg={flash} onClose={() => setFlash(null)} />
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Returns and SPF claims">
-        {([['returns', 'Returns'], ['why', 'Why returns'], ['claims', `SPF claim results (${claims.data?.claims.length ?? 0})`]] as const).map(([k, label]) => (
+        {([['returns', 'Returns'], ['missing', 'Not received'], ['why', 'Why returns'], ['claims', `SPF claim results (${claims.data?.claims.length ?? 0})`]] as const).map(([k, label]) => (
           <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} className={`rounded-full px-4 py-1.5 text-sm font-medium ${view === k ? 'bg-ink text-white' : 'bg-white text-ink-2'}`}>{label}</button>
         ))}
       </div>
 
       {view === 'claims' && (claims.error ? <Empty>{claims.error}</Empty> : <ClaimResults claims={claims.data?.claims ?? null} />)}
+
+      {view === 'missing' && <NotReceived orgId={orgId} />}
 
       {view === 'why' && <WhyReturns orgId={orgId} />}
 
@@ -136,6 +138,51 @@ export function ReturnsArea({ orgId }: { orgId?: string }) {
 
       {claiming && <ClaimForm key={claiming.id} ret={claiming} orgId={orgId} url={spf} otherTypes={claims.data?.otherTypes ?? []} onClose={() => setClaiming(null)}
         onDone={() => { setClaiming(null); setFlash({ kind: 'ok', text: 'SPF claim sent. SOLLUNA is raising it on Flipkart now; the claim ID will show here in a few minutes.' }); void claims.reload(); }} />}
+    </div>
+  );
+}
+
+interface Missing { ref: string; item: string; sku: string; units: number; orderId: string; sentOn: string; days: number; status: string; ask: boolean; lastDay: string }
+interface MissingView { included: boolean; lastCheck: string | null; rows: Missing[] }
+const shortDay = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: IST });
+
+/** Returned on Flipkart, but the goods were not seen coming back (29 Dec 2026). Saved data only; nothing is sent to Flipkart. */
+function NotReceived({ orgId }: { orgId?: string }) {
+  const base = orgId ? `/ops/clients/${orgId}/stock/missing-returns` : '/stock/missing-returns';
+  const { data, error, reload } = useApi<MissingView>(base);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [undo, setUndo] = useState<Missing | null>(null);
+  const [flash, setFlash] = useState<FlashMsg>(null);
+  if (error) return <Empty>{error}</Empty>;
+  if (!data) return <Empty>Loading…</Empty>;
+  if (!data.lastCheck) return <Empty>This list starts after the first daily returns check.</Empty>;
+  async function mark(r: Missing, received: boolean) {
+    setBusy(r.ref);
+    try { await api(`${base}/${encodeURIComponent(r.ref)}`, { method: 'POST', body: { received } }); setUndo(received ? r : null); setFlash(null); await reload(); }
+    catch (e) { setFlash({ kind: 'err', text: errText(e) }); } finally { setBusy(null); }
+  }
+  const ask = data.rows.filter((r) => r.ask), wait = data.rows.filter((r) => !r.ask);
+  const list = (rows: Missing[], late: boolean) => (
+    <ul className="divide-y divide-ink/10">
+      {rows.map((r) => (
+        <li key={r.ref} className="flex items-start justify-between gap-3 py-3 text-sm">
+          <span className="min-w-0"><span className="break-words font-medium">{r.item}</span>
+            <span className="block break-all text-xs text-ink-3">{r.orderId || r.ref}</span>
+            <span className="block text-xs text-ink-3">Sent {shortDay(r.sentOn)}, {r.days} days ago{r.units > 1 ? ` · ${r.units} units` : ''}{r.status === 'RETURN_REQUESTED' ? ' · return was still open in the last report' : ''}</span>
+            {late && <span className="block text-xs text-red-700">Best to ask Flipkart before {shortDay(r.lastDay)}</span>}</span>
+          <button type="button" className="btn-ghost shrink-0 py-1.5 text-xs" disabled={busy !== null} onClick={() => mark(r, true)}>{busy === r.ref ? 'Saving…' : 'I have it'}</button>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="space-y-4">
+      <p className="max-w-2xl text-sm text-ink-3">Flipkart shows these orders as returned, but the parcel was not among the returns handed over to you. Returns read until {shortDay(data.lastCheck)}; order status from your monthly Flipkart reports.</p>
+      <Flash msg={flash} onClose={() => setFlash(null)} />
+      {undo && <p className="flex items-center gap-2 text-sm text-ink-2">{undo.item} marked as received. Your stock count did not change. <button type="button" className="underline" onClick={() => mark(undo, false)}>Undo</button></p>}
+      {!data.rows.length && <Empty>No returned order is missing.</Empty>}
+      {ask.length > 0 && <section className="card p-4"><h2 className="font-display text-lg">Ask Flipkart ({ask.length})</h2><p className="text-xs text-ink-3">Sent 60 or more days ago. Look for the parcel first. If you do not have it, tell your manager in Manager Chat to raise a ticket.</p>{list(ask, true)}</section>}
+      {wait.length > 0 && <section className="card p-4"><h2 className="font-display text-lg">May still come ({wait.length})</h2>{list(wait, false)}</section>}
     </div>
   );
 }

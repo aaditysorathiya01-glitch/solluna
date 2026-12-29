@@ -8,7 +8,7 @@
 
 Built and live. One real copy sent to QC in 24 seconds (KOTONS XXL 40X1 - 3); three more saved as drafts in 54 seconds including login. Still to confirm: Flipkart's QC result, then a full batch.
 
-## Ranked gaps (daily run, updated 28 Dec 2026)
+## Ranked gaps (daily run, updated 29 Dec 2026)
 
 **Amazon is on hold (owner, 27 Dec 2026): finish Flipkart first; all Amazon work is taken up again together later. Until the owner says so, the daily run picks Flipkart features only.** Rows 7 and 8, and every "Amazon" next step below, wait. Amazon features that already run are not changed.
 
@@ -27,4 +27,5 @@ Ranked by value to a Growth / Premium seller. "Today" = what the code really doe
 | 9 | SPF "Awaiting your Response" | Claims die when Flipkart asks for more | Not answered | — | **Owner-only (SPF must not be changed by the daily run)** | — |
 | 10 | Ticket card "new update" marker (§10) | Client misses Flipkart replies | "New reply" on the ticket card and the Dashboard, per user | — | **Done 25 Dec 2026 (main chat)** | — |
 | 11 | Payment check | Orders Flipkart never paid, or charged too much for, stay unseen; that money is lost | Only a count "pending settlement" inside the P&L Excel | Saved Orders + Settlement reports, order by order; later months' files are searched for late payments | **Done 28 Dec 2026, not live yet**: Reports → Payment check, Excel list, manager tool `payment_check`, owner alert for the newest month. Next: check the first real month by hand; ticket to Flipkart from the list needs the Payments ticket page (OPEN_DISCUSSIONS §10) | Is 30 days right before an order counts as unpaid? |
-| 12 | Returned order, but the product never came back | Flipkart marks a return, the seller never gets the parcel | Returns that arrive are read by the stock bot; nobody compares them with the returned orders | Returned orders in the P&L not found in the Handed Over list → list with order IDs; saved data only | Not started, not blocked. Only for months the returns bot ran fully | — |
+| 12 | Returned order, but the product never came back | Flipkart marks a return, the seller never gets the parcel and misses the time to ask | Returns that arrive are read by the stock bot; nobody compared them with the returned orders | Returned orders of the monthly report that the bot saw leaving, minus the returns handed over; saved data only | **Done 29 Dec 2026, not live yet**: Returns & SPF → Not received, "I have it", manager tool `missing_returns`, owner alert once per order. Starts with orders sent since the stock checks began (Dec 2026). Next: confirm the 60 / 120 days on the SPF page | Does Flipkart's SPF page today say 60 and 120 days for goods not received? |
+| 13 | Price and profit calculator (Premium promise: pricing strategy) | The seller changes a price without knowing the profit left after Flipkart's cut | Profit per item after the month is over; nothing before a price change | From the P&L: usual Flipkart cut per item at today's price → profit at a new price, and the lowest price without a loss; advice only | Not started, not blocked | — |
