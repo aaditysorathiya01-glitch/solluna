@@ -13,7 +13,7 @@ const DB_NAME = 'solluna_e2e_otp';
 const DATABASE_URL = `postgresql://solluna:solluna@localhost:5432/${DB_NAME}`;
 const ADMIN = { email: 'owner@solluna.test', password: 'Admin-Passw0rd-123' };
 const mails = [];
-let api, base, resend;
+let api, base, resend, mailDown = false;
 
 before(async () => {
   execSync(`psql "${PG}" -c "DROP DATABASE IF EXISTS ${DB_NAME}" -c "CREATE DATABASE ${DB_NAME} OWNER solluna"`, { stdio: 'pipe' });
@@ -23,6 +23,7 @@ before(async () => {
     let b = ''; req.on('data', (c) => (b += c));
     req.on('end', () => {
       if (req.url !== '/emails' || req.headers.authorization !== 'Bearer re_test_key') { res.writeHead(401).end('{}'); return; }
+      if (mailDown) { res.writeHead(429).end('{}'); return; }
       mails.push(JSON.parse(b));
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: `m${mails.length}` }));
     });
@@ -32,7 +33,7 @@ before(async () => {
   base = `http://127.0.0.1:${port}/api`;
   api = spawn('node', ['dist/apps/api/src/main.js'], {
     cwd: apiDir, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, DATABASE_URL, PORT: String(port), JWT_SECRET: 'otp-e2e-secret-otp-e2e-secret-123', COOKIE_SECURE: 'false', RESEND_API_KEY: 're_test_key', RESEND_API_URL: `http://127.0.0.1:${resend.address().port}`, LOGIN_EMAIL_OTP: 'staff', PREVIEW_MODE: 'true', BUSINESS_HOURS: '24x7', AGENT_TYPING_MS_PER_CHAR: '0', REPORT_CYCLE: 'off', RATE_LIMIT_PER_MIN: '10000', AUTH_RATE_LIMIT_PER_MIN: '100', MANAGER_ASSIGN_DELAY_MIN: '0' },
+    env: { ...process.env, DATABASE_URL, PORT: String(port), JWT_SECRET: 'otp-e2e-secret-otp-e2e-secret-123', COOKIE_SECURE: 'false', RESEND_API_KEY: 're_test_key', RESEND_API_URL: `http://127.0.0.1:${resend.address().port}`, LOGIN_EMAIL_OTP: 'staff', EXPOSE_AUTH_LINKS: 'true', PREVIEW_MODE: 'true', BUSINESS_HOURS: '24x7', AGENT_TYPING_MS_PER_CHAR: '0', REPORT_CYCLE: 'off', RATE_LIMIT_PER_MIN: '10000', AUTH_RATE_LIMIT_PER_MIN: '100', MANAGER_ASSIGN_DELAY_MIN: '0' },
   });
   let log = ''; api.stdout.on('data', (d) => (log += d)); api.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 80; i++) {
@@ -107,4 +108,14 @@ test('staff sign in with an emailed code: sent once a minute, hashed, 5 tries, o
   assert.equal((await call('POST', '/auth/login', { email: 'otp.client@seller.test', password: 'Client-Passw0rd-1' })).status, 401);
   const again = await call('POST', '/auth/register', { name: 'Otp Client', email: 'otp.client@seller.test', phone: '9876501234', password: 'Client-Passw0rd-1' });
   assert.equal(again.status, 202, 'email and phone are free again (a new sign-up code is sent)');
+});
+
+test('password reset: the link is never shown on screen, also when the e-mail could not be sent', async () => {
+  mailDown = true;
+  const failed = await call('POST', '/auth/password/forgot', { email: ADMIN.email });
+  mailDown = false;
+  assert.equal(failed.status, 200); assert.doesNotMatch(JSON.stringify(failed.body), /token=|devLink/);
+  const n = mails.length;
+  const sent = await call('POST', '/auth/password/forgot', { email: ADMIN.email });
+  assert.doesNotMatch(JSON.stringify(sent.body), /token=|devLink/); assert.equal(mails.length, n + 1); assert.match(mails[n].text, /token=/);
 });

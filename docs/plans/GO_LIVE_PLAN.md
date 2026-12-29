@@ -35,7 +35,7 @@ Bana: 27 Dec 2026. Sirf plan hai: live karna, paisa aur client ko message Aadity
 
 ## 4. Launch se pehle test wale switch band
 - Test banner, test mode aur demo plans band; demo accounts band ya delete (delete sirf Aaditya ki haan se).
-- Email na jaye to password reset link screen pe dikhane wala test setting band. **Ye sabse zaroori security kaam hai.**
+- Email na jaye to password reset link screen pe dikhane wala test setting band. **Code mein 29 Dec ko band kiya: email fail ho tab bhi link nahi dikhta. Setting `EXPOSE_AUTH_LINKS` bhi 1 Jan ko hatani hai.**
 - Automation ka staff login band, ya Aaditya ki haan se rakha jaye.
 - Razorpay webhook aur GST invoice ek asli payment pe check.
 - `verify-production.mjs` (read-only) app.solluna.co.in pe.

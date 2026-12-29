@@ -233,8 +233,9 @@ export class AuthService {
   /** Links are returned to the caller only in explicit dev/preview mode with no email connector. */
   private devLink(link: string, delivery: string) {
     if (delivery === 'sent') return undefined;
-    if (config.exposeAuthLinks) return link;
-    this.log.warn(`Email connector not configured — link not delivered (${link.split('?')[0]})`);
+    // A failed e-mail never shows the link: whoever asked for a reset would get into the account.
+    if (config.exposeAuthLinks && delivery === 'not_configured') return link;
+    this.log.warn(`Email ${delivery === 'failed' ? 'could not be sent' : 'connector not configured'} — link not delivered (${link.split('?')[0]})`);
     return undefined;
   }
 
