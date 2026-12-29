@@ -16,7 +16,7 @@ const ROLES = ['SUPER_ADMIN', 'OPERATIONS_MANAGER', 'LISTING_EXECUTIVE', 'ADS_MA
 
 export function AdminConsole({ role }: { role: string }) {
   const superAdmin = role === 'SUPER_ADMIN';
-  const tabs = [['overview', 'Overview'], ['clients', 'Clients'], ['team', 'Team'], ['plans', 'Plans'], ['payments', 'Payments'], ['manager-cost', 'Manager cost'], ['ops-mail', 'Ops mailbox'], ['inquiries', 'Enquiries'], ['announce', 'Announcements'], ...(superAdmin ? [['database', 'Database'], ['portal-bot', 'Portal bot'] as const, ['bot-time', 'Bot time'] as const, ['promo', 'Promo codes'] as const, ['audit', 'Audit log'] as const] : [])] as const;
+  const tabs = [['overview', 'Overview'], ['clients', 'Clients'], ['team', 'Team'], ['plans', 'Plans'], ['payments', 'Payments'], ['manager-cost', 'Manager cost'], ['ops-mail', 'Ops mailbox'], ['inquiries', 'Enquiries'], ['announce', 'Announcements'], ...(superAdmin ? [['launch', 'Launch check'] as const, ['database', 'Database'] as const, ['portal-bot', 'Portal bot'] as const, ['bot-time', 'Bot time'] as const, ['promo', 'Promo codes'] as const, ['audit', 'Audit log'] as const] : [])] as const;
   const [tab, setTab] = useState<string>('overview');
   const [flash, setFlash] = useState<FlashMsg>(null);
   return (
@@ -33,6 +33,7 @@ export function AdminConsole({ role }: { role: string }) {
       {tab === 'ops-mail' && <OpsMailPanel />}
       {tab === 'inquiries' && <InquiriesPanel onFlash={setFlash} />}
       {tab === 'announce' && <AnnouncePanel onFlash={setFlash} />}
+      {tab === 'launch' && superAdmin && <LaunchPanel />}
       {tab === 'database' && superAdmin && <DatabasePanel />}
       {tab === 'bot-time' && superAdmin && <BotTimePanel />}
       {tab === 'portal-bot' && superAdmin && <PortalBotPanel onFlash={setFlash} />}
@@ -392,6 +393,32 @@ type DbStatus = { on: false } | {
   backups: { on: boolean; last: { name: string; at: string; bytes: number } | null; error: string | null }; lastTry: { at: string; to: string; result: string } | null;
 };
 const DB_NAMES: Record<string, string> = { NEON: 'Neon', SUPABASE: 'Supabase', AIVEN: 'Aiven' };
+interface LaunchItem { key: string; group: 'open' | 'paid' | 'proof'; label: string; ok: boolean; note: string }
+/** What is still missing before SOLLUNA opens (docs/plans/GO_LIVE_PLAN.md). */
+function LaunchPanel() {
+  const { data, error } = useApi<{ items: LaunchItem[]; checkedAt: string }>('/admin/launch-check');
+  if (error) return <Empty>{error}</Empty>;
+  if (!data) return null;
+  const groups: [LaunchItem['group'], string][] = [['open', 'Before the current clients use it'], ['paid', 'Before new clients can pay'], ['proof', 'Working on real accounts']];
+  return (
+    <div className="space-y-5">
+      {groups.map(([g, title]) => {
+        const rows = data.items.filter((i) => i.group === g); const left = rows.filter((i) => !i.ok).length;
+        return (
+          <section key={g}>
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2"><h2 className="font-semibold">{title}</h2><span className="text-sm text-ink-3">{left ? `${left} left` : 'Ready'}</span></div>
+            <ul className="card divide-y divide-ink/5">{rows.map((i) => (
+              <li key={i.key} className="flex items-start justify-between gap-4 p-4 text-sm">
+                <div className="min-w-0"><p className="font-medium">{i.label}</p><p className="break-words text-ink-3">{i.note}</p></div>
+                <span className={`shrink-0 font-semibold ${i.ok ? 'text-emerald-700' : 'text-red-700'}`}>{i.ok ? 'Done' : 'To do'}</span>
+              </li>))}</ul>
+          </section>);
+      })}
+      <p className="text-sm text-ink-3">Checked {dt(data.checkedAt)}</p>
+    </div>
+  );
+}
+
 /** Main database, its copies and backups (docs/plans/DATABASE_SAFETY_PLAN.md). */
 function DatabasePanel() {
   const { data: d, error } = useApi<DbStatus>('/admin/database');

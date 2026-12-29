@@ -1,6 +1,6 @@
 // Post-deployment verification for SOLLUNA 2.0, run with real Chromium against a deployed URL.
 //   node platform/deploy/verify-production.mjs https://solluna.co.in            # read-only checks
-//   node platform/deploy/verify-production.mjs https://solluna.co.in --write    # + creates one clearly-labelled test client
+//   node platform/deploy/verify-production.mjs https://solluna.co.in --write    # + creates one clearly-labelled test client (not where sign-up asks for an e-mailed code)
 // Optional admin check (needs the admin's TOTP secret; never stored): ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_TOTP_SECRET.
 // --insecure only for local stacks with a self-signed certificate.
 import { createRequire } from 'node:module';
@@ -46,7 +46,7 @@ await check('TLS certificate valid + HTTPS served', async () => {
   assert(r.status() === 200, `HTTP ${r.status()}`);
   return INSECURE ? 'self-signed accepted (--insecure)' : 'certificate verified by Chromium';
 });
-await check('HTTP redirects to HTTPS', async () => {
+if (!/localhost/.test(BASE)) await check('HTTP redirects to HTTPS', async () => {
   const r = await req.get(BASE.replace('https://', 'http://') + '/', { maxRedirects: 0 });
   assert([301, 308].includes(r.status()), `HTTP ${r.status()}`);
   assert((r.headers().location ?? '').startsWith('https://'), 'redirect target not https');
@@ -102,8 +102,8 @@ if (WRITE) {
   await check('Register test client (UI) → dashboard', async () => {
     await page.goto(BASE + '/register');
     await page.fill('#name', 'Deployment Check'); await page.fill('#email', email);
-    await page.fill('#phone', `9${String(Date.now()).slice(-9)}`); await page.fill('#legalName', `DEPLOYMENT CHECK ${stamp} (test account)`);
-    await page.fill('#password', `Check-${stamp}-Pass1`); await page.check('input[name="terms"]');
+    await page.fill('#phone', `9${String(Date.now()).slice(-9)}`);
+    await page.fill('#password', `Check-${stamp}-Pass1`); await page.fill('#confirmPassword', `Check-${stamp}-Pass1`); await page.check('input[name="terms"]');
     await page.click('button:has-text("Create account")');
     await page.waitForURL(/\/dashboard/, { timeout: 15000 });
     await page.getByRole('heading', { name: 'Choose your plan' }).waitFor({ timeout: 15000 });
@@ -115,6 +115,7 @@ if (WRITE) {
   });
   await check('Billing: GST shown separately, checkout disabled while Razorpay is off', async () => {
     await page.goto(BASE + '/dashboard?plan=RESELLER');
+    await page.fill('#legalName', `DEPLOYMENT CHECK ${stamp} (test account)`);
     await page.fill('#address', '1 Deployment Check Road'); await page.fill('#city', 'Anjar'); await page.fill('#pincode', '370110');
     await page.selectOption('#stateCode', '24');
     await page.click('button:has-text("Save billing details")');

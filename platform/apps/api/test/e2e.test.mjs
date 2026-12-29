@@ -53,6 +53,7 @@ const spapiMock = createSpapiServer((req, res) => {
 await new Promise((r) => spapiMock.listen(0, '127.0.0.1', r));
 const spapiPort = spapiMock.address().port;
 spapiMock.unref(); // never keeps the test process alive
+const rzpPayments = {};  // payments the Razorpay mock knows
 const orders = [];      // orders received by the Razorpay mock
 const connectorEvents = []; // events received by the connector sink
 
@@ -68,6 +69,12 @@ before(async () => {
   rzpServer = createServer(async (req, res) => {
     const body = await readBody(req);
     const expected = 'Basic ' + Buffer.from(`${KEY_ID}:${KEY_SECRET}`).toString('base64');
+    if (req.headers.authorization === expected && req.url === '/v1/orders?count=1') { res.writeHead(200, { 'content-type': 'application/json' }).end('{"items":[]}'); return; }
+    const pay = req.url.match(/^\/v1\/payments\/(\w+)(\/capture)?$/);
+    if (req.headers.authorization === expected && pay && rzpPayments[pay[1]]) {
+      if (pay[2]) rzpPayments[pay[1]].status = 'captured';
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(rzpPayments[pay[1]])); return;
+    }
     if (req.url !== '/v1/orders' || req.method !== 'POST' || req.headers.authorization !== expected) { res.writeHead(401).end(); return; }
     const o = JSON.parse(body);
     const order = { id: `order_${orders.length + 1}${Date.now()}`, entity: 'order', amount: o.amount, currency: o.currency, receipt: o.receipt, status: 'created', notes: o.notes };
@@ -305,6 +312,31 @@ test('billing: verified checkout activates once, issues GST invoice, resumes wai
   assert.match(activated.body.body, /Reseller plan is active/);
   const notes = ok(await call('GET', '/notifications', { token: S.a }));
   assert.ok(notes.some((n) => n.type === 'subscription.activated'));
+});
+
+test('billing: an authorised payment is captured, a refunded one starts nothing, a second try on the same order works', async () => {
+  const hook = (event, entity) => { const raw = JSON.stringify({ event, payload: { payment: { entity } } }); return call('POST', '/billing/webhook/razorpay', { raw, headers: { 'content-type': 'application/json', 'x-razorpay-signature': sign(WEBHOOK_SECRET, raw) } }); };
+  const verify = (co, id) => call('POST', '/billing/verify', { token: S.a, body: { razorpay_order_id: co.orderId, razorpay_payment_id: id, razorpay_signature: sign(KEY_SECRET, `${co.orderId}|${id}`) } });
+  const sub = await db.subscription.findUnique({ where: { id: (await db.payment.findUnique({ where: { razorpayPaymentId: 'pay_A1' } })).subscriptionId } });
+  const pay = (co, id, status) => { rzpPayments[id] = { id, order_id: co.orderId, amount: co.amount, currency: 'INR', status }; return { id, order_id: co.orderId, amount: co.amount, status }; };
+  const co = ok(await call('POST', '/billing/checkout', { token: S.a, body: { planCode: 'RESELLER', acceptTerms: true } }));
+
+  pay(co, 'pay_R1', 'refunded');
+  assert.equal((await verify(co, 'pay_R1')).status, 400);
+  ok(await hook('payment.failed', { id: 'pay_F1', order_id: co.orderId, amount: co.amount, status: 'failed', error_description: 'Card declined' }));
+  assert.equal((await db.payment.findUnique({ where: { razorpayOrderId: co.orderId } })).status, 'FAILED');
+
+  // The browser closed: only the webhook knows. Capture first, the captured event starts the plan.
+  const second = pay(co, 'pay_S1', 'authorized');
+  assert.deepEqual(ok(await hook('payment.authorized', second)), { capture: 'captured' });
+  assert.equal(rzpPayments.pay_S1.status, 'captured');
+  assert.equal((await db.payment.findUnique({ where: { razorpayOrderId: co.orderId } })).status, 'FAILED', 'not started before the captured event');
+  assert.equal(ok(await hook('payment.captured', second)).status, 'ACTIVE');
+  const row = await db.payment.findUnique({ where: { razorpayOrderId: co.orderId } });
+  assert.deepEqual([row.status, row.razorpayPaymentId], ['VERIFIED', 'pay_S1']);
+  // Put the billing month back for the tests that follow.
+  await db.invoice.deleteMany({ where: { paymentId: row.id } }); await db.payment.delete({ where: { id: row.id } });
+  await db.subscription.update({ where: { id: sub.id }, data: { currentPeriodEnd: sub.currentPeriodEnd, currentPeriodStart: sub.currentPeriodStart } });
 });
 
 test('billing: failed payment keeps the subscription inactive and notifies the client', async () => {
@@ -2298,4 +2330,14 @@ test('stock after a break: shipped orders leave the stock once, wrong IDs change
   const other = await registerCustomer('Nog'); await pay(other, 'GROWTH');
   const otherId = ok(await call('GET', '/auth/me', { token: other })).organization.id;
   await assert.rejects(svc.catchUp(otherId, input), /file is missing/, 'another client cannot use this file');
+});
+
+test('launch check: super admin only, says what is missing, never shows a value', async () => {
+  assert.equal((await call('GET', '/admin/launch-check', { token: S.a })).status, 403);
+  const r = ok(await call('GET', '/admin/launch-check', { token: S.admin }));
+  const of = Object.fromEntries(r.items.map((i) => [i.key, i]));
+  assert.equal(of.copies.ok, false); assert.match(of.copies.note, /Supabase, Aiven/);
+  assert.equal(of.backup.ok, false); assert.equal(of.webhook.ok, true); assert.equal(of.gst.ok, true); assert.equal(of.address.ok, false);
+  assert.match(of.razorpay.note, /keys work|Test keys/i);
+  assert.equal(JSON.stringify(r).includes(KEY_SECRET) || JSON.stringify(r).includes(WEBHOOK_SECRET), false);
 });

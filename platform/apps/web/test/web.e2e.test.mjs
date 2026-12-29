@@ -52,6 +52,7 @@ before(async () => {
 
   rzp = createServer((req, res) => {
     let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      if (req.method === 'GET') { res.writeHead(404).end('{}'); return; }
       const o = JSON.parse(b);
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: `order_web_${Date.now()}`, amount: o.amount, currency: o.currency, receipt: o.receipt, status: 'created' }));
     });
@@ -183,6 +184,12 @@ test('super admin must enrol 2FA in the browser before the console opens; sign-i
   await p2.getByRole('tab', { name: 'Manager cost' }).click();
   await p2.getByText('Total this month').waitFor();
   await p2.getByText('Model claude-haiku-5-5', { exact: false }).waitFor();
+  await p2.getByRole('tab', { name: 'Launch check' }).click();
+  await p2.getByText('Before the current clients use it').waitFor();
+  await p2.getByText('Not connected: Supabase, Aiven').waitFor();
+  await p2.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await p2.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'launch check fits a phone');
+  await p2.screenshot({ path: join(SHOTS, '0-launch-check.png'), fullPage: true });
   assert.deepEqual(errors, []);
 });
 

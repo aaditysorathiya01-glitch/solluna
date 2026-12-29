@@ -15,8 +15,10 @@ fi
 node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma
 node apps/api/prisma/bot-admin.mjs || true # preview automation login (owner, 8 Dec 2026)
 # 512 MB instance: cap each Node heap so the two servers fit together.
-PORT=4000 node --max-old-space-size=180 apps/api/dist/apps/api/src/main.js &
-(cd apps/web && PORT="$WEB_PORT" API_URL=http://127.0.0.1:4000 node --max-old-space-size=200 ../../node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 0.0.0.0) &
+# Fewer malloc arenas and small young generations keep the resident memory down (measured 29 Dec 2026).
+export MALLOC_ARENA_MAX=2
+PORT=4000 node --max-semi-space-size=4 --max-old-space-size=180 apps/api/dist/apps/api/src/main.js &
+(cd apps/web && PORT="$WEB_PORT" API_URL=http://127.0.0.1:4000 node --max-semi-space-size=4 --max-old-space-size=160 ../../node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 0.0.0.0) &
 # Seeds are idempotent but heavy (tsx); run them only when asked (RUN_SEEDS=1), e.g. on a fresh database.
 if [ "${RUN_SEEDS:-0}" = "1" ]; then
   (sleep 30; node --max-old-space-size=120 node_modules/tsx/dist/cli.mjs apps/api/prisma/seed-plans.ts && node --max-old-space-size=120 node_modules/tsx/dist/cli.mjs apps/api/prisma/seed-preview.ts) &

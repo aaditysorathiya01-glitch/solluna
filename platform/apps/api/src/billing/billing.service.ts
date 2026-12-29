@@ -108,11 +108,19 @@ export class BillingService {
       await this.audit.log({ actor: user, action: 'payment.signature_invalid', entity: 'Payment', entityId: payment.id });
       throw new BadRequestException('Payment signature verification failed — subscription not activated');
     }
+    if (payment.status !== 'VERIFIED') {
+      const state = await this.rzp.ensureCaptured(d.razorpay_payment_id, d.razorpay_order_id, payment.amountPaise);
+      if (state === 'refused') throw new BadRequestException('Razorpay has not confirmed this payment. If money left your account, write to us in Manager Chat or by email.');
+      // The signature already proves the payment; the webhook confirms the capture later.
+      if (state === 'unknown') await this.audit.log({ action: 'payment.capture_unconfirmed', entity: 'Payment', entityId: payment.id, organizationId: payment.organizationId, after: { razorpayPaymentId: d.razorpay_payment_id } });
+    }
     return this.activate(payment.id, d.razorpay_payment_id, 'checkout');
   }
 
   async handleWebhook(rawBody: Buffer | undefined, signature: string | undefined) {
     if (!rawBody || !this.rzp.verifyWebhookSignature(rawBody, signature)) throw new BadRequestException('Invalid webhook signature');
+    // Launch check: Razorpay really reaches this server.
+    if (!(await this.db.auditLog.findFirst({ where: { action: 'payment.webhook_ok' }, select: { id: true } }))) await this.audit.log({ action: 'payment.webhook_ok', entity: 'Payment' });
     const event = JSON.parse(rawBody.toString('utf8')) as {
       event: string;
       payload: { payment?: { entity: { id: string; order_id: string; amount: number; status: string; error_description?: string } } };
@@ -122,6 +130,13 @@ export class BillingService {
     const payment = await this.db.payment.findUnique({ where: { razorpayOrderId: p.order_id } });
     if (!payment) return { ignored: 'unknown order' };
 
+    if (event.event === 'payment.authorized') {
+      // Closed browser before we could verify: capture it, then Razorpay sends payment.captured, which starts the plan.
+      if (p.amount !== payment.amountPaise) return { ignored: 'amount mismatch' };
+      const state = await this.rzp.ensureCaptured(p.id, p.order_id, payment.amountPaise);
+      if (state === 'unknown') throw new ServiceUnavailableException('Not captured yet'); // Razorpay sends the event again
+      return { capture: state };
+    }
     if (event.event === 'payment.captured' || event.event === 'order.paid') {
       if (p.amount !== payment.amountPaise) {
         this.log.error(`Amount mismatch on ${payment.id}: expected ${payment.amountPaise}, got ${p.amount}`);
@@ -145,7 +160,7 @@ export class BillingService {
     const result = await this.db.$transaction(async (tx) => {
       const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
       if (payment.status === 'VERIFIED') return { alreadyActive: true, payment };
-      if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId) throw new ConflictException('Payment id mismatch');
+      // A failed try leaves its id here; the client may pay the same order again with another card or UPI app.
 
       const sub = await tx.subscription.findUniqueOrThrow({ where: { id: payment.subscriptionId! }, include: { plan: true } });
       const now = new Date();

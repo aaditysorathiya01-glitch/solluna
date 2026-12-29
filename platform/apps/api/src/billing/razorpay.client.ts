@@ -33,6 +33,41 @@ export class RazorpayClient {
     return (await r.json()) as RazorpayOrder;
   }
 
+  private async ask(path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
+    const auth = Buffer.from(`${config.razorpay.keyId}:${config.razorpay.keySecret}`).toString('base64');
+    const r = await fetch(`${config.razorpay.apiBase}${path}`, { ...init, headers: { authorization: `Basic ${auth}`, 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  }
+
+  /**
+   * An authorised payment that nobody captures goes back to the client after some days (Razorpay's capture settings), so
+   * it is captured here whatever the dashboard says. 'unknown' = Razorpay could not be asked.
+   */
+  async ensureCaptured(paymentId: string, orderId: string, amountPaise: number): Promise<'captured' | 'refused' | 'unknown'> {
+    if (!this.configured || !/^pay_\w+$/.test(paymentId)) return 'unknown';
+    const look = async () => {
+      const r = await this.ask(`/v1/payments/${paymentId}`);
+      return r.status === 200 && r.body?.id === paymentId ? (r.body as { order_id: string; amount: number; currency: string; status: string }) : null;
+    };
+    try {
+      let p = await look();
+      if (!p) return 'unknown';
+      if (p.order_id !== orderId || p.amount !== amountPaise || p.currency !== 'INR') return 'refused';
+      if (p.status === 'authorized') {
+        await this.ask(`/v1/payments/${paymentId}/capture`, { method: 'POST', body: JSON.stringify({ amount: amountPaise, currency: 'INR' }) });
+        p = await look();
+      }
+      if (!p || p.status === 'authorized' || p.status === 'created') return 'unknown';
+      return p.status === 'captured' ? 'captured' : 'refused';
+    } catch { return 'unknown'; }
+  }
+
+  /** Asks Razorpay whether the keys work (reads one order, changes nothing). */
+  async keysWork(): Promise<boolean | null> {
+    if (!this.configured) return null;
+    try { const r = await this.ask('/v1/orders?count=1'); return r.status === 200 ? true : r.status === 401 ? false : null; } catch { return null; }
+  }
+
   verifyCheckoutSignature(orderId: string, paymentId: string, signature: string): boolean {
     if (!config.razorpay.keySecret) return false;
     const expected = createHmac('sha256', config.razorpay.keySecret).update(`${orderId}|${paymentId}`).digest('hex');

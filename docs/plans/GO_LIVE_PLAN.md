@@ -2,6 +2,8 @@
 
 **Result: 1 January ko app.solluna.co.in purane clients ke liye chalu ho sakta hai, agar us din Neon khul jaye. Naye clients se paisa Razorpay jude bina nahi aa sakta. Isliye do kadam: 1 Jan ko chalu, 7 Jan se naye clients.**
 
+**Aaditya ke steps, ek-ek karke: `docs/plans/OWNER_STEPS.md`.** Kya bacha hai, ye Admin → Launch check khud batata hai.
+
 Bana: 27 Dec 2026. Sirf plan hai: live karna, paisa aur client ko message Aaditya ki haan ke baad. Amazon hold pe. COD / GetSolluna alag project hai, is plan mein nahi.
 
 ## 1. Aaditya ke steps
@@ -67,3 +69,17 @@ Lagataar 3 din: (1) site bina ruke, (2) daily labels poore, (3) stock aur return
 4. **Flipkart bot ke istemaal pe rok laga sakta hai.** Client Terms section 6 mein ye risk maanta hai; official API hi pakka hal hai.
 5. **Free server aur free databases ki guarantee nahi.**
 6. **Code repository public hai.** Private karne se pehle: free GitHub plan pe solluna.co.in ki website band ho sakti hai.
+
+## 9. Rehearsal, 29 Dec (sirf local, nakli data)
+- Naya version abhi live wale version ke database pe chala; Supabase aur Aiven ki jagah do local databases mein poori copy 1 minute mein bani, ginti barabar.
+- Test switches band, HTTPS, nakli Razorpay: `verify-production.mjs` 26 mein se 26 pass.
+- 20 log ek saath, 30 second: koi error nahi. Memory 464 MB se 390-405 MB (limit 512). Render Starter mein bhi 512 MB hi hai, wo processor aur bharosa badhata hai; memory kam pade to Standard chahiye.
+- Payment ki do kamiyan band: (a) authorised payment ab khud capture hoti hai, warna paisa client ko wapas chala jata; (b) pehli koshish fail hone ke baad usi order pe doosri koshish ab plan chalu karti hai.
+
+## 10. 1 Jan ko Claude ke server steps (haan ke baad)
+1. Deploy se **pehle** hatana: `PREVIEW_MODE`, `PREVIEW_BANNER`, `PREVIEW_DEMO_SUBSCRIPTIONS`, `EXPOSE_AUTH_LINKS`, aur `BOT_ADMIN_*`. Banner build ke time page mein lagta hai, isliye deploy ke baad hatane se nahi jaata.
+2. `APP_URL` = https://app.solluna.co.in dekhna.
+3. Deploy, phir log mein `[db] using NEON` aur dono `full copy done`.
+4. `node platform/deploy/verify-production.mjs https://app.solluna.co.in` (bina `--write`).
+5. Demo logins aur automation login band karna (delete nahi).
+6. Admin → Launch check padhna, phir 11 AM labels aur 1 PM stock.
