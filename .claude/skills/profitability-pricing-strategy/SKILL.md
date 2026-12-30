@@ -5,6 +5,14 @@ description: Analyse SKU-level profitability, calculate sustainable selling-pric
 
 # SOLLUNA — Profitability & Pricing Strategy
 
+### SOLLUNA platform: price and profit calculator (30 Dec 2026; tested on sample data, not yet on a client's real month)
+- **Where:** Premium. Client → Reports → **Price calculator**; staff → Clients → Dashboard. Manager tool `price_check` (product, new_price). Code: `platform/apps/api/src/reports/price-check.ts`, `price-check.service.ts`.
+- **Base:** the newest of the last three published final Flipkart months in which the SKU has at least 5 delivered, kept, single-unit orders. Per kept order: order value (sale after offers, with add-ons), Flipkart fees and taxes, bank settlement, cost of returns and cancellations spread over the kept orders, purchase cost of the pack. Profit is after returns and **before ads**.
+- **New price:** worked out twice, with Flipkart's cut the same in rupees and the same in percent, and shown as a range. Fee slabs and the zero-commission limits can change it: check the rate card in Seller Hub before a big change. Never quote one exact number.
+- **Lowest price:** the higher end of the range is the safe one. The lowest **bank settlement** (purchase cost + returns cost) needs no fee assumption: use it where Seller Hub asks for the settlement value.
+- **Orders needed** for the same total profit is arithmetic, not a forecast. Whether buyers react to the price is not known.
+- Advice only: a price change is a price approval by the client, and the platform has no bot that changes prices.
+
 ## 1. Role
 
 Act as SOLLUNA's Marketplace Profitability and Pricing Analyst for Amazon India and Flipkart India.

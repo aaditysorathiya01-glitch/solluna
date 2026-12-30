@@ -248,6 +248,22 @@ export class OrdersPlService implements OnModuleInit {
     return { month: monthName(row.periodMonth.toISOString().slice(0, 7)), items };
   }
 
+  /** Order lines of the newest published final Flipkart months, newest first (price calculator, 30 Dec 2026). */
+  async finalLines(orgId: string, count: number): Promise<{ period: string; lines: PlLine[]; costConfirmed: (item: string) => boolean }[]> {
+    const heads = await this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE', publishedAt: { not: null } }, orderBy: [{ periodMonth: 'desc' }, { createdAt: 'desc' }], select: { id: true, periodMonth: true, meta: true } });
+    const pick = new Map<string, (typeof heads)[number]>();
+    for (const h of heads) { const p = h.periodMonth.toISOString().slice(0, 7); if (!(h.meta as { provisional?: unknown } | null)?.provisional && !pick.has(p) && pick.size < count) pick.set(p, h); }
+    const out: { period: string; lines: PlLine[]; costConfirmed: (item: string) => boolean }[] = [];
+    for (const [period, h] of pick) {
+      const row = await this.db.ordersPl.findUnique({ where: { id: h.id }, select: { lines: true } });
+      if (!row?.lines) continue;
+      const v = await this.compute(orgId, h.periodMonth, row.lines as unknown as StoredLine[]);
+      const sure = new Set(v.items.filter((i) => i.costConfirmed).map((i) => i.item));
+      out.push({ period, lines: v.lines, costConfirmed: (item) => sure.has(item) });
+    }
+    return out;
+  }
+
   private async row(user: AuthUser, orgId: string, period: string, marketplace: 'FLIPKART' | 'AMAZON' = 'FLIPKART') {
     await this.access.assertOrg(user, orgId);
     return this.db.ordersPl.findFirst({ where: { organizationId: orgId, marketplace, periodMonth: periodDate(period), ...(user.type === 'CUSTOMER' ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' } });

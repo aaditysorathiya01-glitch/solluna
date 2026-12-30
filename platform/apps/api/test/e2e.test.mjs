@@ -2109,6 +2109,33 @@ test('returns: "Not received" lists returned orders whose goods never came back;
   assert.equal((await get(small)).included, false); assert.equal((await call('POST', `${P}/501`, { token: small, body: { received: true } })).status, 403);
 });
 
+test('price calculator: Premium only, published final months, own purchase cost, isolated', async () => {
+  const c = await registerCustomer('Uma'); await pay(c, 'PREMIUM');
+  const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id, P = '/price-check';
+  const get = async (path, token = c) => ok(await call('GET', path, { token }));
+  assert.deepEqual((await get(P)).skus, []);
+  const line = (i, o = {}) => ({ id: String(700 + i), oid: `OD${700 + i}`, d: '2026-10-05', st: 'DELIVERED', del: 1, sku: 'PRICE A X 2 - 1', q: 1, share: 1, set: 1, sale: 200, offer: 0, my: 0, add: 0, spf: 0, fee: -50, tax: -5, ref: 0, fk: 145, refAll: 0, ...o });
+  const lines = [1, 2, 3, 4, 5].map((i) => line(i)).concat(line(6, { st: 'RETURNED', fee: -20, tax: 0, ref: -200, refAll: -200 }));
+  const row = (o) => db.ordersPl.create({ data: { organizationId: orgId, status: 'DONE', startedById: 'x', lines, ...o } });
+  const final = await row({ periodMonth: new Date('2026-10-01') });
+  await row({ periodMonth: new Date('2026-11-01'), publishedAt: new Date(), meta: { provisional: { source: 'x' } } });
+  assert.deepEqual((await get(P)).skus, [], 'a temporary or unpublished month is not used');
+  await db.ordersPl.update({ where: { id: final.id }, data: { publishedAt: new Date() } });
+  assert.equal((await get(P)).skus[0].profit, null, 'purchase cost missing');
+  const url = `${P}/calc?sku=${encodeURIComponent('price a x 2 - 1')}&price=180`;
+  assert.equal((await get(url)).result, null);
+  ok(await call('PUT', '/reports/orders-pl/cost?period=2026-10', { token: c, body: { item: 'PRICE A', cost: 50 } }));
+  const v = await get(P); assert.deepEqual([v.skus[0].month, v.skus[0].profit, v.skus[0].floorPayout, v.skus[0].costConfirmed], ['2026-10', 41, 104, true]);
+  assert.deepEqual((await get(url)).result.profit, [21, 26.5]);
+  for (const bad of ['0', '-5', 'abc', '99999999']) assert.equal((await call('GET', `${P}/calc?sku=x&price=${bad}`, { token: c })).status, 400);
+  assert.equal((await call('GET', `${P}/calc?sku=none&price=10`, { token: c })).status, 404);
+  assert.equal((await get(`/ops/clients/${orgId}/price-check`, S.admin)).skus.length, 1);
+  const other = await registerCustomer('Vera'); await pay(other, 'PREMIUM'); assert.deepEqual((await get(P, other)).skus, [], 'isolated per client');
+  assert.equal((await call('GET', `/ops/clients/${orgId}/price-check`, { token: other })).status, 403);
+  const small = await registerCustomer('Wani'); await pay(small, 'GROWTH');
+  assert.equal((await get(P, small)).included, false); assert.equal((await call('GET', url, { token: small })).status, 403);
+});
+
 test('Amazon SP-API: admin connection test uses LWA + marketplace participations; keys never returned', async () => {
   assert.equal((await call('POST', '/admin/amazon/test', { token: (await staff('OPERATIONS_MANAGER', S.admin)).token })).status, 403, 'super admin only');
   const r = ok(await call('POST', '/admin/amazon/test', { token: S.admin }));
