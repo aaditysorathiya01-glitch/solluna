@@ -8,7 +8,7 @@
 
 Built and live. One real copy sent to QC in 24 seconds (KOTONS XXL 40X1 - 3); three more saved as drafts in 54 seconds including login. Still to confirm: Flipkart's QC result, then a full batch.
 
-## Ranked gaps (daily run, updated 30 Dec 2026)
+## Ranked gaps (daily run, updated 31 Dec 2026)
 
 **Amazon is on hold (owner, 27 Dec 2026): finish Flipkart first; all Amazon work is taken up again together later. Until the owner says so, the daily run picks Flipkart features only.** Rows 7 and 8, and every "Amazon" next step below, wait. Amazon features that already run are not changed.
 

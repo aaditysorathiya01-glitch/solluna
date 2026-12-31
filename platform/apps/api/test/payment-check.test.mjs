@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { checkPayments, unpaidIds } = createRequire(import.meta.url)('../dist/apps/api/src/reports/payment-check.js');
+const { checkPayments, joinChecks, unpaidIds } = createRequire(import.meta.url)('../dist/apps/api/src/reports/payment-check.js');
 let n = 0;
 const line = (o = {}) => { const id = String(o.id ?? 1000 + ++n); return { id, oid: `OD${id}`, d: '2026-10-05', st: 'DELIVERED', del: 1, sku: 'A - 1', q: 1, share: 1, set: 1, sale: 200, offer: 0, my: 0, add: 0, spf: 0, fee: -40, tax: -5, ref: 0, fk: 0, refAll: 0, ...o, id }; };
 const none = { set: 0, sale: 0, fee: 0, tax: 0 };
@@ -18,6 +18,8 @@ test('delivered without a payment: 30 days or more is due, newer may still come,
   assert.deepEqual(checkPayments([month(lines, { paid: { 1: 150, 3: 0 }, through: '2026-12-20' })]).unpaid.map((x) => [x.id, x.days, x.due]), [['2', 50, true]]);
   assert.equal(checkPayments([month([line({ id: 9, ...none, share: 0.5 }), line({ id: 9, ...none, share: 0.5 })])]).unpaid.length, 1, 'one order item listed twice counts once');
   assert.equal(checkPayments([]).due.count, 0);
+  const two = [month(lines), month([...many(3), line({ id: 8, ...none, d: '2026-09-05' })], { period: '2026-09' })];
+  assert.deepEqual(joinChecks(two.map((m) => checkPayments([m]))), checkPayments(two), 'month by month gives the same as all at once');
 });
 test('unusual charge: only against the same SKU, quantity and price, never on common differences or few orders', () => {
   const odd = line({ id: 20, fee: -105 });

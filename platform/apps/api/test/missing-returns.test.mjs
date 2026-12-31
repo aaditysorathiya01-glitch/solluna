@@ -29,7 +29,7 @@ test('the owner is told once, on the check on which an order becomes late; a fin
   const db = {
     portalRun: { findMany: async () => [ago(90), ago(65), ago(40), ago(20), last].map((createdAt) => ({ createdAt })) },
     stockMove: { findMany: async ({ where }) => (where.kind === 'ORDER_OUT' ? [{ ...order('1', 60.5), note: 'order OD1' }, { ...order('2', 80), note: 'order OD2' }] : []) },
-    ordersPl: { findMany: async () => months }, spfClaim: { findMany: async () => [] }, ownerMessage: { create: async ({ data }) => { alerts.push(data.body); } },
+    ordersPl: { findMany: async () => months.map((m, id) => ({ ...m, id })), findUnique: async ({ where }) => months[where.id] }, spfClaim: { findMany: async () => [] }, ownerMessage: { create: async ({ data }) => { alerts.push(data.body); } },
   };
   const month = (d) => ({ periodMonth: new Date('2026-11-01'), createdAt: ago(d), lines: [line('1'), line('2')] });
   const s = new MissingReturnsService(db, {}, {}, { context: async () => ({}), check: () => ({ allowed: true }) }, stock, { ownerActions: new Map() });

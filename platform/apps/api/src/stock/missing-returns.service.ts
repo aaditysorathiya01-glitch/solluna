@@ -32,26 +32,28 @@ export class MissingReturnsService implements OnModuleInit {
 
   private async list(orgId: string, publishedOnly: boolean) {
     const from = new Date(Date.now() - BACK_DAYS * 86_400_000);
-    const [checks, orders, back, months, claims] = await Promise.all([
-      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN, status: 'DONE', AND: [{ input: { path: ['what'], equals: 'returns' } }, { input: { path: ['dry'], equals: false } }] }, select: { createdAt: true } }),
-      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: 'ORDER_OUT', at: { gte: from } }, select: { ref: true, item: true, sku: true, units: true, note: true, at: true } }),
-      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { in: ['RETURN_IN', 'CANCEL_IN', SEEN_KIND] } }, select: { ref: true } }),
-      this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE', periodMonth: { gte: new Date(from.getTime() - 31 * 86_400_000) }, ...(publishedOnly ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' }, select: { periodMonth: true, createdAt: true, lines: true } }),
-      this.db.spfClaim.findMany({ where: { organizationId: orgId, status: { not: 'FAILED' } }, select: { orderItemId: true } }),
-    ]);
+    // The monthly reports are big: one at a time, and only their returned orders are kept.
+    const months = await this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE', periodMonth: { gte: new Date(from.getTime() - 31 * 86_400_000) }, ...(publishedOnly ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' }, select: { id: true, periodMonth: true, createdAt: true } });
     const status = new Map<string, ReportStatus>(), seen = new Set<string>();
-    const returnish = (st: string) => st === 'RETURNED' || st === 'RETURN_REQUESTED';
     for (const m of months) {
       const period = m.periodMonth.toISOString().slice(0, 7), newest = !seen.has(period);
       seen.add(period);
-      for (const l of (m.lines as unknown as StoredLine[] | null) ?? []) {
+      const lines = ((await this.db.ordersPl.findUnique({ where: { id: m.id }, select: { lines: true } }))?.lines ?? []) as unknown as StoredLine[];
+      for (const l of lines) {
+        if (l.st !== 'RETURNED' && l.st !== 'RETURN_REQUESTED') continue;
         // The newest report of a month gives the status; an older one only since when it was returned.
-        // One order item listed twice (one unit kept, one returned): the returned row counts.
         const known = status.get(l.id);
-        if (newest) { if (!known || returnish(l.st)) status.set(l.id, { status: l.st, asOf: m.createdAt }); }
-        else if (known && returnish(known.status) && returnish(l.st)) known.asOf = m.createdAt;
+        if (newest) status.set(l.id, { status: l.st, asOf: m.createdAt });
+        else if (known) known.asOf = m.createdAt;
       }
     }
+    const refs = [...status.keys()], orders: { ref: string; item: string; sku: string; units: number; note: string | null; at: Date }[] = [];
+    for (let k = 0; k < refs.length; k += 5000) orders.push(...(await this.db.stockMove.findMany({ where: { organizationId: orgId, kind: 'ORDER_OUT', ref: { in: refs.slice(k, k + 5000) }, at: { gte: from } }, select: { ref: true, item: true, sku: true, units: true, note: true, at: true } })));
+    const [checks, back, claims] = await Promise.all([
+      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: KIND_RUN, status: 'DONE', AND: [{ input: { path: ['what'], equals: 'returns' } }, { input: { path: ['dry'], equals: false } }] }, select: { createdAt: true } }),
+      this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { in: ['RETURN_IN', 'CANCEL_IN', SEEN_KIND] }, at: { gte: from } }, select: { ref: true } }),
+      this.db.spfClaim.findMany({ where: { organizationId: orgId, status: { not: 'FAILED' } }, select: { orderItemId: true } }),
+    ]);
     const times = checks.map((c) => c.createdAt), lastCheck = times.length ? new Date(Math.max(...times.map((t) => t.getTime()))) : null;
     const rows = missingReturns({
       orders: orders.map((o) => ({ ...o, orderId: /order (\S+)/.exec(o.note ?? '')?.[1] ?? '' })), status,

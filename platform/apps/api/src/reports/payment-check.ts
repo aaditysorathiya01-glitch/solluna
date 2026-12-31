@@ -24,6 +24,15 @@ const groupKey = (l: StoredLine) => `${l.sku.toUpperCase().replace(/\s+/g, ' ').
 /** Delivered, listed once, and no line in the settlement reports of its month. */
 export const unpaidIds = (lines: StoredLine[]) => [...new Set(lines.filter((l) => l.st === 'DELIVERED' && l.set === 0).map((l) => l.id))];
 
+/** Months are checked one at a time (an order belongs to one month), so that only one month's lines are in memory. */
+export function joinChecks(parts: PaymentCheck[]): PaymentCheck {
+  const all = <T>(f: (c: PaymentCheck) => T[]) => parts.flatMap(f), add = (f: (c: PaymentCheck) => number) => r2(parts.reduce((a, c) => a + f(c), 0));
+  return {
+    unpaid: all((c) => c.unpaid).sort((a, b) => b.days - a.days), fees: all((c) => c.fees).sort((a, b) => b.extra - a.extra), cuts: all((c) => c.cuts).sort((a, b) => b.amount - a.amount),
+    due: { count: add((c) => c.due.count), amount: add((c) => c.due.amount), unpriced: add((c) => c.due.unpriced) }, feeExtra: add((c) => c.feeExtra), cutTotal: add((c) => c.cutTotal),
+  };
+}
+
 export function checkPayments(months: MonthLines[]): PaymentCheck {
   const unpaid = new Map<string, UnpaidOrder>(), fees: FeeOrder[] = [], cuts = new Map<string, CutOrder>();
   for (const m of months) {

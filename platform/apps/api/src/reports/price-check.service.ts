@@ -29,7 +29,7 @@ export class PriceCheckService implements OnModuleInit {
   /** Per SKU the newest of the last three published final months with enough orders. */
   private async bases(orgId: string): Promise<PriceBase[]> {
     const out = new Map<string, PriceBase>();
-    for (const m of await this.pl.finalLines(orgId, 3)) for (const b of priceBases(m.lines, m.period, m.costConfirmed)) if (!out.has(skuKey(b.sku))) out.set(skuKey(b.sku), b);
+    for await (const m of this.pl.finalLines(orgId, 3)) for (const b of priceBases(m.lines, m.period, m.costConfirmed)) if (!out.has(skuKey(b.sku))) out.set(skuKey(b.sku), b);
     return [...out.values()].sort((a, b) => b.orders - a.orders);
   }
 

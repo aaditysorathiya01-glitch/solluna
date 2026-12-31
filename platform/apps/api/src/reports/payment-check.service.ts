@@ -9,14 +9,14 @@ import { ManagerAgentService } from '../chat/manager-agent.service';
 import { StorageService } from '../documents/storage.service';
 import { StoredLine, parseSettlement } from './flipkart-orders-pl';
 import { OrdersPlService } from './orders-pl.service';
-import { DUE_DAYS, MonthLines, checkPayments, unpaidIds } from './payment-check';
+import { DUE_DAYS, PaymentCheck, checkPayments, joinChecks, unpaidIds } from './payment-check';
 import { plWindow } from './pl-window';
 import { readXlsx } from './xlsx';
 import { writeXlsx } from './xlsx-writer';
 
 const MONTHS_BACK = 6;
 interface Meta { settledThrough?: string | null; provisional?: unknown; payCheck?: { through: string; docs: string[]; paid: Record<string, number> } }
-interface FinalMonth { id: string; period: string; documentIds: string[]; meta: Meta; lines: StoredLine[]; settledThrough: string }
+interface FinalMonth { id: string; period: string; documentIds: string[]; meta: Meta; settledThrough: string; unpaid: string[]; check: PaymentCheck }
 const nextDay = (d: string) => new Date(Date.parse(d) + 86_400_000).toISOString().slice(0, 10);
 const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const rs = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
@@ -43,22 +43,27 @@ export class PaymentCheckService implements OnModuleInit {
     });
   }
 
-  /** The newest final report of each month, oldest month first. */
+  /** The newest final report of each month, oldest month first. The order lines are big: read and checked month by month, then dropped. */
   private async finals(orgId: string, publishedOnly: boolean): Promise<FinalMonth[]> {
     const since = new Date(); since.setUTCMonth(since.getUTCMonth() - MONTHS_BACK - 1, 1);
-    const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE', periodMonth: { gte: since }, ...(publishedOnly ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' }, select: { id: true, periodMonth: true, documentIds: true, meta: true, lines: true } });
-    const out = new Map<string, FinalMonth>();
+    const rows = await this.db.ordersPl.findMany({ where: { organizationId: orgId, marketplace: 'FLIPKART', status: 'DONE', periodMonth: { gte: since }, ...(publishedOnly ? { publishedAt: { not: null } } : {}) }, orderBy: { createdAt: 'desc' }, select: { id: true, periodMonth: true, documentIds: true, meta: true } });
+    const out = new Map<string, Omit<FinalMonth, 'unpaid' | 'check'>>();
     for (const r of rows) {
       const meta = (r.meta ?? {}) as unknown as Meta, period = r.periodMonth.toISOString().slice(0, 7);
-      if (meta.provisional || !meta.settledThrough || !r.lines || out.has(period)) continue;
-      out.set(period, { id: r.id, period, documentIds: r.documentIds, meta, lines: r.lines as unknown as StoredLine[], settledThrough: meta.settledThrough });
+      if (meta.provisional || !meta.settledThrough || out.has(period)) continue;
+      out.set(period, { id: r.id, period, documentIds: r.documentIds, meta, settledThrough: meta.settledThrough });
     }
-    return [...out.values()].sort((a, b) => a.period.localeCompare(b.period)).slice(-MONTHS_BACK);
+    const months: FinalMonth[] = [];
+    for (const m of [...out.values()].sort((a, b) => a.period.localeCompare(b.period)).slice(-MONTHS_BACK)) {
+      const lines = ((await this.db.ordersPl.findUnique({ where: { id: m.id }, select: { lines: true } }))?.lines ?? []) as unknown as StoredLine[];
+      months.push({ ...m, unpaid: unpaidIds(lines), check: checkPayments([{ period: m.period, lines, settledThrough: m.settledThrough, through: m.meta.payCheck?.through ?? m.settledThrough, paid: m.meta.payCheck?.paid ?? {} }]) });
+    }
+    return months;
   }
 
   /** Settlement files of later months that this month was not compared with yet. */
   private waiting(months: FinalMonth[], m: FinalMonth) {
-    if (!unpaidIds(m.lines).some((id) => !(id in (m.meta.payCheck?.paid ?? {})))) return [];
+    if (!m.unpaid.some((id) => !(id in (m.meta.payCheck?.paid ?? {})))) return [];
     const done = new Set([...m.documentIds, ...(m.meta.payCheck?.docs ?? [])]);
     return months.filter((x) => x.period > m.period).flatMap((x) => x.documentIds).filter((d) => !done.has(d));
   }
@@ -77,7 +82,7 @@ export class PaymentCheckService implements OnModuleInit {
     const todo = months.map((m) => ({ m, docs: this.waiting(months, m) })).filter((x) => x.docs.length);
     if (!todo.length) return;
     const docs = await this.db.document.findMany({ where: { id: { in: [...new Set(todo.flatMap((x) => x.docs))] }, organizationId: orgId }, select: { id: true, kind: true, fileKey: true } });
-    const state = todo.map(({ m, docs: ids }) => ({ m, ids, want: new Set(unpaidIds(m.lines)), paid: { ...(m.meta.payCheck?.paid ?? {}) }, spans: [] as { from: string; to: string }[] }));
+    const state = todo.map(({ m, docs: ids }) => ({ m, ids, want: new Set(m.unpaid), paid: { ...(m.meta.payCheck?.paid ?? {}) }, spans: [] as { from: string; to: string }[] }));
     for (const d of docs.filter((x) => x.kind === 'FLIPKART_SETTLEMENT_REPORT')) { // one file in memory at a time
       const file = await this.storage.get(d.fileKey).then((b) => parseSettlement(readXlsx(b))).catch((e: Error) => { this.log.warn(`payment check ${orgId}: settlement file ${d.id} not read (${e.message.slice(0, 120)})`); return null; });
       if (!file) continue;
@@ -98,8 +103,7 @@ export class PaymentCheckService implements OnModuleInit {
 
   private async result(orgId: string, publishedOnly: boolean) {
     const months = await this.finals(orgId, publishedOnly);
-    const list: MonthLines[] = months.map((m) => ({ period: m.period, lines: m.lines, settledThrough: m.settledThrough, through: m.meta.payCheck?.through ?? m.settledThrough, paid: m.meta.payCheck?.paid ?? {} }));
-    return { ...checkPayments(list), months: list.map((m) => ({ period: m.period, through: m.through })), pending: months.some((m) => this.waiting(months, m).length > 0) };
+    return { ...joinChecks(months.map((m) => m.check)), months: months.map((m) => ({ period: m.period, through: m.meta.payCheck?.through ?? m.settledThrough })), pending: months.some((m) => this.waiting(months, m).length > 0) };
   }
 
   async view(user: AuthUser, orgId: string) {
