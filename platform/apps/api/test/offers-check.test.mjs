@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 for (const k of ['JWT_SECRET', 'DATABASE_URL']) process.env[k] ??= 'test-only-not-a-secret-test-only-value';
 const require = createRequire(import.meta.url);
-const { offersFromFlipkart, offerRows, offerCheck, offerLine } = require('../dist/apps/api/src/portal/offer-margin.js');
+const { offersFromFlipkart, offerRows, offerCheck, offerLine, offerTerms } = require('../dist/apps/api/src/portal/offer-margin.js');
 const { FlipkartOffersService } = require('../dist/apps/api/src/portal/flipkart-offers.service.js');
 const { AdsHealthService, adsTop } = require('../dist/apps/api/src/portal/ads-health.service.js');
 const { checkDue, quietHour } = require('../dist/apps/api/src/portal/daily-check.js');
@@ -56,7 +56,7 @@ test('ads: 0 campaigns is a result with wallet and spend; a page that did not lo
 test('the daily read saves the offers, tells the owner about new ones once, and joins nothing', async () => {
   const runs = [], alerts = []; let list = raw.slice(0, 1);
   const done = () => runs.filter((r) => r.status === 'DONE').at(-1) ?? null;
-  const db = { portalRun: { create: async ({ data }) => { runs.push({ ...data, createdAt: new Date() }); }, findFirst: async () => done(), findMany: async () => [...runs].reverse() }, ownerMessage: { create: async ({ data }) => { alerts.push(data.body); } } };
+  const db = { portalRun: { create: async ({ data }) => { runs.push({ ...data, createdAt: new Date() }); }, findFirst: async () => done(), findMany: async () => [...runs].reverse() }, promotionRequest: { findMany: async () => [] }, ownerMessage: { create: async ({ data }) => { alerts.push(data.body); } } };
   const s = new FlipkartOffersService(db, { assertOrg: async () => {} }, { log: async () => {} }, { context: async () => ({}), check: () => ({ allowed: true }) }, { configured: true }, {}, {}, { profitRoom: async () => ({ month: 'November 2026', items: rooms }) });
   s.read = async () => { if (!list) throw new Error('not shown'); return { offers: offersFromFlipkart(list), notes: '' }; };
   await s.run('o1', 'test'); assert.equal(alerts.length, 1); assert.match(alerts[0], /1 new offer.*Get extra 10% Off.*Nothing was joined/s);
@@ -64,7 +64,26 @@ test('the daily read saves the offers, tells the owner about new ones once, and 
   list = raw; await s.run('o1', 'test'); assert.equal(alerts.length, 2); assert.doesNotMatch(alerts[1], /Get extra 10% Off/);
   const v = await s.view({ type: 'CUSTOMER', organizationId: 'o1' });
   assert.deepEqual([v.latest.month, v.latest.offers.length, v.latest.offers[0].isNew, v.latest.offers[1].isNew, v.latest.offers[0].check.cost], ['November 2026', 5, false, true, 5]);
-  assert.match(await s.text('o1'), /published November 2026 P&L.*SOLLUNA has not joined any/s);
+  assert.match(await s.text('o1'), /published November 2026 P&L.*The client has approved none so far/s);
   list = null; await s.run('o1', 'test');
   assert.equal(runs.at(-1).status, 'FAILED'); assert.ok((await s.view({ type: 'CUSTOMER', organizationId: 'o1' })).failed);
+});
+
+test('join: only with the client\'s yes to these terms and products; joined only when Flipkart says so; new terms need a new yes', async () => {
+  const reqs = [], approvals = [], told = [], alerts = []; let list = structuredClone(raw);
+  const tbl = (rows) => ({ create: async ({ data }) => { const x = { id: `i${rows.length}`, ...data }; rows.push(x); return x; }, update: async ({ where, data }) => Object.assign(rows.find((x) => x.id === where.id), data), updateMany: async () => {}, findMany: async ({ where }) => rows.filter((x) => where.status.in.includes(x.status)) });
+  const db = { promotionRequest: tbl(reqs), approval: tbl(approvals), skuItem: { findMany: async () => [{ sku: 'A - 1' }] }, portalRun: { create: async () => {}, findFirst: async () => ({ createdAt: new Date(), input: { offers: offersFromFlipkart(list), newKeys: [] } }) }, ownerMessage: { create: async ({ data }) => { alerts.push(data.body); } } };
+  db.$transaction = async (f) => (Array.isArray(f) ? Promise.all(f) : f(db));
+  const s = new FlipkartOffersService(db, { assertOrg: async () => {} }, { log: async () => {} }, { context: async () => ({}), check: () => ({ allowed: true }) }, { configured: true }, { use: async () => { throw new Error('page not open'); } }, {}, { profitRoom: async () => ({ month: 'x', items: rooms }) }, { clientTurnListeners: [async (_o, t) => { told.push(t); }] });
+  s.log = { log() {}, warn() {} };
+  const u = { id: 'u', type: 'CUSTOMER', organizationId: 'o' }, o = offersFromFlipkart(list)[0], yes = { id: o.id, terms: offerTerms(o), items: ['A'] };
+  await assert.rejects(s.join(u, { ...yes, items: [] }), /at least one/); await assert.rejects(s.join(u, { ...yes, items: ['Z'] }), /not found/); await assert.rejects(s.join(u, { ...yes, terms: 'old' }), /changed the terms/);
+  await s.join(u, yes); await new Promise((d) => setTimeout(d, 20));
+  assert.deepEqual([approvals[0].actionType, approvals[0].status, approvals[0].decidedById, approvals[0].parameters.items, reqs[0].status], ['PRICE_CHANGE', 'APPROVED', 'u', ['A'], 'CLIENT_APPROVED']);
+  assert.match(alerts[0], /Only these products: A \(SKUs: A - 1\)/); await assert.rejects(s.join(u, yes), /already approved/);
+  await s.confirm('o', offersFromFlipkart(list)); assert.equal(reqs[0].status, 'CLIENT_APPROVED'); assert.equal(told.length, 0);
+  list[0].burnShare = 100; await s.confirm('o', offersFromFlipkart(list)); assert.deepEqual([reqs[0].status, approvals[0].status], ['CLIENT_APPROVAL_REQUIRED', 'EXPIRED']);
+  await s.join(u, { ...yes, terms: offerTerms(offersFromFlipkart(list)[0]) });
+  list[0].participationStatus = 'OPTED_IN'; await s.confirm('o', offersFromFlipkart(list)); assert.equal(reqs[1].status, 'APPROVED'); assert.match(told.at(-1), /as joined/);
+  await s.join(u, { id: 'nb:2', terms: offerTerms(offersFromFlipkart(list)[1]), items: ['A'] }); await s.cancel(u, { id: 'nb:2' }); assert.deepEqual([reqs.at(-1).status, approvals.at(-1).status], ['CLOSED', 'DECLINED']);
 });

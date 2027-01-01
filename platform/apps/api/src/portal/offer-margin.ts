@@ -43,6 +43,8 @@ export function offersFromFlipkart(raw: unknown[]): OfferRow[] {
   }
   return [...out.values()].slice(0, 200);
 }
+/** What the client says yes to; when one of these changes, the yes no longer counts. */
+export const offerTerms = (o: OfferRow) => [o.name, o.discount, o.sellerShare ?? '?', o.starts, o.ends].join('|').slice(0, 400);
 export const offerKey = (o: OfferRow) => o.id ?? `${flat(o.name)}|${flat(o.discount)}|${flat(o.ends)}`;
 
 /** Which items keep a profit with this offer. null = the page does not make the extra discount clear. */
