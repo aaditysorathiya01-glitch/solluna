@@ -64,6 +64,7 @@ export class FlipkartTicketService implements OnModuleInit {
       const rows = await this.waiting(orgId);
       return rows.length ? rows.map(({ run, tr }) => `Flipkart ticket ${tr.ticketId} ("${(run.input as unknown as { values: TicketInput }).values.subject}") waits for the client since ${tr.need!.since.slice(0, 10)}: ${tr.need!.text}${tr.need!.sendingAt ? ' (their answer is being sent to Flipkart now)' : ' When the client gives it (text or files in this chat), use send_to_flipkart_ticket.'}`).join('\n') : null;
     });
+    if (process.env.TICKET_DIAG) setTimeout(() => void this.diag(process.env.TICKET_DIAG!).catch((e) => this.log.warn(`[ticket-diag] stopped: ${(e as Error).message}`)), 15_000);
     if (process.env.TICKET_WATCH !== 'off') pace.every(10 * 60_000, () => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)));
     this.pipelines.teamStepListeners.push(async (run, stepKey) => {
       if (run.pipeline !== 'MARKETPLACE_SUPPORT' || run.branch !== 'FLIPKART_SUPPORT' || stepKey !== 'raise') return;
@@ -80,6 +81,27 @@ export class FlipkartTicketService implements OnModuleInit {
         await this.fromPipeline(pr.id).catch((e) => this.log.warn(`ticket ${pr.id}: ${(e as Error).message}`));
       }
     });
+  }
+
+  /** One-time look (TICKET_DIAG): the saved state of every ticket, then the form and the newest ticket on Flipkart. Presses no Proceed. */
+  private async diag(orgId: string) {
+    const say = (k: string, v: unknown) => { const t = (typeof v === 'string' ? v : JSON.stringify(v) ?? '').replace(/\n/g, ' ⏎ '); for (let i = 0; i < Math.min(t.length, 12_000); i += 3000) this.log.log(`[ticket-diag] ${k}: ${t.slice(i, i + 3000)}`); };
+    const runs = await this.db.portalRun.findMany({ where: { kind: { in: ['FLIPKART_TICKET', 'FLIPKART_TICKET_REPLY'] } }, orderBy: { createdAt: 'desc' }, take: 30, select: { id: true, organizationId: true, kind: true, status: true, error: true, createdAt: true, updatedAt: true, listingRef: true, input: true } });
+    for (const r of runs) { const i = r.input as unknown as { values?: TicketInput; track?: Track }; say('run', { org: r.organizationId.slice(-4), kind: r.kind, st: r.status, err: r.error, at: r.createdAt, upd: r.updatedAt, subj: i.values?.subject?.slice(0, 80), files: i.values?.documentIds?.length, id: i.track?.ticketId, tst: i.track?.status, closed: i.track?.closed, slot: i.track?.slot, last: i.track?.lastAgentAt, msgs: i.track?.thread?.map((m) => `${m.from[0]} ${m.at}`), need: i.track?.need?.text }); }
+    const pipes = await this.db.pipelineRun.findMany({ where: { pipeline: 'MARKETPLACE_SUPPORT' }, orderBy: { createdAt: 'desc' }, take: 12 });
+    for (const x of pipes) { const d = x.data as Record<string, string>; say('pipe', { org: x.organizationId.slice(-4), branch: x.branch, step: (x as unknown as { stepKey?: string; step?: unknown }).stepKey ?? (x as unknown as { step?: unknown }).step, st: x.status, at: x.createdAt, wait: d.ticket_waiting_file, subj: d.ticket_subject?.slice(0, 80) }); }
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'TICKETS');
+    try {
+      const page = opened.holder.page;
+      await this.bot.flipkartLogin(page, orgId);
+      await this.openForm(page).then(() => say('form', 'opened')).catch(async (e: Error) => say('form FAILED', `${e.message.split('\n')[0]} URL ${page.url()} TEXT ${(await page.locator('body').innerText().catch(() => '')).slice(0, 2500)}`));
+      say('form fields', await page.evaluate(() => [...document.querySelectorAll('input, textarea, select, button')].filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => `${e.tagName}[${e.getAttribute('name') ?? ''}|${e.getAttribute('type') ?? ''}${(e as HTMLButtonElement).disabled ? '|off' : ''}] ${(e as HTMLElement).innerText?.slice(0, 40) ?? ''}`).join('; ')).catch(() => ''));
+      await this.setCallback(page).then(() => say('callback', 'set')).catch((e: Error) => say('callback FAILED', e.message));
+      for (const r of runs.filter((x) => x.organizationId === orgId && x.kind === 'FLIPKART_TICKET' && x.status === 'SUBMITTED').slice(0, 3)) {
+        const id = trackOf(r)?.ticketId; if (!id) continue;
+        await this.readTicket(page, id).then((t) => say(`read ${id}`, { ...t, body: t.body.slice(0, 900) })).catch(async (e: Error) => say(`read ${id} FAILED`, `${e.message.split('\n')[0]} URL ${page.url()} TEXT ${(await page.locator('body').innerText().catch(() => '')).slice(0, 1500)}`));
+      }
+    } finally { await opened.close(); say('end', 'done'); }
   }
 
   private async clientDocs(pr: { organizationId: string; createdAt: Date }) {
