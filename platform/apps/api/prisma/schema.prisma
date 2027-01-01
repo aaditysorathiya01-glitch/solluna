@@ -1544,3 +1544,20 @@ model LabelAutoRun {
   @@unique([organizationId, day, dry])
   @@index([status, nextAt])
 }
+
+/// Competitor prices (owner, 1 Jan 2027): a public Flipkart product page the client wants to watch, or the client's own one to compare with.
+/// history: [{ d: "2027-01-01", price, mrp, rating, stock }], newest last, one a day.
+model CompetitorWatch {
+  id             String    @id @default(cuid())
+  organizationId String
+  product        String
+  url            String
+  mine           Boolean   @default(false)
+  title          String?
+  history        Json      @default("[]")
+  error          String?
+  checkedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@unique([organizationId, url])
+}

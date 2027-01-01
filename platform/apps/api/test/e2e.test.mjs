@@ -1847,6 +1847,34 @@ test('returns: "Why returns" counts only this client\'s saved returns, plan-chec
   assert.deepEqual(ok(await call('GET', '/stock/return-reasons', { token: small })), { included: false });
 });
 
+test('competitor links: Flipkart product pages only, per client, Growth and up', async () => {
+  const c = await registerCustomer('Ola'); await pay(c, 'GROWTH');
+  const add = (token, body) => call('POST', '/competitor-prices', { token, body });
+  const url = 'https://www.flipkart.com/glue/p/itm1?pid=P1&lid=x';
+  ok(await add(c, { product: '50G', url })); ok(await add(c, { product: '50g', url: 'https://www.flipkart.com/our/p/itm2', mine: true }));
+  assert.equal((await add(c, { product: '50G', url })).status, 400, 'twice'); assert.equal((await add(c, { product: '50G', url: 'https://example.com/p/itm1' })).status, 400);
+  const v = ok(await call('GET', '/competitor-prices', { token: c }));
+  assert.deepEqual(v.rows.map((r) => [r.product, r.mine, r.url]), [['50G', true, 'https://www.flipkart.com/our/p/itm2'], ['50G', false, 'https://www.flipkart.com/glue/p/itm1?pid=P1']]);
+  const other = await registerCustomer('Pia'); await pay(other, 'GROWTH');
+  assert.equal(ok(await call('GET', '/competitor-prices', { token: other })).rows.length, 0); assert.equal((await call('DELETE', `/competitor-prices/${v.rows[0].id}`, { token: other })).status, 400, 'isolated per client');
+  ok(await call('DELETE', `/competitor-prices/${v.rows[0].id}`, { token: c })); assert.equal(ok(await call('GET', '/competitor-prices', { token: c })).rows.length, 1);
+  const small = await registerCustomer('Ria'); await pay(small, 'RESELLER');
+  assert.equal((await add(small, { product: 'A', url })).status, 400); assert.equal(ok(await call('GET', '/competitor-prices', { token: small })).included, false);
+});
+test('offer: the client\'s yes is saved as an approval with products and terms, and can be taken back', async () => {
+  const c = await registerCustomer('Sia'); await pay(c, 'GROWTH');
+  const orgId = ok(await call('GET', '/auth/me', { token: c })).organization.id;
+  const offer = { id: 'nb:9', name: 'Get extra 10% Off', discount: '10% off', percent: 10, basis: 'EXTRA', sellerShare: 100, starts: '1 Jan 2027', ends: '31 Jan 2027', joinBy: '', products: '', status: 'Not joined' };
+  await db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_OFFERS', status: 'DONE', input: { day: '2027-01-01', offers: [offer], newKeys: [], notes: '' } } });
+  const o = ok(await call('GET', '/offers-check', { token: c })).latest.offers[0]; assert.deepEqual([o.join, o.terms], [null, 'Get extra 10% Off|10% off|100|1 Jan 2027|31 Jan 2027']);
+  assert.equal((await call('POST', '/offers-check/join', { token: c, body: { id: 'nb:9', terms: o.terms, items: ['NOT MINE'] } })).status, 400);
+  const a = await db.approval.create({ data: { organizationId: orgId, actionType: 'PRICE_CHANGE', status: 'APPROVED', requestedById: 't', parameters: {} } });
+  await db.promotionRequest.create({ data: { organizationId: orgId, marketplace: 'FLIPKART', type: 'OFFER', status: 'CLIENT_APPROVED', approvalId: a.id, details: { offerId: 'nb:9', name: offer.name, terms: o.terms, line: '', items: ['A'] } } });
+  assert.deepEqual(ok(await call('GET', '/offers-check', { token: c })).latest.offers[0].join, { status: 'CLIENT_APPROVED', items: ['A'] });
+  ok(await call('POST', '/offers-check/cancel', { token: c, body: { id: 'nb:9' } }));
+  assert.equal((await db.approval.findUnique({ where: { id: a.id } })).status, 'DECLINED'); assert.equal(ok(await call('GET', '/offers-check', { token: c })).latest.offers[0].join, null);
+});
+
 test('dashboard: in stock but 0 on Flipkart (Keep at 0), and "New reply" on a marketplace ticket per user', async () => {
   const c = await registerCustomer('Isha'); await pay(c, 'GROWTH');
   const me = ok(await call('GET', '/auth/me', { token: c })); const orgId = me.organization.id;

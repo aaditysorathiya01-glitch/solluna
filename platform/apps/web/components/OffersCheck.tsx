@@ -16,7 +16,7 @@ function Join({ o, items, done }: { o: Offer; items: string[]; done: () => Promi
   const [err, setErr] = useState<string | null>(null);
   async function send(what: 'join' | 'cancel') {
     setBusy(true); setErr(null);
-    try { await api(`/offers-check/${what}`, { method: 'POST', body: JSON.stringify(what === 'join' ? { id: o.id, terms: o.terms, items: on } : { id: o.id }) }); setOpen(false); await done(); }
+    try { await api(`/offers-check/${what}`, { method: 'POST', body: what === 'join' ? { id: o.id, terms: o.terms, items: on } : { id: o.id } }); setOpen(false); await done(); }
     catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   }
   const bad = on.filter((i) => loses.has(i));

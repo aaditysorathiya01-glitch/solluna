@@ -141,7 +141,7 @@ export class PortalBotService {
    * on its own seller account, so no switching between clients), its jobs run one at a time (a per-client queue), and
    * different clients run in parallel up to BOT_MAX_SESSIONS browsers at once. No orgId (admin probes): the shared ops profile.
    */
-  async openPage(profile: 'ops-flipkart' | 'ops-amazon', orgId: string | undefined, task: BotTask, opts: { keepAssets?: boolean } = {}) {
+  async openPage(profile: 'ops-flipkart' | 'ops-amazon' | 'public', orgId: string | undefined, task: BotTask, opts: { keepAssets?: boolean } = {}) {
     if (!this.configured) throw new BadRequestException('Add STEEL_API_KEY (or BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID) in the server environment.');
     const key = orgId ? `${profile}:${orgId}` : profile;
     const releaseLocks = await this.acquire(key);

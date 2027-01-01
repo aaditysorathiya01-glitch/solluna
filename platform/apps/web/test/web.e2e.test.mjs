@@ -282,6 +282,30 @@ test('an Ads request (logged for the client) shows up as an update in Notificati
   await page.screenshot({ path: join(SHOTS, '2-notifications.png'), fullPage: true });
 });
 
+test('reports: joining an offer asks for the products once; competitor prices next to ours', async () => {
+  const page = S.customer, sent = []; let join = null;
+  const offer = { id: 'nb:1', terms: 'T', name: 'Get extra 10% Off', discount: '10% off', sellerShare: 50, starts: '1 Jan 2027', ends: '31 Jan 2027', joinBy: '', products: '', status: 'Not joined', isNew: true, check: { cost: 5, assumed: false, keeps: [{ item: '500ML', left: 7 }], loses: ['GLUE'], unknown: [], estimated: false } };
+  await page.route('**/api/offers-check', (r) => r.fulfill({ json: { included: true, running: false, failed: null, latest: { checkedAt: new Date().toISOString(), notes: '', month: 'November 2026', items: ['500ML', 'GLUE'], offers: [{ ...offer, join }] } } }));
+  await page.route('**/api/offers-check/join', async (r) => { sent.push(r.request().postDataJSON()); join = { status: 'CLIENT_APPROVED', items: ['500ML', 'GLUE'] }; await r.fulfill({ json: { ok: true } }); });
+  const seen = (price, stock = true) => ({ d: '2027-01-01', price, rating: 4.2, stock }), row = (id, o) => ({ id, product: '500ML', url: 'https://www.flipkart.com/x/p/itm1', mine: false, title: 'Rival Liquid Polish 500 ml with a long name for a small screen', checkedAt: new Date().toISOString(), error: null, now: null, before: [], ...o });
+  await page.route('**/api/competitor-prices', (r) => r.fulfill({ json: { included: true, running: false, max: 20, rows: [row('a', { mine: true, title: 'Our Polish', now: seen(199) }), row('b', { now: seen(179), before: [seen(210)] }), row('c', { now: seen(null, false) }), row('d', {})] } }));
+  await page.click('nav[aria-label="Dashboard"] >> text=Reports');
+  await page.getByRole('button', { name: 'Offers check', exact: true }).click();
+  await page.getByRole('button', { name: 'Join this offer' }).click();
+  assert.equal(await page.getByLabel('500ML', { exact: true }).isChecked(), true); assert.equal(await page.getByLabel('GLUE (loses money)').isChecked(), false);
+  await page.getByLabel('GLUE (loses money)').check(); await page.getByText('You lose money on every order of: GLUE').waitFor();
+  await page.screenshot({ path: `${SHOTS}/offers-join.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Yes, join with 2 products' }).click();
+  await page.getByText('Not joined yet: it shows here when Flipkart confirms', { exact: false }).waitFor();
+  assert.deepEqual(sent, [{ id: 'nb:1', terms: 'T', items: ['500ML', 'GLUE'] }]);
+  await page.getByRole('button', { name: 'Competitor prices', exact: true }).click();
+  await page.getByText('₹20 cheaper than yours').waitFor(); await page.getByText('down from ₹210').waitFor(); await page.getByText('Sold out').waitFor();
+  const size = page.viewportSize(); await page.setViewportSize({ width: 360, height: 800 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'fits a small phone');
+  await page.screenshot({ path: `${SHOTS}/competitor-prices.png`, fullPage: true }); if (size) await page.setViewportSize(size);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('dashboard: several stock items are updated on Flipkart together, each with its own number', async () => {
   const page = S.customer;
   const at = new Date().toISOString(), sent = [];

@@ -1,6 +1,6 @@
 /** Bot time (OPEN_DISCUSSIONS §9.3): measured minutes a cloud browser is open, per client and task. */
 export const BOT_TASKS = {
-  LABELS: 'Daily labels', STOCK_CHECK: 'Stock checks', STOCK_UPDATE: 'Stock update on Flipkart', STOCK_ITEMS: 'Listings file', SPF: 'SPF claims',
+  LABELS: 'Daily labels', COMPETITOR_PRICES: 'Competitor prices', STOCK_CHECK: 'Stock checks', STOCK_UPDATE: 'Stock update on Flipkart', STOCK_ITEMS: 'Listings file', SPF: 'SPF claims',
   NEW_LISTING: 'New listings', FAST_COPY: 'Fast listing copies', MAPPING: 'Mapping', LISTING_CHECK: 'QC and live checks', KEYWORDS: 'Keyword research',
   BRAND_APPROVAL: 'Brand approval', LISTING_HEALTH: 'Listing health', ADS: 'Ads', TICKETS: 'Marketplace tickets', REPORTS: 'Reports', PAGE_READ: 'Page reads (profile and ads check, manager)',
 } as const;
