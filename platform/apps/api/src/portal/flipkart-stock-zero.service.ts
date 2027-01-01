@@ -30,7 +30,7 @@ const ROW = 'tr[data-testid^="listing-management-table-row-"]';
 const BROWSER_MS = 10 * 60_000; // a cloud browser lives 15 minutes; the rest goes on in a new one
 type From = 'CLIENT' | 'OWNER' | 'STAFF';
 type Shot = { step: string; png: string };
-interface Listing { sku: string; listingId: string; profile: string }
+export interface Listing { sku: string; listingId: string; profile: string }
 /** units: units of the item to offer; onlyEmpty: leave SKUs above 0 as they are. */
 export interface Fill { units: number; onlyEmpty: boolean }
 export interface ZeroInput { item: string; from: From; by: string | null; dry: boolean; fill?: Fill; skus?: Listing[]; before?: Record<string, number>; done?: string[]; already?: string[]; failed?: Record<string, string>; rounds?: number; target?: Record<string, number>; small?: string[] }
@@ -161,10 +161,10 @@ export class FlipkartStockZeroService implements OnModuleInit {
     const info = `Stock check: ${list.length === 1 ? 'this item is' : 'these items are'} almost finished but still on sale on Flipkart: ${list.slice(0, 10).map((i) => `${i.item} (${i.balance} left, ${i.balance <= 0 ? 'finished' : i.days < 1 ? 'less than a day' : `about ${i.days} day${i.days === 1 ? '' : 's'}`}, on sale in ${i.fkSkus} SKU${i.fkSkus === 1 ? '' : 's'})`).join('; ')}${list.length > 10 ? `; and ${list.length - 10} more on the Dashboard` : ''}. Tell the client in one short message, items as a list. An order that cannot be sent gets cancelled and hurts the account. If no new stock is coming they can reply e.g. "${list[0].item} 0 kar do", or use the button on the Dashboard. Do NOT set anything to 0 now: the client has not asked.`;
     for (const l of this.pipelines.clientTurnListeners) await l(orgId, info).catch(() => undefined);
   }
-  private async savedItems(orgId: string) {
+  async savedItems(orgId: string) {
     return new Map((await this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true, packQty: true } })).map((r) => [r.sku, { item: r.item, packQty: r.packQty }]));
   }
-  private entry(saved: Map<string, { item: string; packQty: number }>, sku: string) { return saved.get(skuKey(sku)) ?? suggestItem(sku); }
+  entry(saved: Map<string, { item: string; packQty: number }>, sku: string) { return saved.get(skuKey(sku)) ?? suggestItem(sku); }
 
   /** Returns what the manager may say. The work goes on in the background; the result is posted when Flipkart shows it. */
   private async start(orgId: string, item: string, from: From, by: string | null, dry = false, fillUnits?: number): Promise<string> {
@@ -202,7 +202,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
     return `Started: the bot is setting the Flipkart stock of every active ${want} SKU to 0, multi packs included. It is NOT done yet: the result is posted here when Flipkart shows 0. Say only that it has started.`;
   }
 
-  private async items(orgId: string) {
+  async items(orgId: string) {
     const [stock, map] = await Promise.all([this.db.stockItem.findMany({ where: { organizationId: orgId }, select: { item: true } }), this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { item: true } })]);
     return [...new Set([...stock, ...map].map((x) => skuKey(x.item)))].filter(Boolean).sort();
   }
@@ -302,7 +302,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
 
   // ───────── The page ─────────
   /** Keeps the page's own list request, to ask for the next pages the same way (read only). */
-  private listen(page: Page) {
+  listen(page: Page) {
     const kept: { url?: string; headers?: Record<string, string>; body?: string } = {};
     page.on('request', (q) => {
       if (q.method() !== 'POST' || !q.url().includes('/napi/listing/listingsDataForStates') || !(q.postData() ?? '').includes('"pagination"')) return;
@@ -311,7 +311,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
     return kept;
   }
 
-  private async active(page: Page, ask: { url?: string; headers?: Record<string, string>; body?: string }): Promise<Listing[]> {
+  async active(page: Page, ask: { url?: string; headers?: Record<string, string>; body?: string }): Promise<Listing[]> {
     for (let i = 0; i < 40 && !ask.body; i++) await page.waitForTimeout(250);
     if (!ask.url || !ask.body) throw new Error('Flipkart did not load the listings');
     const out = new Map<string, Listing>();
@@ -339,7 +339,7 @@ export class FlipkartStockZeroService implements OnModuleInit {
   }
 
   /** Units on Flipkart per listing, from the page's own stock request (read only). The table itself sometimes stays at "NA units". */
-  private async counts(page: Page, ask: { url?: string; headers?: Record<string, string> }, ls: Listing[]): Promise<Map<string, { units: number; places: number }>> {
+  async counts(page: Page, ask: { url?: string; headers?: Record<string, string> }, ls: Listing[]): Promise<Map<string, { units: number; places: number }>> {
     const out = new Map<string, { units: number; places: number }>();
     // Flipkart leaves some listings out of an answer, different ones each time ("NA units" on the page): ask again for those only.
     for (let round = 0; round < 8; round++) {

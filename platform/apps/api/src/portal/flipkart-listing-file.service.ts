@@ -26,6 +26,7 @@ type Shot = { step: string; png: string };
 export class FlipkartListingFileService implements OnModuleInit {
   private readonly log = new Logger('FlipkartListingFile');
   private readonly busy = new Set<string>();
+  readonly OPT_LISTING = OPT_LISTING;
   constructor(
     private readonly db: PrismaService,
     private readonly audit: AuditService,
@@ -90,11 +91,8 @@ export class FlipkartListingFileService implements OnModuleInit {
         return;
       }
       // One look at the history: the newest Listing row requested after our click, green with a Download button.
-      await this.menu(page, OPT_HISTORY);
-      await page.locator(DRAWER).first().waitFor({ timeout: 30_000 });
-      await page.waitForTimeout(3000);
-      const mine = (await this.rows(page)).find((r) => /listing/i.test(r.type) && r.at >= asked - 3 * 60_000);
-      if (!(mine?.done && mine.button)) {
+      const mine = await this.ready(page, asked);
+      if (!mine) {
         if (Date.now() - asked > GIVE_UP_MS) throw new Error('Flipkart did not finish the listing file within 3 hours');
         await this.db.portalRun.update({ where: { id: runId }, data: { error: `waiting for Flipkart (check ${check})` } });
         this.later(runId, orgId, check);
@@ -102,7 +100,7 @@ export class FlipkartListingFileService implements OnModuleInit {
       }
       await snap(page, `Downloads History: ${mine.name} ready`);
       const name = mine.name;
-      const buf = await this.download(page, mine.i);
+      const { buf } = await this.downloadNamed(page, mine.i);
       const docId = await this.save(orgId, name, buf);
       await this.db.portalRun.update({ where: { id: runId }, data: { status: 'DONE', listingRef: docId, shots: shots as unknown as Prisma.InputJsonValue } });
       const doc = await this.db.document.findUniqueOrThrow({ where: { id: docId }, select: { id: true, fileName: true, mimeType: true } });
@@ -117,10 +115,28 @@ export class FlipkartListingFileService implements OnModuleInit {
   }
 
   /** Opens the Downloads menu and picks one item (a JS click: the menu button does not take Playwright clicks). */
-  private async menu(page: Page, item: string) {
+  async menu(page: Page, item: string) {
     await page.locator(MENU).first().evaluate((e) => (e as HTMLElement).click());
     await page.locator(item).first().waitFor({ timeout: 15_000 });
     await page.locator(item).first().evaluate((e) => (e as HTMLElement).click());
+  }
+
+  /** The newest Listing row asked for after `asked`, once it is green with a Download button. */
+  async ready(page: Page, asked: number): Promise<Row | null> {
+    await this.menu(page, OPT_HISTORY);
+    await page.locator(DRAWER).first().waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(3000);
+    const mine = (await this.rows(page)).find((r) => /listing/i.test(r.type) && r.at >= asked - 3 * 60_000);
+    return mine?.done && mine.button ? mine : null;
+  }
+  /** What the history drawer says, its upload side when it has one (for the log). */
+  async history(page: Page): Promise<string> {
+    await this.menu(page, OPT_HISTORY);
+    const d = page.locator(DRAWER).first();
+    await d.waitFor({ timeout: 30_000 });
+    await d.getByText(/^(recent )?uploads?( history)?$/i).first().click({ timeout: 4000 }).catch(() => undefined);
+    await page.waitForTimeout(3000);
+    return (await d.innerText()).replace(/\s+/g, ' ').slice(0, 600);
   }
 
   /** Rows of Downloads History, newest first. Each row: document name, file type, "Requested On", green tick, Download button. */
@@ -155,7 +171,9 @@ export class FlipkartListingFileService implements OnModuleInit {
    * Clicks the row's Download button and gets the file. Flipkart opens the file link in a new window, which closes the
    * page under automation, so window.open is caught first and the link is fetched with the same signed-in session.
    */
-  private async download(page: Page, i: number): Promise<Buffer> {
+  async downloadNamed(page: Page, i: number): Promise<{ buf: Buffer; name?: string }> {
+    let name: string | undefined;
+    const fromHeader = (h?: string) => { const m = /filename\*=(?:UTF-8'')?"?([^";]+)|filename="?([^";]+)/i.exec(h ?? ''); if (m) name ??= decodeURIComponent((m[1] ?? m[2]).trim()); };
     const ctx = page.context();
     const seen: string[] = [];
     const onReq = (r: { url(): string; resourceType(): string }) => { if (!/image|font|stylesheet|script/.test(r.resourceType())) seen.push(r.url()); };
@@ -170,12 +188,13 @@ export class FlipkartListingFileService implements OnModuleInit {
       }, true);
     });
     const viaDownload = page.waitForEvent('download', { timeout: 20_000 }).then(async (d) => {
+      name = d.suggestedFilename();
       const st = await d.createReadStream(); const parts: Buffer[] = []; for await (const c of st) parts.push(c as Buffer); return Buffer.concat(parts);
     }).catch(() => null);
     const viaResponse = ctx.waitForEvent('response', { timeout: 20_000, predicate: (r) => {
       const h = r.headers();
       return r.status() === 200 && (/attachment/i.test(h['content-disposition'] ?? '') || /excel|spreadsheet|octet-stream/i.test(h['content-type'] ?? ''));
-    } }).then((r) => r.body()).catch(() => null);
+    } }).then((r) => { fromHeader(r.headers()['content-disposition']); return r.body(); }).catch(() => null);
     await page.locator(`[data-sb-dl="${i}"]`).first().evaluate((e) => (e as HTMLElement).click());
     let buf = await Promise.race([viaDownload, viaResponse, page.waitForTimeout(8000).then(() => null)]).catch(() => null);
     const opened = await page.evaluate(() => (window as unknown as { __sbOpen?: string[] }).__sbOpen ?? []).catch(() => [] as string[]);
@@ -187,11 +206,11 @@ export class FlipkartListingFileService implements OnModuleInit {
         const r = await ctx.request.get(u, { timeout: 60_000 }).catch(() => null);
         if (!r || !r.ok()) continue;
         const b = await r.body();
-        if (b.length > 50 && !/^\s*<(!doctype|html)/i.test(b.subarray(0, 200).toString())) { buf = b; break; }
+        if (b.length > 50 && !/^\s*<(!doctype|html)/i.test(b.subarray(0, 200).toString())) { buf = b; fromHeader(r.headers()['content-disposition']); name ??= decodeURIComponent(new URL(u).pathname.split('/').pop() ?? ''); break; }
       }
       if (!buf) throw new Error(`Flipkart gave no listing file when Download was clicked (opened: ${opened.join(' ').slice(0, 300) || 'none'}; requests: ${seen.slice(-6).join(' ').slice(0, 600)})`);
     }
-    return buf;
+    return { buf, name };
   }
 
   private async save(orgId: string, flipkartName: string, buf: Buffer) {
