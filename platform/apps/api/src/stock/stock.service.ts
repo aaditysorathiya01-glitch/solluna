@@ -1,7 +1,7 @@
 import { budgetPlan } from './stock-budget';
 import { daysLeft, fastDaysLeft, MIN_LEAD_DAYS, recommendedAlert, refillOffer, sellWarning, showTip } from './stock-days';
 import { readXlsx } from '../reports/xlsx';
-import { gapFiles, returnDays, shippedSince } from './catch-up';
+import { GAP_MS, gapFiles, readFrom, returnDays, shippedSince } from './catch-up';
 import { INSIGHT_DAYS, insightText, returnInsights } from './return-insights';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -691,10 +691,12 @@ export class StockService implements OnModuleInit {
     return this.run(orgId, d.what, `manual-${Date.now()}`, d.dry, d.dry ? d.tile : undefined);
   }
 
-  /** When this check last finished: `what` is read from the run's own input. */
+  /** The last good check, or the start of a break in the last 30 days that no check has read yet. */
   private async lastCheck(orgId: string, what: What, before = new Date()) {
-    const r = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND_RUN, status: 'DONE', createdAt: { lt: before }, AND: [{ input: { path: ['what'], equals: what } }, { input: { path: ['dry'], equals: false } }] }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
-    return r?.createdAt ?? null;
+    const done = (createdAt: Prisma.DateTimeFilter) => ({ organizationId: orgId, kind: KIND_RUN, status: 'DONE', createdAt, AND: [{ input: { path: ['what'], equals: what } }, { input: { path: ['dry'], equals: false } }] });
+    const runs = await this.db.portalRun.findMany({ where: done({ lt: before, gte: new Date(before.getTime() - 30 * 86_400_000) }), select: { createdAt: true, input: true } });
+    if (!runs.length) return (await this.db.portalRun.findFirst({ where: done({ lt: before }), orderBy: { createdAt: 'desc' }, select: { createdAt: true } }))?.createdAt ?? null;
+    return readFrom(runs.map((r) => ({ at: r.createdAt, since: (r.input as { since?: string }).since })));
   }
 
   /** The orders check was off for more than 36 hours: ask Flipkart for the Orders report of that time (read only). */
@@ -730,6 +732,7 @@ export class StockService implements OnModuleInit {
 
   private async run(orgId: string, what: What, slot: string, dry = false, tile = 'pendingToDispatch') {
     const last = await this.lastCheck(orgId, what);
+    const since = last && Date.now() - last.getTime() > GAP_MS ? { since: last.toISOString() } : {}; // this run reads a break
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND_RUN, status: 'RUNNING', input: { what, slot, dry } } });
     const opened = await this.bot.openPage('ops-flipkart', orgId, 'STOCK_CHECK');
     const page = opened.holder.page;
@@ -758,7 +761,7 @@ export class StockService implements OnModuleInit {
           await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock: cancelled orders could not be fully checked (${msg}). Returns were updated. It is checked again at the next returns check.` } }).catch(() => undefined);
         }
       }
-      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, found: lines.length, applied, ...(cancelled !== undefined ? { cancelled } : {}) }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { what, slot, dry, ...since, found: lines.length, applied, ...(cancelled !== undefined ? { cancelled } : {}) }, filled: lines.slice(0, 300) as unknown as Prisma.InputJsonValue } });
       if (!dry) await this.alertLow(orgId);
       if (!dry && fullPage) await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Stock: Flipkart shows 200 or more returns in one list for the last ${returnDays(last)} days; only the first 200 were read. Some returns may be missing in the stock.` } }).catch(() => undefined);
       if (!dry && what === 'returns') for (const l of this.returnsCheckedListeners) await l(orgId, last).catch((e) => this.log.warn(`after the returns check ${orgId}: ${(e as Error).message}`));

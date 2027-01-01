@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { gapFiles, returnDays, shippedSince } = require('../dist/apps/api/src/stock/catch-up.js');
+const { gapFiles, readFrom, returnDays, shippedSince } = require('../dist/apps/api/src/stock/catch-up.js');
 const last = new Date('2026-12-25T07:30:00Z'), now = new Date('2027-01-01T07:40:00Z');
 
 test('a break asks for the Orders report, one file per month, to yesterday; a normal day asks for nothing', () => {
@@ -29,3 +29,12 @@ test('with a dispatch date: orders sent before the last check are left alone', (
   assert.deepEqual(lines.map((l) => [l.ref.slice(-4), l.movedAt.toISOString().slice(0, 10)]), [['0002', '2026-12-26'], ['0003', '2026-12-24']]);
 });
 test('another file is refused', () => assert.throws(() => shippedSince({ Orders: [['a', 'b']] }, last), /not a Flipkart Orders report/));
+
+test('a check that did not look back does not hide a break; once read, it is over', () => {
+  const at = (d) => new Date(`2026-12-${d}T07:30:00Z`), jan = (d, since) => ({ at: new Date(`2027-01-0${d}T07:30:00Z`), since });
+  assert.equal(readFrom([]), null);
+  assert.deepEqual(readFrom([{ at: at(24) }, { at: at(25) }]), at(25));
+  assert.deepEqual(readFrom([{ at: at(24) }, { at: at(25) }, jan(1), jan(2)]), at(25), 'the old version ran on 1 and 2 January');
+  assert.deepEqual(readFrom([{ at: at(24) }, { at: at(25) }, jan(1), jan(2), jan(3, at(25).toISOString())]), jan(3).at);
+  assert.deepEqual(readFrom([{ at: at(20) }, { at: at(25) }, jan(1, at(25).toISOString())]), at(20), 'the older break is still open');
+});

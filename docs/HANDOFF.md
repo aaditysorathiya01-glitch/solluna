@@ -45,6 +45,7 @@ Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, an
 - Barcode scanner and camera on a real phone.
 
 ## 5. Pending
+- **1 Jan 2027, 5:40 AM IST:** Neon opened after the monthly reset and the site runs again on the OLD version (`d5d6118`). The branch head is not deployed: waits for the owner's yes. No copy or backup until Supabase, Aiven and R2 are connected.
 - **Go-live 1 January (Flipkart only):** `docs/plans/GO_LIVE_PLAN.md` (server steps in section 10), owner's steps in `docs/plans/OWNER_STEPS.md`; what is missing shows in Admin → Launch check. Six answers wait on the owner. Final address: solluna.co.in (owner, 29 Dec; plan section 11), DNS only with the owner's yes.
 - **Amazon on hold (owner, 27 Dec 2026):** items 7 and every Amazon question (Payments: View too) wait until the owner takes Amazon up again. Flipkart only.
 - **Stock after the outage (built 27 Dec, not live, not proven on real Flipkart):** the first 1 PM check after the site is back asks for the Orders report from 18 Dec on and takes out the orders shipped meanwhile. Check then: does the report have a `dispatched_date` column, which fulfilment names FBF orders carry, and does Flipkart accept a returns list from more than 5 days back.

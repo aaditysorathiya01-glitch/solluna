@@ -30,6 +30,19 @@ export function gapFiles(lastCheck: Date | null, now = new Date()): FileSpec[] |
   return files;
 }
 
+/**
+ * From when this check has to read: normally the last good run. A run that did not look back (the version before 27 Dec 2026,
+ * or one started by hand) can hide a break, so the oldest break nobody has read yet counts. `since` = how far a run read back.
+ */
+export function readFrom(runs: { at: Date; since?: string | null }[]): Date | null {
+  const r = [...runs].sort((a, b) => a.at.getTime() - b.at.getTime());
+  for (let i = 1; i < r.length; i++) {
+    const start = r[i - 1].at;
+    if (r[i].at.getTime() - start.getTime() > GAP_MS && !r.slice(i).some((x) => x.since && Date.parse(x.since) <= start.getTime())) return start;
+  }
+  return r.at(-1)?.at ?? null;
+}
+
 /** How far back the returns list is read: 5 days as usual, longer after a break. */
 export const returnDays = (lastCheck: Date | null, now = new Date()) => Math.min(30, Math.max(5, lastCheck ? Math.ceil((now.getTime() - lastCheck.getTime()) / DAY) + 2 : 5));
 
