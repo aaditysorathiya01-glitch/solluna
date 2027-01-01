@@ -18,4 +18,12 @@ test('a listing that is not in the file, or has another ID, stops everything', (
   assert.throws(() => setStock(file, [...want, { sku: '2L - 1', listingId: 'LST9', units: 1 }]), /not in the file exactly once/);
   assert.throws(() => setStock(file, [{ sku: '1L - 1', listingId: 'LST3', units: 1 }]), /not in the file exactly once/);
 });
+test('an empty stock cell (Flipkart leaves it empty at 0) is filled, and the rest stays', () => {
+  const f = readFileSync(new URL('./fixtures/listing-empty.xls', import.meta.url));
+  const r = setStock(f, Array.from({ length: 40 }, (_, i) => ({ sku: `1L - ${i + 1}`, listingId: `LST${i + 1}`, units: 1000 })));
+  const x = new Xls(r.file), l = listingSheet(x);
+  assert.equal(r.before['1L - 1'], 0);
+  assert.deepEqual([1, 40, 41].map((n) => l.sheet.rows.get(n).get(l.stock)?.v), [1000, 1000, undefined]);
+  assert.equal(l.sheet.rows.get(41).get(1).v, '1L - 41');
+});
 test('another kind of file is refused', () => assert.throws(() => setStock(Buffer.from('PK'.padEnd(3000, 'x')), want), /not an \.xls/));

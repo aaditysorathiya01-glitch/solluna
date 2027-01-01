@@ -111,6 +111,10 @@ export class FlipkartStockFileService implements OnModuleInit {
       if (!want.length) { await save({ status: 'DONE' }); return await this.tell(orgId, 'No active Flipkart listing of these items can be changed with the file, so nothing was uploaded.', true); }
       const made = setStock(got.buf, want);
       this.log.log(`${made.info}; ${want.length} stock cells changed`);
+      // The column is the right one only when it says what Flipkart's own counts say (one or two may have sold meanwhile).
+      const known = want.filter((w) => input.before![w.sku] !== undefined), same = known.filter((w) => made.before[w.sku] === input.before![w.sku]).length;
+      this.log.log(`stock in the file equals Flipkart's count on ${same} of ${known.length}`);
+      if (!known.length || same < known.length * 0.8) throw new Error(`the stock in the file is not Flipkart's stock (${same} of ${known.length} equal); ${made.info}`);
       input.fileName = name; input.want = want;
       await this.keep(orgId, name, got.buf, 'before'); await this.keep(orgId, name, made.file, 'after');
       await save();
