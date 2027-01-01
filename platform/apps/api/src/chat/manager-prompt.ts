@@ -5,6 +5,8 @@ import { config } from '../common/config';
 import { PIPELINE_KEYS } from './pipelines';
 
 /** Manager agent prompt and tool definitions (layer 2 + 4). Shared by the service and the eval runner. */
+// At most 20 tools may be strict, or Claude refuses every message (manager chat was down on 1 Jan 2027 with 23): the tools that
+// only read are not. test/manager-tools.test.mjs counts them.
 export const TOOLS: Anthropic.Tool[] = [
   {
     name: 'remember', strict: true,
@@ -99,37 +101,37 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', additionalProperties: false, required: ['budget_inr', 'days', 'item'], properties: { budget_inr: { type: 'number', description: 'Total ad budget in rupees' }, days: { type: 'integer', description: 'Days the client chose; 1 week = 7, 1 month = 30' }, item: { type: 'string', description: 'Product the client named, or ""' } } },
   },
   {
-    name: 'ads_check', strict: true,
+    name: 'ads_check',
     description: 'The client asks how their Flipkart ads are doing, about ad spend, ROI, or a campaign that is not running or not selling. Returns the latest daily read of Flipkart Campaign Manager (each campaign as Flipkart shows it, and campaigns that need a look). Give the facts briefly; budget, bid or pause changes need their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'missing_returns', strict: true,
+    name: 'missing_returns',
     description: 'The client says a return never came back to them, or asks which returned products they did not receive. Returns orders Flipkart shows as returned whose goods were not seen coming back, with order IDs and how long ago they were sent. First ask whether they have the parcels; if not, offer a Flipkart support ticket with the order IDs.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'price_check', strict: true,
+    name: 'price_check',
     description: 'The client asks what price to keep on Flipkart, the lowest price without a loss, or what profit is left at a new price ("199 kar du to kitna bachega?"). product = SKU or item as the client says it, null = all. new_price = rupees, null when no price was named. Premium plan. Give the profit as the range it returns, say it is before ads, and never promise more orders. A price change needs their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, required: ['product', 'new_price'], properties: { product: { type: ['string', 'null'] }, new_price: { type: ['number', 'null'] } } },
   },
   {
-    name: 'payment_check', strict: true,
+    name: 'payment_check',
     description: 'The client asks whether Flipkart paid for all orders, about a missing payment, money cut, or a charge that looks too high. Returns delivered orders with no payment found, orders charged far more than usual for the same SKU, and money taken for cancelled orders, from the published Flipkart reports. Give the count and amount briefly and point them to Reports → Payment check. Say "no payment found", never that Flipkart owes or cheated. If the client wants to ask Flipkart, start the marketplace support ticket with the order IDs.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'offers_check', strict: true,
+    name: 'offers_check',
     description: 'The client asks which Flipkart offers, deals or sales they can join, or whether an offer is worth it. Returns the latest daily read of Flipkart Growth → Offers with what each one would do to the profit of each item (published P&L). Give the facts briefly, and say so when the profit effect is not known. Joining an offer changes the price and needs their approval in the dashboard; never say an offer was joined.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'return_reasons', strict: true,
+    name: 'return_reasons',
     description: 'The client asks why products come back, which item is returned most, the return rate, or how to reduce returns. Returns the last 30 days of Flipkart returns per item: customer and courier (RTO) returns, returns per 100 orders, Flipkart\'s own reasons and an idea for each. Give the facts briefly; when it says the rate is not known yet, say so and never estimate one.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'listing_health', strict: true,
+    name: 'listing_health',
     description: 'The client asks how to improve their Flipkart listings, which keywords to add, about ratings / reviews / quality issues, or why a listing is not showing. Returns the latest daily listing health check: the rating of each product and whether it fell in the last 30 days and why (customer comments), quality tips per listing (Product Quality Insights, Seller Lens), keywords each title misses (Search Trends, 1K+ weekly searches), and listings not buyable or not active. Tell them the facts briefly; fixing a listing needs their approval in the dashboard.',
     input_schema: { type: 'object', additionalProperties: false, properties: {} },
   },
