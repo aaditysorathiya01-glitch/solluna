@@ -137,16 +137,16 @@ export class ManagerAgentService implements OnModuleInit {
    * and claim against the client's own Flipkart data with its tools, and replies to Flipkart itself. The owner sees
    * the check and the reply in the private chat; the client is not messaged from here.
    */
-  async ticketFollowUp(orgId: string, t: { ticketId: string; subject: string; text: string; closed?: string }) {
+  async ticketFollowUp(orgId: string, t: { ticketId: string; subject: string; text: string; closed?: string; asked?: string; status?: string; canReopen?: boolean; reopens?: number }) {
     if (!this.enabled) return;
-    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart ne ticket ${t.ticketId} pe jawab diya. ${t.closed ? `Ticket ab band hai (${t.closed}), isliye us par reply nahi ja sakta. Main aage ka kadam bata raha hoon.` : 'Main unke numbers client ke data se check karke khud reply kar raha hoon.'}\n\nFlipkart ka jawab:\n${t.text.slice(0, 2500)}` } });
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart ne ticket ${t.ticketId} pe jawab diya. ${t.closed ? `Ticket ab band hai (${t.closed})${t.reopens ? `, ${t.reopens} baar reopen ho chuka hai` : ''}. Main aage ka kadam bata raha hoon.` : t.canReopen ? 'Flipkart ne ticket Resolved kar diya hai. Main dekh raha hoon ki jo hume chahiye tha wo mila ya nahi; nahi mila to ticket reopen karunga.' : 'Main unke numbers client ke data se check karke khud reply kar raha hoon.'}\n\nFlipkart ka jawab:\n${t.text.slice(0, 2500)}` } });
     // A ticket Flipkart has closed takes no reply (1 Jan 2027: four failed tries in five minutes): one round, and the next step for the owner.
     if (t.closed) {
       const reply = await this.ownerReply(orgId, `FLIPKART CLOSED TICKET ${t.ticketId} ("${t.subject}"), status ${t.closed} — scheduled job, not a message from the owner. Flipkart's last message:
 <<<
 ${t.text.slice(0, 3000)}
 >>>
-Flipkart takes no reply on a closed ticket: do NOT call reply_flipkart_ticket and do not start a pipeline or any other job now. From the facts you have, write for the owner in short, simple Hinglish: 1. Flipkart ne kya kaha. 2. Problem solve hui ya nahi. 3. If not solved: what the client or the owner must decide or give, and a ready subject + description in English (naming ${t.ticketId}) for a NEW ticket, which you raise only when the owner says yes.`).catch((e) => `Ticket ${t.ticketId} Flipkart ne band kar diya (${t.closed}). Flipkart ka jawab upar hai; main ise poora check nahi kar paya: ${(e as Error).message}`);
+${t.reopens ? `The ticket was already opened again ${t.reopens} times; the owner decides what is next.` : 'Flipkart takes no reply on this closed ticket.'} Do NOT call reply_flipkart_ticket and do not start a pipeline or any other job now. From the facts you have, write for the owner in short, simple Hinglish: 1. Flipkart ne kya kaha. 2. Problem solve hui ya nahi. 3. If not solved: what the client or the owner must decide or give, and a ready subject + description in English (naming ${t.ticketId}) for a NEW ticket, which you raise only when the owner says yes.`).catch((e) => `Ticket ${t.ticketId} Flipkart ne band kar diya (${t.closed}). Flipkart ka jawab upar hai; main ise poora check nahi kar paya: ${(e as Error).message}`);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
       return;
     }
@@ -162,25 +162,37 @@ Results of reports or matches already in the messages above (last few hours) are
 4. Reply to Flipkart directly with reply_flipkart_ticket (attach_files true): polite English, the verified facts, what we accept, what is still open with exact IDs and amounts, and the precise next action we want from Flipkart. If Flipkart asked for data, give it from the data you fetched. End with "Regards, <client legal name>".
 5. Only if Flipkart needs something only the client has (an invoice, a photo, a declaration), do not reply yet: say here exactly what is needed.
 Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, humne kya check kiya (numbers), Flipkart ko kya reply gaya, aage kya.`;
+    // Resolved, but it can be opened again (owner, 1 Jan 2027): is what we asked for there?
+    const resolved = t.canReopen ? `
+
+THE TICKET IS "${t.status}", so Flipkart thinks it is done. What WE asked for in the ticket:
+<<<
+${(t.asked ?? '').slice(0, 2500)}
+>>>
+First decide, from their answer and the client's data: did we get what we asked for?
+- SOLVED (they did it, or the data shows our claim was wrong): do NOT call reply_flipkart_ticket. Begin your summary with the word SOLVED.
+- NOT SOLVED (refused, only an alternative we did not ask for, a general answer, or a promise without a result): do steps 1-4. reply_flipkart_ticket then chooses "I still need help with this ticket" and opens the ticket again with your message: what we asked for, why their answer does not solve it, and the exact action we want. Never accept an alternative for the client, never promise anything in their name, and never repeat a claim the data does not support.` : '';
     const started = new Date();
-    const replied = () => this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'DONE', createdAt: { gte: started } }, select: { id: true } });
+    // Sent, or not possible (the owner has the alert with the reason): the same try again does not help.
+    const tried = () => this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', createdAt: { gte: started }, input: { path: ['ticketId'], equals: t.ticketId } }, select: { id: true } });
     // Report and match jobs post their results here a few minutes later: continue the same job when one arrives (up to 3 rounds).
     for (let round = 0; round < 4; round++) {
       let reply: string;
       // Results of the bot jobs (reports, ads match) are pasted into the task: the model does not re-run them.
       const jobs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, sender: 'MANAGER', createdAt: { gte: new Date(started.getTime() - 3 * 3_600_000) }, OR: JOB_PREFIXES.map((p) => ({ body: { startsWith: p } })) }, orderBy: { createdAt: 'desc' }, take: 4, select: { body: true, createdAt: true } });
       const jobText = jobs.length ? `\n\nRESULTS ALREADY AVAILABLE (newest first; these jobs are DONE, do NOT run them again, use these numbers):\n${jobs.map((j) => `[${j.createdAt.toISOString().slice(0, 16)} UTC]\n${j.body.slice(0, 3500)}`).join('\n\n')}` : '';
-      try { reply = await this.ownerReply(orgId, `${task}${jobText}${round ? '\nCONTINUE: finish the job now (steps 2-4).' : ''}`); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
-      const mine = await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
-      if (await replied()) break;
-      // The reply could not be sent: the owner has the alert with the reason; trying the same again does not help.
-      if (await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'FAILED', createdAt: { gte: started } }, select: { id: true } })) break;
+      try { reply = await this.ownerReply(orgId, `${task}${resolved}${jobText}${round ? '\nCONTINUE: finish the job now (steps 2-4).' : ''}`); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
+      const solved = Boolean(t.canReopen) && /^\W*SOLVED\b/i.test(reply);
+      const mine = await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: solved ? reply.replace(/^\W*SOLVED\b\W*/i, 'Solve ho gaya. ') : reply } });
+      if (solved || (await tried())) break;
       let next = null;
       for (let w = 0; w < 30 && !next; w++) {
         await new Promise((r) => setTimeout(r, 60_000));
         next = await this.db.ownerMessage.findFirst({ where: { organizationId: orgId, createdAt: { gt: mine.createdAt } }, select: { sender: true } });
       }
       if (!next || next.sender === 'OWNER') break; // nothing arrived, or the owner took over
+      // What arrived can be the result of the reply itself: then the job is done, and a second round would answer Flipkart twice (seen 21, 24 and 25 Dec).
+      if (await tried()) break;
     }
     await this.audit.log({ action: 'manager.ticket_follow_up', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { ticketId: t.ticketId } }).catch(() => undefined);
   }
@@ -823,7 +835,7 @@ ${chatText || '(no messages yet)'}`;
       { name: 'download_flipkart_ads_spend', description: "Download this client's Flipkart ads spend report (PLA, Consolidated FSN), one CSV per month, and post them in this owner chat. Months as YYYY-MM, at most 12.", input_schema: { type: 'object', additionalProperties: false, required: ['from_month', 'to_month'], properties: { from_month: { type: 'string' }, to_month: { type: 'string' } } } },
       { name: 'match_flipkart_ads_spend', description: "Check whether this client's Flipkart ads spend matches the ads money cut in the settlements for a range of months (downloads both if needed); the result and an Excel file arrive in this owner chat. Months as YYYY-MM, at most 12.", input_schema: { type: 'object', additionalProperties: false, required: ['from_month', 'to_month'], properties: { from_month: { type: 'string' }, to_month: { type: 'string' } } } },
       { name: 'download_flipkart_reports', description: "Download this client's Flipkart Reports Centre files for a range of months and post them in this owner chat. reports: any of SETTLEMENT (Settled Transactions), ORDERS, GSTR, SALES, TDS. Months as YYYY-MM, at most 12.", input_schema: { type: 'object', additionalProperties: false, required: ['reports', 'from_month', 'to_month'], properties: { reports: { type: 'array', items: { type: 'string', enum: ['SETTLEMENT', 'ORDERS', 'GSTR', 'SALES', 'TDS'] } }, from_month: { type: 'string' }, to_month: { type: 'string' } } } },
-      { name: 'reply_flipkart_ticket', description: "Reply on this client's already-raised Flipkart support ticket (bot opens the ticket, writes the message, attaches the files the owner sent in this chat in the last 2 hours plus your match Excel, clicks Submit). Use when the owner asks to reply / follow up on a ticket. Write the message yourself in clear English for Flipkart support: ticket context, every number and campaign ID from the match, what the attached files prove, and the exact ask (statement, explanation, refund with GST). Max 3,900 characters End with Regards and the client legal name only; never add a Seller account line.", input_schema: { type: 'object', additionalProperties: false, required: ['ticket_id', 'message'], properties: { ticket_id: { type: 'string' }, message: { type: 'string' }, attach_files: { type: 'boolean' } } } },
+      { name: 'reply_flipkart_ticket', description: "Reply on this client's already-raised Flipkart support ticket (bot opens the ticket, writes the message, attaches the files the owner sent in this chat in the last 2 hours plus your match Excel, clicks Submit). Use when the owner asks to reply / follow up on a ticket. On a ticket Flipkart marked as resolved it chooses \"I still need help with this ticket\" and opens it again with your message. Write the message yourself in clear English for Flipkart support: ticket context, every number and campaign ID from the match, what the attached files prove, and the exact ask (statement, explanation, refund with GST). Max 3,900 characters End with Regards and the client legal name only; never add a Seller account line.", input_schema: { type: 'object', additionalProperties: false, required: ['ticket_id', 'message'], properties: { ticket_id: { type: 'string' }, message: { type: 'string' }, attach_files: { type: 'boolean' } } } },
       { name: 'tell_client', description: 'Send one message to the client in Manager Chat Support. Only when the owner asked for it.', input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
     ];
     const client = new Anthropic();
