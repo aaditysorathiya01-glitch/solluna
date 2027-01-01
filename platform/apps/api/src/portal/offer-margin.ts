@@ -4,46 +4,46 @@
  * turns the item into a loss. Calculated only when the page says it is an extra discount on the selling price; an offer such as
  * "minimum 50% off MRP" may already be met by today's price, so nothing is calculated for it.
  */
-export interface OfferRow { name: string; discount: string; percent: number | null; basis: 'EXTRA' | 'MRP' | 'UNCLEAR'; sellerShare: number | null; starts: string; ends: string; joinBy: string; products: string; status: string }
+export interface OfferRow { id?: string; name: string; discount: string; percent: number | null; basis: 'EXTRA' | 'MRP' | 'UNCLEAR'; sellerShare: number | null; starts: string; ends: string; joinBy: string; products: string; status: string }
 export interface RoomRow { item: string; room: number | null; loss: boolean; estimated: boolean }
 export interface OfferCheck { cost: number; assumed: boolean; keeps: { item: string; left: number }[]; loses: string[]; unknown: string[]; estimated: boolean }
 
 const flat = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 const round1 = (n: number) => Math.round(n * 10) / 10;
-/** "12%", "12 %" and "12.0%" in the text; 2% is not found inside 12%. */
-const hasPercent = (text: string, n: number) => [...text.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*(?:%|percent|per cent)/gi)].some((m) => Number(m[1]) === n);
+const day = (ms: unknown) => (typeof ms === 'number' && ms > 1e12 ? new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '');
+
+/** The list inside Flipkart's answer; null when it is not one. */
+export function offerRows(answer: unknown): unknown[] | null {
+  const list = (answer as { result?: { promotionDataList?: unknown } } | null)?.result?.promotionDataList;
+  return Array.isArray(list) ? list : null;
+}
 
 /**
- * The seller's part of the discount, only when the page says so in this offer's own block (from its name to the next offer's).
- * Otherwise null, and the check counts the whole discount as the seller's cost: the careful side.
+ * Flipkart's own offer list (get-fk-promotions) as rows, each offer once. Calculated as an extra discount only for a plain percentage
+ * on the listing with no condition. burnShare is who pays: 100 = all of it, 50 = half. Flipkart does not say whose part another
+ * number is, so then the whole discount is counted as the seller's: the careful side.
  */
-function shareOf(n: unknown, block: string): number | null {
-  if (typeof n !== 'number' || !(n > 0 && n <= 100)) return null;
-  const p = `(?<![\\d.])${String(n).replace('.', '\\.')}(?:\\.0+)?\\s*%`, who = '\\b(?:seller|you|your)\\b';
-  return new RegExp(`${who}[^.%\\n]{0,40}${p}|${p}[^.%\\n]{0,30}${who}`, 'i').test(block) ? n : null;
-}
-
-/** Keeps an offer only when its name stands on the page; a value the page does not show is emptied, never guessed. */
-export function checkedOffers(raw: unknown, pageText: string): OfferRow[] {
-  const text = flat(pageText), lower = pageText.toLowerCase(), out = new Map<string, OfferRow>();
-  const rows = (Array.isArray(raw) ? raw : []) as Record<string, unknown>[];
-  const starts = rows.map((x) => (typeof x?.name === 'string' && x.name.trim() ? lower.indexOf(x.name.trim().toLowerCase()) : -1)).filter((i) => i >= 0);
-  const blockOf = (name: string) => { const i = lower.indexOf(name.toLowerCase()); return i < 0 ? '' : pageText.slice(i, Math.min(i + 600, ...starts.filter((s) => s > i))); };
-  for (const x of rows) {
-    const s = (v: unknown, max: number) => { const t = typeof v === 'string' ? v.replace(/[<>]/g, ' ').replace(/\s+/g, ' ').trim() : ''; return t && text.includes(flat(t)) ? t.slice(0, max) : ''; };
-    const name = s(x?.name, 140);
-    if (!name) continue;
-    const discount = s(x.discount, 120);
-    const percent = discount && typeof x.percent === 'number' && x.percent > 0 && x.percent <= 100 && hasPercent(discount, x.percent) ? x.percent : null;
-    // The wording itself decides, not the model: MRP anywhere in the discount, or "extra" / "additional" in it.
-    const basis = /\bmrp\b/i.test(discount) ? 'MRP' : percent !== null && !/\b(min(imum)?|up ?to|at ?least|flat)\b/i.test(discount) && /\b(extra|additional)\b/i.test(discount) ? 'EXTRA' : 'UNCLEAR';
-    const row: OfferRow = { name, discount, percent, basis, sellerShare: shareOf(x.sellerShare, blockOf(name)), starts: s(x.starts, 40), ends: s(x.ends, 40), joinBy: s(x.joinBy, 40), products: s(x.products, 60), status: s(x.status, 40) };
-    const key = offerKey(row);
-    if (!out.has(key)) out.set(key, row);
+export function offersFromFlipkart(raw: unknown[]): OfferRow[] {
+  const out = new Map<string, OfferRow>();
+  const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[<>]/g, ' ').replace(/[_\s]+/g, ' ').trim().slice(0, max) : '');
+  for (const x of raw as Record<string, unknown>[]) {
+    const id = text(x?.offerId, 60), name = text(x?.sellerOfferTitle, 140) || text(x?.offerDescription, 140);
+    if (!id || !name) continue;
+    const v = x.valueToBuyer as { tiers?: { hurdle?: unknown; giveAway?: { giveAwayDataType?: string; percentage?: unknown; maxDiscount?: unknown } }[] } | null;
+    const tiers = Array.isArray(v?.tiers) ? v!.tiers : [], g = tiers[0]?.giveAway;
+    const percent = g?.giveAwayDataType === 'PERCENTAGE_DISCOUNT' && typeof g.percentage === 'number' && g.percentage > 0 && g.percentage <= 100 ? g.percentage : null;
+    const plain = percent !== null && tiers.length === 1 && !tiers[0].hurdle && x.discountType === 'LISTING_DISCOUNT';
+    const basis = /\bmrp\b/i.test(name) ? 'MRP' : plain && !/\b(min(imum)?|up ?to|at ?least|flat)\b/i.test(name) ? 'EXTRA' : 'UNCLEAR';
+    const cap = typeof g?.maxDiscount === 'number' && g.maxDiscount > 0 ? `, at most ₹${g.maxDiscount}` : '';
+    out.set(id, {
+      id, name, percent, basis, discount: percent === null ? '' : `${percent}% off${tiers.length > 1 || tiers[0]?.hurdle ? ' with a condition' : ''}${cap}`,
+      sellerShare: x.burnShare === 100 || x.burnShare === 50 ? x.burnShare : null, starts: day(x.startDate), ends: day(x.endDate), joinBy: '', products: '',
+      status: x.participationStatus === 'NOT_OPTED' ? 'Not joined' : text(x.participationStatus, 40).toLowerCase(),
+    });
   }
-  return [...out.values()].slice(0, 40);
+  return [...out.values()].slice(0, 200);
 }
-export const offerKey = (o: OfferRow) => `${flat(o.name)}|${flat(o.discount)}|${flat(o.ends)}`;
+export const offerKey = (o: OfferRow) => o.id ?? `${flat(o.name)}|${flat(o.discount)}|${flat(o.ends)}`;
 
 /** Which items keep a profit with this offer. null = the page does not make the extra discount clear. */
 export function offerCheck(o: OfferRow, rooms: RoomRow[]): OfferCheck | null {

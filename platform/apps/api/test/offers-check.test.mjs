@@ -4,48 +4,67 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 for (const k of ['JWT_SECRET', 'DATABASE_URL']) process.env[k] ??= 'test-only-not-a-secret-test-only-value';
 const require = createRequire(import.meta.url);
-const { checkedOffers, offerCheck, offerLine } = require('../dist/apps/api/src/portal/offer-margin.js');
+const { offersFromFlipkart, offerRows, offerCheck, offerLine } = require('../dist/apps/api/src/portal/offer-margin.js');
 const { FlipkartOffersService } = require('../dist/apps/api/src/portal/flipkart-offers.service.js');
-const PAGE = `Offers\nHighly Recommended\nNew Year Sale\nExtra 10% off\nSeller share 50%\n1 Jan 2027 to 5 Jan 2027\n24 products\nWeekend Deal\nExtra 12% off\nFashion Days\nMin 50% off on MRP\nBank Offer\nUp to 10% off`;
-const raw = [
-  { name: 'New Year Sale', discount: 'Extra 10% off', percent: 10, sellerShare: 50, starts: '1 Jan 2027', ends: '5 Jan 2027', joinBy: '31 Dec 2026', products: '24 products', status: '' },
-  { name: 'Weekend Deal', discount: 'Extra 12% off', percent: 2, sellerShare: 50 }, { name: 'Fashion Days', discount: 'Min 50% off on MRP', percent: 50, sellerShare: null },
-  { name: 'Bank Offer', discount: 'Up to 10% off', percent: 10 }, { name: 'Made up', discount: 'Extra 10% off', percent: 10 }, null,
-];
+const { AdsHealthService, adsTop } = require('../dist/apps/api/src/portal/ads-health.service.js');
+const { checkDue, quietHour } = require('../dist/apps/api/src/portal/daily-check.js');
+// The shape Flipkart's offers page gets (1 Jan 2027).
+const row = (offerId, sellerOfferTitle, percentage, burnShare, more = {}) => ({ offerId, sellerOfferTitle, burnShare, discountType: 'LISTING_DISCOUNT', startDate: 1798741800000, endDate: 1801420199000, participationStatus: 'NOT_OPTED', valueToBuyer: { tiers: [{ hurdle: null, giveAway: { giveAwayDataType: 'PERCENTAGE_DISCOUNT', percentage, maxDiscount: null } }], hurdleOn: 'LISTING' }, ...more });
+const raw = [row('nb:1', 'Get extra 10% Off', 10, 50), row('nb:2', 'HHS_Extra_12%_OFF', 12, 100), row('nb:3', 'Min 50% off on MRP', 50, 100), row('nb:4', 'Buy 2 get 10%', 10, 100, { valueToBuyer: { tiers: [{ hurdle: 2, giveAway: { giveAwayDataType: 'PERCENTAGE_DISCOUNT', percentage: 10 } }] } }), row('nb:5', 'Extra 10', 10, 30)];
 const rooms = [{ item: 'A', room: 12, loss: false, estimated: false }, { item: 'B', room: 5, loss: false, estimated: true }, { item: 'C', room: null, loss: false, estimated: false }, { item: 'D', room: -3, loss: true, estimated: false }];
 
-test('values not on the page are emptied; a share belongs to its own offer', () => {
-  const [a, b, c, d, e] = checkedOffers(raw, PAGE);
-  assert.deepEqual([a.percent, a.basis, a.sellerShare, a.ends, a.joinBy, a.products], [10, 'EXTRA', 50, '5 Jan 2027', '', '24 products']);
-  assert.deepEqual([b.percent, b.sellerShare, b.basis], [null, null, 'UNCLEAR']); // 2% is not 12%, and 50% is the other offer's
-  assert.deepEqual([c.basis, d.basis, e], ['MRP', 'UNCLEAR', undefined]);
-  assert.equal(checkedOffers([{ name: 'New Year Sale', discount: 'Extra 10% off', percent: 10, sellerShare: 10 }], PAGE)[0].sellerShare, null);
-  assert.deepEqual(checkedOffers('x', PAGE), []);
+
+test("Flipkart's own list: every offer once, its dates, and who pays only when that is clear", () => {
+  const [a, b, c, d, e, f] = offersFromFlipkart([...raw, raw[0], null, {}]);
+  assert.deepEqual([a.name, a.discount, a.percent, a.basis, a.sellerShare, a.starts, a.ends, a.status], ['Get extra 10% Off', '10% off', 10, 'EXTRA', 50, '1 Jan 2027', '31 Jan 2027', 'Not joined']);
+  assert.deepEqual([b.name, b.basis, b.sellerShare], ['HHS Extra 12% OFF', 'EXTRA', 100]);
+  assert.deepEqual([c.basis, d.basis, d.discount, e.sellerShare, f], ['MRP', 'UNCLEAR', '10% off with a condition', null, undefined]);
+  assert.equal(offerRows({ result: {} }), null); assert.equal(offerRows(null), null); assert.deepEqual(offerRows({ result: { promotionDataList: [] } }), []);
 });
-test('profit effect: shared cost, careful when the share is not shown, unknown for MRP offers', () => {
-  const o = checkedOffers(raw, PAGE);
+test('profit effect: shared cost, careful when the share is not clear, unknown for other offers', () => {
+  const o = offersFromFlipkart(raw);
   const c = offerCheck(o[0], rooms);
   assert.deepEqual([c.cost, c.assumed, c.keeps, c.loses, c.unknown, c.estimated], [5, false, [{ item: 'A', left: 7 }], ['B', 'D'], ['C'], true]);
-  const full = offerCheck({ ...o[0], sellerShare: null }, rooms);
+  const full = offerCheck(o[4], rooms);
   assert.deepEqual([full.cost, full.assumed, full.keeps], [10, true, [{ item: 'A', left: 2 }]]);
-  assert.equal(offerCheck(o[2], rooms), null); assert.equal(offerCheck(o[0], []), null);
+  assert.equal(offerCheck(o[2], rooms), null); assert.equal(offerCheck(o[3], rooms), null); assert.equal(offerCheck(o[0], []), null);
   assert.match(offerLine(o[0], c), /you pay 50% of the discount.*Costs you 5% of the price\. Keeps a profit: A \(7% left\)\. Loses money: B, D\. Not known.*C\. Estimated/);
   assert.match(offerLine(o[2], null), /Profit effect not known/);
 });
+test('a missed 8 PM check is made up later, twice at most, never in the hours of the other bots', () => {
+  const at = (t) => new Date(`${t}:00+05:30`), run = (status, t) => ({ status, createdAt: at(t) });
+  assert.equal(checkDue(at('2027-01-01T18:30'), [run('DONE', '2026-12-25T20:02')]), true, 'server was down for a week');
+  assert.equal(checkDue(at('2027-01-01T18:30'), [run('DONE', '2026-12-31T20:02')]), false);
+  assert.equal(checkDue(at('2027-01-01T20:00'), [run('DONE', '2027-01-01T18:30')]), true);
+  assert.equal(checkDue(at('2027-01-01T20:10'), [run('FAILED', '2027-01-01T20:01')]), false);
+  assert.equal(checkDue(at('2027-01-01T20:40'), [run('FAILED', '2027-01-01T20:01')]), true);
+  assert.equal(checkDue(at('2027-01-01T23:40'), [run('FAILED', '2027-01-01T20:01'), run('FAILED', '2027-01-01T20:40')]), false);
+  assert.deepEqual(['11:00', '16:05', '19:00', '20:00', '00:30'].map((h) => quietHour(at(`2027-01-01T${h}`))), [false, false, false, true, true]);
+});
+test('ads: 0 campaigns is a result with wallet and spend; a page that did not load is a failure', async () => {
+  const top = 'Available wallet balance:\n₹1,592.00\nShowing data from 1st Dec 2026 to 31st Dec 2026\nAd Spends\n₹0.00\nPrevious 30 Days : ₹0.00\nTotal Revenue\nRevenue\n₹0.00\n';
+  assert.deepEqual(adsTop(`${top}Showing 0 Campaigns`), { count: 0, period: '1st Dec 2026 to 31st Dec 2026', wallet: '₹1,592.00', spend: '₹0.00', revenue: '₹0.00' });
+  assert.equal(adsTop('Loading..').count, null);
+  const runs = []; let page = `${top}Showing 0 Campaigns`, asked = 0;
+  const db = { portalRun: { create: async ({ data }) => { runs.push(data); }, findFirst: async () => null }, ownerMessage: { create: async () => {} } };
+  const s = new AdsHealthService(db, {}, { log: async () => {} }, {}, { configured: true }, {}, {});
+  s.campaignPage = async () => page; s.extract = async () => { asked++; return { campaigns: [{ name: 'X', status: 'Paused', budget: '', spend: '₹50', sales: '₹0', roi: '', views: '', clicks: '', orders: '' }], notes: '' }; };
+  await s.run('o', 't'); assert.deepEqual([runs[0].status, runs[0].input.wallet, runs[0].input.campaigns, asked], ['DONE', '₹1,592.00', [], 0]);
+  page = `${top}Showing 2 Campaigns`; await s.run('o', 't'); assert.deepEqual([runs[1].input.flags.length, runs[1].input.notes], [2, 'Flipkart shows 2 campaigns; 1 are listed here.']);
+  page = 'Loading..'; await s.run('o', 't'); assert.equal(runs[2].status, 'FAILED');
+});
 test('the daily read saves the offers, tells the owner about new ones once, and joins nothing', async () => {
-  const runs = [], alerts = []; let list = raw.slice(0, 1), page = `Opened Growth. Page text:\n${PAGE}`;
+  const runs = [], alerts = []; let list = raw.slice(0, 1);
   const done = () => runs.filter((r) => r.status === 'DONE').at(-1) ?? null;
   const db = { portalRun: { create: async ({ data }) => { runs.push({ ...data, createdAt: new Date() }); }, findFirst: async () => done(), findMany: async () => [...runs].reverse() }, ownerMessage: { create: async ({ data }) => { alerts.push(data.body); } } };
-  const views = [];
-  const s = new FlipkartOffersService(db, { assertOrg: async () => {} }, { log: async () => {} }, { context: async () => ({}), check: () => ({ allowed: true }) }, { configured: true }, { view: async (_o, i) => { views.push(i.page); return page; } }, {}, { profitRoom: async () => ({ month: 'November 2026', items: rooms }) });
-  s.extract = async (_o, t) => ({ offers: checkedOffers(list, t), notes: '' });
-  await s.run('o1', 'test'); assert.equal(alerts.length, 1); assert.match(alerts[0], /1 new recommended offer.*New Year Sale.*Nothing was joined/s);
+  const s = new FlipkartOffersService(db, { assertOrg: async () => {} }, { log: async () => {} }, { context: async () => ({}), check: () => ({ allowed: true }) }, { configured: true }, {}, {}, { profitRoom: async () => ({ month: 'November 2026', items: rooms }) });
+  s.read = async () => { if (!list) throw new Error('not shown'); return { offers: offersFromFlipkart(list), notes: '' }; };
+  await s.run('o1', 'test'); assert.equal(alerts.length, 1); assert.match(alerts[0], /1 new offer.*Get extra 10% Off.*Nothing was joined/s);
   await s.run('o1', 'test'); assert.equal(alerts.length, 1);
-  list = raw; await s.run('o1', 'test'); assert.equal(alerts.length, 2); assert.doesNotMatch(alerts[1], /New Year Sale/);
-  assert.deepEqual([...new Set(views)], ['offers']);
+  list = raw; await s.run('o1', 'test'); assert.equal(alerts.length, 2); assert.doesNotMatch(alerts[1], /Get extra 10% Off/);
   const v = await s.view({ type: 'CUSTOMER', organizationId: 'o1' });
-  assert.deepEqual([v.latest.month, v.latest.offers.length, v.latest.offers[0].isNew, v.latest.offers[1].isNew, v.latest.offers[0].check.cost], ['November 2026', 4, false, true, 5]);
+  assert.deepEqual([v.latest.month, v.latest.offers.length, v.latest.offers[0].isNew, v.latest.offers[1].isNew, v.latest.offers[0].check.cost], ['November 2026', 5, false, true, 5]);
   assert.match(await s.text('o1'), /published November 2026 P&L.*SOLLUNA has not joined any/s);
-  page = 'Could not read Offers'; await s.run('o1', 'test');
+  list = null; await s.run('o1', 'test');
   assert.equal(runs.at(-1).status, 'FAILED'); assert.ok((await s.view({ type: 'CUSTOMER', organizationId: 'o1' })).failed);
 });

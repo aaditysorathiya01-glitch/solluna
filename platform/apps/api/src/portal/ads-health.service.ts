@@ -11,25 +11,35 @@ import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.s
 import { PortalBotService } from './portal-bot.service';
 import { FlipkartPageViewService } from './flipkart-page-view.service';
 import { pace } from '../common/pace';
+import { checkDue, quietHour } from './daily-check';
 
 /**
  * Ads check (Growth+, ADS_MANAGEMENT; daily run 25 Dec 2026). Every day at 8 PM IST the bot opens the client's Flipkart
- * Seller Hub → Ads → Campaign Manager READ ONLY (FlipkartPageViewService: nothing is clicked) and Haiku reads the visible
+ * Seller Hub → Ads → Campaign Manager READ ONLY (only "Last 30 days" is pressed; a missed day is made up) and Haiku reads the visible
  * text into one row per campaign with the numbers exactly as shown (status, budget, spend, sales, ROI / ROAS, views, clicks,
  * orders, period). Flags come only from those numbers: spend with no sales or orders, a campaign that stopped or paused,
  * a budget used up. New flags go to the owner's private chat. Budget, bid and pause changes are ad changes: they need the
  * client's approval (ads-management skill) and are never done here. ADS_CHECK=off stops the daily run.
  */
 export const ADS_KIND = 'FLIPKART_ADS_HEALTH';
-const HOUR_IST = 20;
 const istNow = (d = new Date()) => new Date(d.getTime() + 330 * 60_000);
 const istDay = (d = new Date()) => istNow(d).toISOString().slice(0, 10);
 
 export interface AdsCampaign { name: string; status: string; budget: string; spend: string; sales: string; roi: string; views: string; clicks: string; orders: string }
 export interface AdsFlag { campaign: string; flag: string; detail: string }
-export interface AdsSnapshot { day: string; period: string; campaigns: AdsCampaign[]; flags: AdsFlag[]; newFlags?: AdsFlag[]; notes: string }
+export interface AdsSnapshot { day: string; period: string; campaigns: AdsCampaign[]; flags: AdsFlag[]; newFlags?: AdsFlag[]; notes: string; wallet?: string; spend?: string; revenue?: string }
 const fkey = (f: AdsFlag) => `${f.campaign.toLowerCase()}|${f.flag.toLowerCase()}`;
 const num = (v: string) => { const m = /-?[\d,]+(\.\d+)?/.exec((v ?? '').replace(/₹/g, '')); return m ? Number(m[0].replace(/,/g, '')) : null; };
+
+/** What stands above the campaign table, as Flipkart shows it. count = null: the table is not there (not loaded, signed out). */
+export function adsTop(text: string) {
+  const one = (r: RegExp) => r.exec(text)?.[1]?.trim() ?? '';
+  const count = /Showing ([\d,]+) Campaigns?\b/i.exec(text);
+  return {
+    count: count ? Number(count[1].replace(/,/g, '')) : null, period: one(/Showing data from (.+? to .+?\d{4})/i), wallet: one(/wallet balance:?\s*(₹[\d,.]+)/i),
+    spend: one(/\bAd Spends\s*(₹[\d,.]+(?: ?(?:K|L|Cr))?)/i), revenue: one(/\bRevenue\s*(₹[\d,.]+(?: ?(?:K|L|Cr))?)/i),
+  };
+}
 
 /** Flags from the numbers only (no business threshold of ours: an ROI cut-off is the owner's call). */
 export function adsFlags(cs: AdsCampaign[]): AdsFlag[] {
@@ -80,11 +90,11 @@ export class AdsHealthService implements OnModuleInit {
   async view(user: AuthUser, orgIdParam?: string) {
     const orgId = await this.orgFor(user, orgIdParam);
     const included = await this.included(orgId);
-    if (!included) return { included, latest: null, failed: null };
+    if (!included) return { included, running: false, latest: null, failed: null };
     const rows = await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: ADS_KIND }, orderBy: { createdAt: 'desc' }, take: 5, select: { status: true, input: true, error: true, createdAt: true } });
     const done = rows.find((r) => r.status === 'DONE');
     return {
-      included,
+      included, running: this.running.has(orgId),
       latest: done ? { checkedAt: done.createdAt, ...(done.input as unknown as AdsSnapshot) } : null,
       failed: rows[0]?.status === 'FAILED' ? { at: rows[0].createdAt, error: rows[0].error } : null,
     };
@@ -103,23 +113,21 @@ export class AdsHealthService implements OnModuleInit {
   async text(orgId: string): Promise<string> {
     if (!(await this.included(orgId))) return 'Ads management is not in this client\'s plan (Growth and Premium).';
     const l = await this.latest(orgId);
-    if (!l) return 'No ads check yet. It reads Flipkart Campaign Manager every day at 8 PM IST.';
+    if (!l) return 'No ads check yet. It reads Flipkart Campaign Manager every day at 8 PM IST; a missed day is made up within the next hours.';
     const s = l.snap;
     const camps = s.campaigns.length ? s.campaigns.slice(0, 25).map((c) => `- ${c.name}: ${[c.status, c.budget && `budget ${c.budget}`, c.spend && `spend ${c.spend}`, c.sales && `sales ${c.sales}`, c.roi && `ROI ${c.roi}`, c.orders && `orders ${c.orders}`].filter(Boolean).join(', ')}`).join('\n') : 'No campaign was shown.';
     const flags = s.flags.length ? `\nNeeds a look:\n${s.flags.map((f) => `- ${f.campaign}: ${f.flag} (${f.detail})`).join('\n')}` : '\nNo campaign flagged.';
-    return `Flipkart ads, read ${istNow(l.at).toISOString().slice(0, 16).replace('T', ' ')} IST from Campaign Manager (read only)${s.period ? `, period ${s.period}` : ''}.\n${camps}${flags}${s.notes ? `\nNote: ${s.notes}` : ''}\nBudget, bid or pause changes need the client's approval.`;
+    return `Flipkart ads, read ${istNow(l.at).toISOString().slice(0, 16).replace('T', ' ')} IST from Campaign Manager (read only)${s.period ? `, period ${s.period}` : ''}.${s.wallet ? ` Ads wallet balance ${s.wallet}.` : ''}\n${camps}${flags}${s.notes ? `\nNote: ${s.notes}` : ''}\nBudget, bid or pause changes need the client's approval.`;
   }
 
   private async tick(now = new Date()) {
-    if (this.busy || !this.bot.configured || istNow(now).getUTCHours() !== HOUR_IST) return;
-    const day = istDay(now);
+    if (this.busy || !this.bot.configured || !quietHour(now)) return;
     const orgs = await this.db.organization.findMany({ where: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } }, marketplaceAccounts: { some: { marketplace: 'FLIPKART' } } }, select: { id: true } });
     this.busy = true;
     try {
       for (const o of orgs) {
         if (!(await this.included(o.id))) continue;
-        const tries = await this.db.portalRun.findMany({ where: { organizationId: o.id, kind: ADS_KIND, input: { path: ['day'], equals: day } }, select: { status: true } });
-        if (tries.some((t) => t.status === 'DONE') || tries.length >= 2) continue;
+        if (!checkDue(now, await this.db.portalRun.findMany({ where: { organizationId: o.id, kind: ADS_KIND }, orderBy: { createdAt: 'desc' }, take: 6, select: { status: true, createdAt: true } }))) continue;
         await this.run(o.id, 'daily').catch((e) => this.log.warn(`ads check ${o.id}: ${(e as Error).message}`));
       }
     } finally { this.busy = false; }
@@ -130,16 +138,15 @@ export class AdsHealthService implements OnModuleInit {
     this.running.add(orgId);
     const day = istDay();
     try {
-      const page = await this.pages.view(orgId, { page: 'ads_campaigns' });
-      if (!page.startsWith('Opened ')) {
-        await this.db.portalRun.create({ data: { organizationId: orgId, kind: ADS_KIND, status: 'FAILED', error: page.slice(0, 400), input: { day, by } } });
-        return page;
-      }
-      const read = await this.extract(orgId, page);
+      const page = await this.campaignPage(orgId), top = adsTop(page);
+      if (top.count === null) throw new Error('Campaign Manager did not show its campaigns');
+      const read = top.count ? await this.extract(orgId, page) : { campaigns: [], notes: '' };
+      if (top.count && !read.campaigns.length) throw new Error(`Flipkart shows ${top.count} campaigns but none could be read`);
+      if (top.count > read.campaigns.length) read.notes = `Flipkart shows ${top.count} campaigns; ${read.campaigns.length} are listed here.`;
       const flags = adsFlags(read.campaigns);
       const prev = await this.latest(orgId);
       const before = new Set((prev?.snap.flags ?? []).map(fkey));
-      const snap: AdsSnapshot = { day, ...read, flags, newFlags: prev ? flags.filter((f) => !before.has(fkey(f))) : flags };
+      const snap: AdsSnapshot = { day, ...read, period: top.period, wallet: top.wallet, spend: top.spend, revenue: top.revenue, flags, newFlags: prev ? flags.filter((f) => !before.has(fkey(f))) : flags };
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: ADS_KIND, status: 'DONE', input: { ...snap, by } as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'ads_check.read', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { by, campaigns: snap.campaigns.length, flags: flags.length } }).catch(() => undefined);
       if (snap.newFlags?.length) {
@@ -153,14 +160,30 @@ export class AdsHealthService implements OnModuleInit {
     } finally { this.running.delete(orgId); }
   }
 
-  private async extract(orgId: string, text: string): Promise<Pick<AdsSnapshot, 'period' | 'campaigns' | 'notes'>> {
+  /** Campaign Manager for the last 30 days: the page opens on 7 days, where a campaign that stopped last week is not seen. */
+  private campaignPage(orgId: string): Promise<string> {
+    return this.pages.use(orgId, 'ads_campaigns', async (page, url) => {
+      const text = async () => (await page.locator('body').innerText({ timeout: 15_000 }).catch(() => '')).replace(/[ \t]+/g, ' ').replace(/\n\s*\n/g, '\n').trim();
+      const ready = async () => { let t = ''; for (let i = 0; i < 30; i++) { t = await text(); if (adsTop(t).count !== null) return t; await page.waitForTimeout(1000); } return t; };
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      await ready();
+      await this.bot.dismissPopups(page);
+      const before = adsTop(await text()).period;
+      await page.getByText('Last 30 days', { exact: true }).first().click({ timeout: 5000 }).catch(() => undefined);
+      for (let i = 0; i < 10 && adsTop(await text()).period === before; i++) await page.waitForTimeout(1000);
+      await page.waitForTimeout(4000); // the rows come after the dates
+      return (await ready()).slice(0, 25_000);
+    });
+  }
+
+  private async extract(orgId: string, text: string): Promise<Pick<AdsSnapshot, 'campaigns' | 'notes'>> {
     const system = [
       'You read the visible text of the Flipkart Seller Hub Ads → Campaign Manager page of one seller.',
       'Return ONLY JSON: {"period": string, "campaigns": [{"name": string, "status": string, "budget": string, "spend": string, "sales": string, "roi": string, "views": string, "clicks": string, "orders": string}], "notes": string}.',
       'period = the date range the page shows, else "". One entry per campaign row. Copy every value exactly as the page shows it (with ₹ and units); "" when the page does not show that column. Never compute or invent a number.',
       'notes = one short line on what could not be seen (e.g. only some campaigns visible, page asked to log in); "" if nothing. At most 60 campaigns.',
     ].join('\n');
-    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 4000, system, messages: [{ role: 'user', content: text }] });
+    const res = await new Anthropic().messages.create({ model: AGENT_MODEL, max_tokens: 10000, system, messages: [{ role: 'user', content: text }] });
     const out = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('').trim();
     const cost = res.usage.input_tokens * PRICE.input + res.usage.output_tokens * PRICE.output;
     await this.db.agentRun.create({ data: { organizationId: orgId, status: 'DONE', model: AGENT_MODEL, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens, costMicroUsd: Math.round(cost), note: 'ads check', finishedAt: new Date(), trace: { kind: 'ads_check', answer: out.slice(0, 1500) } } }).catch(() => undefined);
@@ -168,7 +191,7 @@ export class AdsHealthService implements OnModuleInit {
     try { j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { throw new Error(`could not read the page's answer (${out.length} chars)`); }
     const s = (v: unknown, max = 60) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
     const campaigns = (Array.isArray(j.campaigns) ? j.campaigns : []).slice(0, 60).map((c) => ({ name: s(c.name, 120), status: s(c.status), budget: s(c.budget), spend: s(c.spend), sales: s(c.sales), roi: s(c.roi), views: s(c.views), clicks: s(c.clicks), orders: s(c.orders) })).filter((c) => c.name);
-    return { period: s(j.period, 80), campaigns, notes: s(j.notes, 300) };
+    return { campaigns, notes: s(j.notes, 300) };
   }
 }
 

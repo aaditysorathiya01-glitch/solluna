@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { Page } from 'playwright-core';
 import { PrismaService } from '../common/prisma.service';
 import { ManagerAgentService } from '../chat/manager-agent.service';
 import { PortalBotService, isBlocked } from './portal-bot.service';
@@ -15,6 +16,17 @@ export class FlipkartPageViewService implements OnModuleInit {
 
   onModuleInit() {
     this.agent.ownerActions.set('view_flipkart_page', (orgId, input) => this.view(orgId, input as { page?: string }));
+  }
+
+  /** Signs in and hands the page to `read`, which opens the address itself (so it can listen first). Read only, like view(). */
+  async use<T>(orgId: string, key: string, read: (page: Page, url: string) => Promise<T>): Promise<T> {
+    const p = FLIPKART_PAGES.find((x) => x.key === key);
+    if (!p?.open || isBlocked(p.url)) throw new Error('This page is never opened by the bot.');
+    const opened = await this.bot.openPage('ops-flipkart', orgId, 'PAGE_READ');
+    try {
+      await this.bot.flipkartLogin(opened.holder.page, orgId);
+      return await read(opened.holder.page, p.url);
+    } finally { await opened.close(); }
   }
 
   async view(orgId: string, input: { page?: string }): Promise<string> {
