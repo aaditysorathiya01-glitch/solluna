@@ -505,6 +505,7 @@ export class FlipkartTicketService implements OnModuleInit {
   private async postReply(orgId: string, id: string, ticketId: string, message: string, files: { name: string; mimeType: string; buffer: Buffer }[]): Promise<boolean> {
     const opened = await this.bot.openPage('ops-flipkart', orgId, 'TICKETS');
     const page = () => opened.holder.page;
+    let pressed = false;
     const shots: { step: string; png: string }[] = [];
     const snap = async (step: string) => { const png = await page().screenshot({ type: 'png', fullPage: true }).catch(() => null); if (png) shots.push({ step, png: png.toString('base64') }); };
     try {
@@ -553,6 +554,7 @@ export class FlipkartTicketService implements OnModuleInit {
       }
       await submit.scrollIntoViewIfNeeded().catch(() => undefined);
       if (await submit.isDisabled().catch(() => false)) throw new Error('The reply Submit button is disabled');
+      pressed = true;
       await submit.click({ timeout: 15_000 });
       await page().waitForTimeout(4000);
       const ok = page().locator('[role="dialog"] button:visible, .modal button:visible').filter({ hasText: /^\s*(ok|okay|yes|confirm|submit|continue)\s*$/i }).first();
@@ -583,7 +585,7 @@ export class FlipkartTicketService implements OnModuleInit {
       const msg = (e as Error).message.split('\n')[0].slice(0, 400);
       await snap('Stopped here');
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'FAILED', error: msg, input: { ticketId }, shots: shots as unknown as Prisma.InputJsonValue } });
-      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Reply on Flipkart ticket ${ticketId} was not sent: ${msg}. Nothing was submitted.` } });
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: pressed ? `Submit was pressed on Flipkart ticket ${ticketId}, but it is not confirmed: ${msg}. Please look at the ticket on Flipkart before anything is sent again.` : `Reply on Flipkart ticket ${ticketId} was not sent: ${msg}. Nothing was submitted.` } });
       return false;
     } finally { await opened.close(); }
   }
