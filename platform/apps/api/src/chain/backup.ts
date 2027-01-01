@@ -85,7 +85,8 @@ export async function restore(r2: R2, name: string, c: Client) {
     }
     await put();
   });
-  const bad = differences(await fingerprint(c), m.tables);
+  // The usage meter does not exist in a backup of a version before 27 Dec 2026.
+  const bad = differences(await fingerprint(c), m.tables).filter((t) => t !== '_db_meter' || t in m.tables);
   if (bad.length) throw new Error(`restored, but these tables differ: ${bad.join(', ')}`);
   await attachFks(c);
   return m;

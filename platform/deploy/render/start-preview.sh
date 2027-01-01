@@ -7,6 +7,8 @@ WEB_PORT="${PORT:-3000}"
 # Database chain (owner, 27 Dec 2026; docs/plans/DATABASE_SAFETY_PLAN.md): NEON_DATABASE_URL first, then
 # SUPABASE_DATABASE_URL, then AIVEN_DATABASE_URL. The start step finds the main one (never an empty or outdated one).
 if [ -n "${NEON_DATABASE_URL:-}${SUPABASE_DATABASE_URL:-}${AIVEN_DATABASE_URL:-}" ]; then
+  # A full backup before this version touches anything (BACKUP_DATABASE_URL + BACKUP_NAME, once per name).
+  node --max-old-space-size=200 apps/api/dist/apps/api/src/chain/first-backup.js
   DB_ENV_FILE="$(mktemp)"; export DB_ENV_FILE
   PLATFORM_DIR="$PWD" node --max-old-space-size=200 apps/api/dist/apps/api/src/chain/start.js
   # shellcheck disable=SC1090
@@ -14,6 +16,7 @@ if [ -n "${NEON_DATABASE_URL:-}${SUPABASE_DATABASE_URL:-}${AIVEN_DATABASE_URL:-}
 fi
 node node_modules/prisma/build/index.js migrate deploy --schema apps/api/prisma/schema.prisma
 node apps/api/prisma/bot-admin.mjs || true # preview automation login (owner, 8 Dec 2026)
+node apps/api/prisma/close-test-logins.mjs || true # go-live, only with CLOSE_TEST_LOGINS=1
 # 512 MB instance: cap each Node heap so the two servers fit together.
 # Fewer malloc arenas and small young generations keep the resident memory down (measured 29 Dec 2026).
 export MALLOC_ARENA_MAX=2

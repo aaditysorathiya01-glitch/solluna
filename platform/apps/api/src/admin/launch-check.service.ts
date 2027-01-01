@@ -21,8 +21,8 @@ export class LaunchCheckService {
     const bot = process.env.BOT_ADMIN_EMAIL?.toLowerCase();
     const [chain, keys, demo, automation, webhook, paid, labelsOn, labelRuns, stockRuns, tracked] = await Promise.all([
       this.chain.status(), this.rzp.keysWork(),
-      this.db.user.count({ where: { isActive: true, email: { endsWith: '@demo.solluna.co.in' } } }),
-      bot ? this.db.user.count({ where: { email: bot, isActive: true } }) : 0,
+      this.db.user.count({ where: { isActive: true, passwordHash: { not: 'closed' }, email: { endsWith: '@demo.solluna.co.in' } } }),
+      bot ? this.db.user.count({ where: { email: bot, isActive: true, passwordHash: { not: 'closed' } } }) : 0,
       this.db.auditLog.findFirst({ where: { action: 'payment.webhook_ok' }, select: { id: true } }),
       this.db.invoice.count({ where: { paymentId: { not: null } } }),
       this.db.labelAutoSetting.findMany({ where: { enabled: true }, select: { organizationId: true } }),
