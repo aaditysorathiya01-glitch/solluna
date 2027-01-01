@@ -86,8 +86,8 @@ Lagataar 3 din: (1) site bina ruke, (2) daily labels poore, (3) stock aur return
 
 ## 11. Domain: solluna.co.in (Aaditya, 1 Jan 2027: final)
 **Platform solluna.co.in pe hi chalega. Games ki website offline hogi, delete nahi.** (29 Dec wala `games.solluna.co.in` ka sujhav radd.)
-1. Backup aur naya version pehle, app.solluna.co.in pe (Claude).
-2. Render mein `solluna.co.in` jodna (Claude).
+1. Backup aur naya version pehle, app.solluna.co.in pe (Claude). **Ho gaya, 1 Jan.**
+2. Render mein `solluna.co.in` jodna (Claude). **Ho gaya, 1 Jan.**
 3. Cloudflare DNS mein `@` aur `www` ke website records badalna (Aaditya; `OWNER_STEPS.md`). **MX aur TXT ko haath nahi.**
 4. Certificate bante hi `APP_URL` = https://solluna.co.in, naya build, sign-in aur emails ke links ki jaanch (Claude). app.solluna.co.in khud wahan bhej dega; `/api` dono pe chalta hai.
 5. GitHub Pages "Unpublish" (Aaditya: Claude ke paas us setting ki access nahi). DNS badalne ke **baad**, pehle nahi.

@@ -11,6 +11,8 @@ Read this first, then `CLAUDE.md` (all owner rules; it wins over this file), `do
 
 Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, and never deploy a commit of the other chat without checking what it carries.
 
+**Live since 1 Jan 2027, about 1:25 PM IST: `36a3259`** (owner's yes). Test settings removed from Render; 7 demo / automation logins closed (`passwordHash = 'closed'`, nothing deleted). Backup before it: `before-2-0-2027-01-01`, 71 tables, 4,962 rows, 128 MB encrypted with DATA_ENCRYPTION_KEY, in the free Render Postgres `solluna-backup` (**expires 31 Jan 2027**; no outside access). Restore: `chain/restore.ts` with `BACKUP_DATABASE_URL` and `RESTORE_DATABASE_URL`, run inside Render. Still to see on real Flipkart: 4 PM / 9 PM checks, labels and the 1 PM stock catch-up of 2 Jan. solluna.co.in and www are added in Render and wait for the owner's DNS change; then `APP_URL` = https://solluna.co.in and a new build.
+
 ## 2. State on 25 Dec 2026, about 10:45 AM IST
 - **Live:** commit `6dce812` on https://solluna-preview.onrender.com (Render service `srv-dbmpd8mi0phs73cgfkog`, `solluna-preview`).
 - **Pushed, not deployed:** `cd44ff8` (ad plan from a budget, minimum ₹300 a day) and `4501cba` (ads learning bot). They belong to the daily chat, which reported a bug (the bot hangs when the browser does not open) and has the fix outside GitHub. A deploy of the branch head carries both: agree with that chat's state first.

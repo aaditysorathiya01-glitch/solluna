@@ -31,7 +31,7 @@ Keys aur passwords **sirf Render mein** daalein, chat mein kabhi nahi. Button ke
     - `R2_BUCKET`: `solluna-backup`
 17. Mujhe likhein: **"values daal di"**. Main khaali waqt mein server dobara chalakar copy check karunga.
 
-## E. Domain solluna.co.in (sirf jab Claude bole "ab DNS badlo")
+## E. Domain solluna.co.in (1 Jan, 1:30 PM se kar sakte hain)
 18. dash.cloudflare.com → **solluna.co.in** → **DNS** → **Records**.
 19. Poore page ka screenshot rakhein.
 20. Naam `@` ya `solluna.co.in` wale **A** aur **AAAA** records hi delete karein (GitHub ke: 185.199.108.153 se 185.199.111.153, aur 2606:50c0 se shuru hone wale).
