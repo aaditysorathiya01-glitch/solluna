@@ -168,9 +168,11 @@ export class FlipkartStockFileService implements OnModuleInit {
     }
     await input.first().waitFor({ state: 'attached', timeout: 15_000 }).catch(async () => { throw new Error(`no place to choose the file; seen: ${await seen()}`); });
     if (await input.count() > 1) throw new Error(`more than one place to choose a file; seen: ${await seen()}`);
-    const sent: string[] = [];
+    const sent: string[] = [], other = new Set<string>();
+    let pressedAny = false;
     const note = (r: { url(): string; status(): number; request(): { method(): string; url(): string }; text(): Promise<string> }) => {
-      if (r.request().method() === 'GET' || !/upload|bulk|file|listing/i.test(r.url()) || /listingsDataForStates|listingsStockCount/.test(r.url())) return;
+      if (r.request().method() === 'GET') return;
+      if (!/upload|bulk|file|listing/i.test(r.url()) || /listingsDataForStates|listingsStockCount/.test(r.url())) { other.add(new URL(r.url()).pathname.slice(0, 60)); return; }
       const at = `${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`;
       sent.push(at); void r.text().then((t) => this.log.log(`upload answer: ${at} ${t.replace(/\s+/g, ' ').slice(0, 300)}`)).catch(() => undefined);
     };
@@ -182,19 +184,24 @@ export class FlipkartStockFileService implements OnModuleInit {
     this.log.log(`file chosen: ${await seen()}`);
     if (!sent.length) {
       // The button of the box the file was chosen in, never the page's own Upload menu.
-      const pressed = await input.first().evaluate((el) => {
+      // Flipkart (1 Jan 2027): the file becomes a "Draft" in the Uploads menu, the file input goes away, and the button is [data-testid="Upload"].
+      const own = page.locator('[data-testid="menu-items-upload-menu-btn"] button[data-testid="Upload"], button[data-testid="Upload"]').first();
+      let pressed = '';
+      if (await own.count()) { pressed = 'Upload'; await own.click({ timeout: 8000 }).catch(() => own.evaluate((e) => (e as HTMLElement).click(), undefined, { timeout: 5000 })); } else pressed = await input.first().evaluate((el) => {
         for (let box = el.parentElement; box && box !== document.body; box = box.parentElement) {
           const b = Array.from(box.querySelectorAll('button')).find((x) => /^(upload( listings?)?( file)?|submit|proceed|confirm)$/i.test((x.textContent ?? '').replace(/\s+/g, ' ').trim()) && !x.disabled && !x.closest('[data-testid^="trigger-menu"]'));
           if (b) { b.click(); return (b.textContent ?? '').trim(); }
         }
         return '';
-      }).catch(() => '');
+      }, undefined, { timeout: 5000 }).catch(() => '');
+      pressedAny = Boolean(pressed);
       this.log.log(`pressed "${pressed}"`);
       for (let i = 0; i < 60 && !sent.length; i++) await page.waitForTimeout(500);
     }
     await page.waitForTimeout(5000);
     page.off('response', note);
-    this.log.log(`after upload: ${sent.join(', ') || 'no request seen'}; page: ${(await page.evaluate(() => Array.from(document.querySelectorAll('[role="dialog"], [data-testid*="drawer"], [class*="oast"], [class*="nackbar"]')).map((e) => (e as HTMLElement).innerText).join(' / ')).catch(() => '')).replace(/\s+/g, ' ').slice(0, 500)}`);
+    this.log.log(`after upload: ${sent.join(', ') || `no request seen (others: ${[...other].slice(0, 15).join(', ')})`}; page: ${(await page.evaluate(() => Array.from(document.querySelectorAll('[role="dialog"], [data-testid*="drawer"], [class*="oast"], [class*="nackbar"]')).map((e) => (e as HTMLElement).innerText).join(' / ')).catch(() => '')).replace(/\s+/g, ' ').slice(0, 500)}`);
+    if (!sent.length && pressedAny) return; // pressed, answer not recognised: Flipkart's counts decide
     if (!sent.length) throw new Error('the file was chosen, but Flipkart did not take it');
     const bad = sent.filter((s) => !/ 2\d\d$/.test(s));
     if (bad.length === sent.length) throw new Error(`Flipkart refused the file (${bad.join(', ')})`);
