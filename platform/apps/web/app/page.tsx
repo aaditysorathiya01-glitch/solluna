@@ -3,8 +3,14 @@ import { SiteFooter, SiteHeader } from '@/components/Site';
 import { SECTIONS, SECTION_LABEL, inr } from '@/lib/api';
 import { getPlans, type Plan, type PlanFeature } from '@/lib/plans';
 import { FAQS } from '@/lib/faq';
+import { SITE_URL } from '@/lib/site';
 
 export const dynamic = 'force-dynamic';
+
+const ABOUT = { '@context': 'https://schema.org', '@graph': [
+  { '@type': 'WebSite', '@id': `${SITE_URL}/#website`, name: 'SOLLUNA', url: `${SITE_URL}/`, inLanguage: 'en-IN' },
+  { '@type': 'Organization', '@id': `${SITE_URL}/#organization`, name: 'SOLLUNA', url: `${SITE_URL}/`, logo: `${SITE_URL}/brand/icon-512.png`, description: 'Amazon and Flipkart seller account management for Indian sellers.', areaServed: 'IN' },
+] };
 
 function cell(f: PlanFeature | undefined) {
   if (!f || !f.enabled) return <span className="text-ink/25">—</span>;
@@ -43,6 +49,8 @@ export default async function Home() {
 
   return (
     <main>
+      {/* Tells Google the site's name and who runs it. */}
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ABOUT) }} />
       <header className="bg-ink">
         <SiteHeader dark />
         <section className="mx-auto max-w-6xl px-4 pb-20 pt-12 sm:px-6 sm:pt-20">

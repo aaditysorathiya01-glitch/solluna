@@ -8,8 +8,9 @@ export default {
   // Once APP_URL is https://solluna.co.in (read at build time), pages on app.solluna.co.in move there, so nobody signs in
   // twice. /api stays on both: the ops mailbox and Razorpay post to it.
   async redirects() {
-    if ((process.env.APP_URL ?? '').replace(/\/$/, '') !== 'https://solluna.co.in') return [];
-    return [{ source: '/:path((?!api/|_next/).*)', has: [{ type: 'host', value: 'app.solluna.co.in' }], destination: 'https://solluna.co.in/:path', permanent: false }];
+    const old = { source: '/index.html', destination: '/', permanent: true }; // the former website's address in Google
+    if ((process.env.APP_URL ?? '').replace(/\/$/, '') !== 'https://solluna.co.in') return [old];
+    return [old, { source: '/:path((?!api/|_next/).*)', has: [{ type: 'host', value: 'app.solluna.co.in' }], destination: 'https://solluna.co.in/:path', permanent: false }];
   },
   async headers() {
     return [{

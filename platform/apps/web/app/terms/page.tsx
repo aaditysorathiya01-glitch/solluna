@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CONTACT, H2, PageShell, Prose } from '@/components/Site';
 
-export const metadata: Metadata = { title: 'Terms & Conditions — SOLLUNA' };
+export const metadata: Metadata = { title: 'Terms & Conditions — SOLLUNA', description: 'Terms of SOLLUNA Amazon and Flipkart marketplace management: plans, approvals, marketplace access, payments and cancellation.' };
 
 const PLAN_TERMS = [
   'All plans cover Amazon and Flipkart only.',

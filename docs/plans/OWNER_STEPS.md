@@ -41,12 +41,26 @@ Keys aur passwords **sirf Render mein** daalein, chat mein kabhi nahi. Button ke
 24. Mujhe likhein: **"DNS badal diya"**. Main certificate aur site check karunga.
 25. Jab main bolun: github.com → repo **solluna** → **Settings** → **Pages** → teen dot → **Unpublish site**. Isse games ki website offline hogi. Repo ya branch delete na karein; games ka saara data wahin hai.
 
+**18-24 ho gaye (1 Jan, DNS aur certificate jaanche).**
+
+## E2. Google mein nayi site (apne Google login se)
+1. search.google.com/search-console kholein. solluna.co.in pehle se dikhe to step 7 par jaayein.
+2. **Add property** → **Domain** → `solluna.co.in` likhein → **Continue**.
+3. Google jo TXT value dikhaye (`google-site-verification=...`) use copy karein.
+4. Cloudflare → solluna.co.in → DNS → **Add record**: Type **TXT**, Name `@`, Content wahi value → Save.
+5. Ye **naya** record hai. Purane TXT aur MX ko haath na lagayein. Verify hone ke baad bhi ise delete na karein.
+6. Search Console mein **Verify** dabayein. Na ho to 10 minute baad phir.
+7. Left mein **Sitemaps** → `https://solluna.co.in/sitemap.xml` → **Submit**.
+8. Upar search box mein `https://solluna.co.in/` → Enter → **Request indexing**.
+9. Wahi `https://solluna.co.in/services` ke liye.
+10. **Removals** tool use na karein: games wali site ka address wahi hai, nayi site bhi Google se hat jayegi.
+
 ## F. Baaki
 26. Neon → **Billing** → agle billing period ki tareekh mujhe likhein.
 27. razorpay.com pe account banayein, business type **Proprietorship**.
 28. KYC documents daalein, website `https://solluna.co.in` likhein. Terms aap khud padhkar accept karein.
 29. **Test Mode** → **API Keys** → Generate → Render mein `RAZORPAY_KEY_ID` aur `RAZORPAY_KEY_SECRET`.
-30. **Webhooks** → Add: address `https://app.solluna.co.in/api/billing/webhook/razorpay`; events `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`. Secret khud banayein, wahi Render mein `RAZORPAY_WEBHOOK_SECRET`.
+30. **Webhooks** → Add: address `https://solluna.co.in/api/billing/webhook/razorpay`; events `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`. Secret khud banayein, wahi Render mein `RAZORPAY_WEBHOOK_SECRET`.
 31. KYC pass hone pe live keys daalein aur Live Mode mein webhook dobara banayein.
 
 ## G. Chhote sawaal (kuch nahi rukta)

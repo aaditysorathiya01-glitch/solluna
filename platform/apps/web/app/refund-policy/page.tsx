@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { CONTACT, H2, PageShell, Prose } from '@/components/Site';
 
-export const metadata: Metadata = { title: 'Refund & Cancellation Policy — SOLLUNA' };
+export const metadata: Metadata = { title: 'Refund & Cancellation Policy — SOLLUNA', description: 'How to cancel a SOLLUNA plan, and when a payment is refunded.' };
 
 export default function Refund() {
   return (

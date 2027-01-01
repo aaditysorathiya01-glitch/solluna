@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { CONTACT, H2, PageShell, Prose } from '@/components/Site';
 
-export const metadata: Metadata = { title: 'Privacy Policy — SOLLUNA' };
+export const metadata: Metadata = { title: 'Privacy Policy — SOLLUNA', description: 'How SOLLUNA collects, uses and protects the business and marketplace data of its clients.' };
 
 export default function Privacy() {
   return (
