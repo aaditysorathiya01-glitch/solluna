@@ -136,6 +136,7 @@ export class FlipkartOffersService implements OnModuleInit {
       return snap;
     } catch (e) {
       const error = (e as Error).message.split('\n')[0].slice(0, 400);
+      this.log.warn(`offers check ${orgId}: ${error}`);
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: OFFERS_KIND, status: 'FAILED', error, input: { day, by } } }).catch(() => undefined);
       return `Offers check failed: ${error}`;
     } finally { this.running.delete(orgId); }

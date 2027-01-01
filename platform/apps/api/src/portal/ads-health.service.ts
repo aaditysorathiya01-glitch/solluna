@@ -146,6 +146,7 @@ export class AdsHealthService implements OnModuleInit {
       const flags = adsFlags(read.campaigns);
       const prev = await this.latest(orgId);
       const before = new Set((prev?.snap.flags ?? []).map(fkey));
+      this.log.log(`ads check: ${top.count} campaigns, ${top.period}, ${flags.length} flagged`);
       const snap: AdsSnapshot = { day, ...read, period: top.period, wallet: top.wallet, spend: top.spend, revenue: top.revenue, flags, newFlags: prev ? flags.filter((f) => !before.has(fkey(f))) : flags };
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: ADS_KIND, status: 'DONE', input: { ...snap, by } as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'ads_check.read', entity: 'Organization', entityId: orgId, organizationId: orgId, after: { by, campaigns: snap.campaigns.length, flags: flags.length } }).catch(() => undefined);
@@ -155,6 +156,7 @@ export class AdsHealthService implements OnModuleInit {
       return snap;
     } catch (e) {
       const error = (e as Error).message.split('\n')[0].slice(0, 400);
+      this.log.warn(`ads check ${orgId}: ${error}`);
       await this.db.portalRun.create({ data: { organizationId: orgId, kind: ADS_KIND, status: 'FAILED', error, input: { day, by } } }).catch(() => undefined);
       return `Ads check failed: ${error}`;
     } finally { this.running.delete(orgId); }

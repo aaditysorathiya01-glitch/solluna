@@ -11,7 +11,7 @@ Read this first, then `CLAUDE.md` (all owner rules; it wins over this file), `do
 
 Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, and never deploy a commit of the other chat without checking what it carries.
 
-**Live now: `56017b7`** (1 Jan 2027, 6:15 PM IST; listing file stock update, bulk stock on the dashboard, official domain, search engine pages, manager chat repaired: 23 strict tools made Claude refuse every message from about 1:25 to 6:15 PM). **Version 2.0 live since 1 Jan 2027, about 1:25 PM IST: `36a3259`** (owner's yes). Test settings removed from Render; 7 demo / automation logins closed (`passwordHash = 'closed'`, nothing deleted). Backup before it: `before-2-0-2027-01-01`, 71 tables, 4,962 rows, 128 MB encrypted with DATA_ENCRYPTION_KEY, in the free Render Postgres `solluna-backup` (**expires 31 Jan 2027**; no outside access). Restore: `chain/restore.ts` with `BACKUP_DATABASE_URL` and `RESTORE_DATABASE_URL`, run inside Render. Still to see on real Flipkart: 4 PM / 9 PM checks, labels and the 1 PM stock catch-up of 2 Jan. solluna.co.in is the official address since 1 Jan 2027, 6:15 PM IST (`APP_URL`, certificate, www and app redirect; `/api` stays on app.solluna.co.in for the ops mailbox).
+**Live now: `68fcc85`** (1 Jan 2027, 6:38 PM IST; listing file stock update, bulk stock on the dashboard, official domain, search engine pages, manager chat repaired: 23 strict tools made Claude refuse every message from about 1:25 to 6:15 PM). **Version 2.0 live since 1 Jan 2027, about 1:25 PM IST: `36a3259`** (owner's yes). Test settings removed from Render; 7 demo / automation logins closed (`passwordHash = 'closed'`, nothing deleted). Backup before it: `before-2-0-2027-01-01`, 71 tables, 4,962 rows, 128 MB encrypted with DATA_ENCRYPTION_KEY, in the free Render Postgres `solluna-backup` (**expires 31 Jan 2027**; no outside access). Restore: `chain/restore.ts` with `BACKUP_DATABASE_URL` and `RESTORE_DATABASE_URL`, run inside Render. Still to see on real Flipkart: 4 PM / 9 PM checks, labels and the 1 PM stock catch-up of 2 Jan. solluna.co.in is the official address since 1 Jan 2027, 6:15 PM IST (`APP_URL`, certificate, www and app redirect; `/api` stays on app.solluna.co.in for the ops mailbox).
 
 ## 2. State on 25 Dec 2026, about 10:45 AM IST
 - **Live:** commit `6dce812` on https://solluna-preview.onrender.com (Render service `srv-dbmpd8mi0phs73cgfkog`, `solluna-preview`).
@@ -70,7 +70,7 @@ Owner decisions open in the daily chat: ROI cut-off, approval rule for launching
 | SOLLUNA daily manager improvement | 7:47 AM daily | daily chat (being moved by that chat) |
 | Ads learning bot follow-up | once, 25 Dec 2:30 PM | daily chat |
 | SOLLUNA daily 10 AM report to owner | 10:00 AM daily | moved to the main chat on 25 Dec (it failed every day in the old one) |
-Inside the platform (no routine needed): 8 AM profile check · 10 AM + 6 PM tickets, QC, SPF · client's label time (11:00) and 30 min later · 1 / 4 / 9 PM stock · 7 PM listing health · 8 PM ads check · 5th CA files and 10 PM temporary P&L · 20th final P&L.
+Inside the platform (no routine needed): 8 AM profile check · 10 AM + 6 PM tickets, QC, SPF · client's label time (11:00) and 30 min later · 1 / 4 / 9 PM stock · 7 PM listing health · 8 PM ads and offers check (a missed one is made up later: `portal/daily-check.ts`) · 5th CA files and 10 PM temporary P&L · 20th final P&L.
 Routines named ROCD, Affiliate, Story or Link page are other projects: never touch them.
 
 ## 7. Owner's standing instructions (besides CLAUDE.md)
