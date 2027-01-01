@@ -161,6 +161,12 @@ export class FlipkartStockZeroService implements OnModuleInit {
     const info = `Stock check: ${list.length === 1 ? 'this item is' : 'these items are'} almost finished but still on sale on Flipkart: ${list.slice(0, 10).map((i) => `${i.item} (${i.balance} left, ${i.balance <= 0 ? 'finished' : i.days < 1 ? 'less than a day' : `about ${i.days} day${i.days === 1 ? '' : 's'}`}, on sale in ${i.fkSkus} SKU${i.fkSkus === 1 ? '' : 's'})`).join('; ')}${list.length > 10 ? `; and ${list.length - 10} more on the Dashboard` : ''}. Tell the client in one short message, items as a list. An order that cannot be sent gets cancelled and hurts the account. If no new stock is coming they can reply e.g. "${list[0].item} 0 kar do", or use the button on the Dashboard. Do NOT set anything to 0 now: the client has not asked.`;
     for (const l of this.pipelines.clientTurnListeners) await l(orgId, info).catch(() => undefined);
   }
+  /**
+   * Set by the listing file bot. Filling goes through the file (1 Jan 2027): on a SKU at 0 Flipkart's own stock box did not open and
+   * every fill from the dashboard stopped after three SKUs. So does a 0 asked for while a file is on its way, or the file would undo it.
+   */
+  withFile?: (orgId: string, item: string, units: number, opts: { onlyEmpty: boolean; from: From; by: string | null }) => Promise<string>;
+
   async savedItems(orgId: string) {
     return new Map((await this.db.skuItem.findMany({ where: { organizationId: orgId }, select: { sku: true, item: true, packQty: true } })).map((r) => [r.sku, { item: r.item, packQty: r.packQty }]));
   }
@@ -195,6 +201,11 @@ export class FlipkartStockZeroService implements OnModuleInit {
     }
     // Set to 0 on purpose: the dashboard does not ask to fill it again until new stock comes.
     if (row && !dry) await this.db.stockItem.update({ where: { id: row.id }, data: { keepZeroBalance: input.fill ? null : row.balance } });
+    if (this.withFile && !dry && (input.fill || (await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_STOCK_FILE', status: 'RUNNING' }, select: { id: true } })))) {
+      const said = await this.withFile(orgId, want, input.fill?.units ?? 0, { onlyEmpty: Boolean(input.fill?.onlyEmpty), from, by });
+      if (!said.startsWith('Started') || !input.fill) return said;
+      return `Started: the bot is updating the Flipkart stock of ${want} from ${input.fill.units} units${input.fill.onlyEmpty ? ' in hand; only SKUs at 0 are filled' : ', on every active SKU'}; a pack gets as many as those units can make. It is NOT done yet: the result is posted here when Flipkart shows it. Say only that it has started.`;
+    }
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: KIND, status: 'RUNNING', input: input as unknown as Prisma.InputJsonValue } });
     await this.audit.log({ action: input.fill ? 'stock_fill.requested' : 'stock_zero.requested', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { item: want, from, by, dry, ...(input.fill ? { units: input.fill.units, onlyEmpty: input.fill.onlyEmpty } : {}) } });
     void this.work(orgId);
@@ -214,6 +225,12 @@ export class FlipkartStockZeroService implements OnModuleInit {
       for (let n = 0; n < 20; n++) {
         const run = await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: KIND, status: 'RUNNING' }, orderBy: { createdAt: 'asc' }, select: { id: true, input: true } });
         if (!run) return;
+        const old = run.input as unknown as ZeroInput;
+        if (old.fill && !old.dry && this.withFile) { // started before fills went through the file
+          const said = await this.withFile(orgId, old.item, old.fill.units, { onlyEmpty: old.fill.onlyEmpty, from: old.from, by: old.by });
+          await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', error: `moved to the listing file: ${said}`.slice(0, 300) } });
+          continue;
+        }
         await this.once(orgId, run.id, run.input as unknown as ZeroInput);
       }
     } catch (e) { this.log.warn(`${orgId}: ${(e as Error).message}`); } finally { this.busy.delete(orgId); }
