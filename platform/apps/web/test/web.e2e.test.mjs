@@ -282,6 +282,45 @@ test('an Ads request (logged for the client) shows up as an update in Notificati
   await page.screenshot({ path: join(SHOTS, '2-notifications.png'), fullPage: true });
 });
 
+test('dashboard: several stock items are updated on Flipkart together, each with its own number', async () => {
+  const page = S.customer;
+  const at = new Date().toISOString(), sent = [];
+  const refill = [['SHINER 100ML', 60], ['500ML', 67], ['SPONGE', 85], ['POLISH', 406], ['GLUE', 7], ['TAPE', 19]].map(([item, balance], n) => ({ id: `r${n}`, item, balance, fkListed: 3, fkAt: at, busy: item === 'TAPE' }));
+  const sell = [{ id: 's0', item: 'EZY', balance: 2, days: 1, fkUnits: 988, fkSkus: 1, fkAt: at, busy: false }, { id: 's1', item: 'GEL', balance: 0, days: 0, fkUnits: 5, fkSkus: 1, fkAt: at, busy: false }];
+  await page.route('**/api/home*', async (r) => { const q = await r.fetch(); await r.fulfill({ response: q, json: { ...(await q.json()), refill, sell } }); });
+  await page.route('**/api/stock/flipkart-bulk', async (r) => { sent.push(r.request().postDataJSON()); await r.fulfill({ json: { ok: true } }); });
+  await page.click('nav[aria-label="Dashboard"] >> text=Dashboard');
+  const card = page.getByTestId('in-hand-but-zero');
+  await card.getByText('Select all 5 items').click();
+  await card.getByText('(5 selected)').waitFor();
+  assert.equal(await card.getByLabel('Stock on Flipkart for 500ML').inputValue(), '67', 'starts with the units in hand');
+  await card.getByLabel('Same stock for all selected').fill('50');
+  assert.equal(await card.getByLabel('Stock on Flipkart for GLUE').inputValue(), '7', 'never more than in hand');
+  await card.getByLabel('Stock on Flipkart for 500ML').fill('900');
+  await card.getByText('A number from 0 to 67').waitFor();
+  assert.equal(await card.getByRole('button', { name: 'Update 5 on Flipkart' }).isDisabled(), true);
+  await card.getByLabel('Stock on Flipkart for 500ML').fill('20');
+  await card.getByLabel('Select POLISH').uncheck();
+  await page.screenshot({ path: join(SHOTS, '2b-bulk-stock.png'), fullPage: true });
+  await card.getByRole('button', { name: 'Update 4 on Flipkart' }).click();
+  assert.equal(sent.length, 0, 'asks first');
+  await card.getByRole('button', { name: 'Yes, update 4' }).click();
+  await card.getByText('to update them together').waitFor();
+  assert.deepEqual(sent, [{ items: [{ id: 'r0', units: 50 }, { id: 'r1', units: 20 }, { id: 'r2', units: 50 }, { id: 'r4', units: 7 }] }]);
+  const out = page.getByTestId('almost-out');
+  await out.getByText('Select all 2 items').click();
+  await out.getByRole('button', { name: 'Update 2 on Flipkart' }).click();
+  await out.getByText('All of them go to 0').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth) <= 0, 'no sideways scroll on a phone');
+  await page.screenshot({ path: join(SHOTS, '2c-bulk-stock-phone.png') });
+  await out.getByRole('button', { name: 'Yes, update 2' }).click();
+  await out.getByText('to update them together').waitFor();
+  assert.deepEqual(sent[1], { items: [{ id: 's0', units: 0 }, { id: 's1', units: 0 }] });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('staff executes the task in Ops with the skill procedure; client approves the budget', async () => {
   const admin = await adminToken();
   await apiCall('POST', '/admin/users/staff', admin, { name: 'Kabir Ads', email: 'kabir@solluna.test', password: 'Kabir-Passw0rd-1', staffRole: 'ADS_MANAGER' });

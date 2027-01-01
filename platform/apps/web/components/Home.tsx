@@ -127,11 +127,90 @@ function Line({ title, value, sub, go, tab }: { title: string; value: string; su
   return go ? <button className="block w-full px-5 py-3.5 text-left first:rounded-t-2xl last:rounded-b-2xl hover:bg-ivory" onClick={() => go(tab)}>{body}</button> : <div className="px-5 py-3.5">{body}</div>;
 }
 
+/** Several items at once (1 Jan 2027): tick them, choose the stock Flipkart should show, confirm once. Never more than is in hand. */
+function useBulk(items: { id: string; item: string; balance: number; busy: boolean }[], start: (i: { balance: number }) => number, reload: () => Promise<void>) {
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const [same, setSame] = useState('');
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const free = items.filter((i) => !i.busy), on = free.filter((i) => picked[i.id] !== undefined), hand = (i: { balance: number }) => Math.max(0, i.balance);
+  const wrong = (i: { id: string; balance: number }) => !/^\d+$/.test(picked[i.id] ?? '') || Number(picked[i.id]) > hand(i);
+  const change = (p: Record<string, string>) => { setPicked(p); setSure(false); setErr(null); };
+  return {
+    picked, on, free, same, sure, busy, err, hand, wrong, setSure,
+    bad: on.filter(wrong),
+    set: (id: string, v: string) => change({ ...picked, [id]: v }),
+    toggle: (i: { id: string; balance: number }) => { const p = { ...picked }; if (p[i.id] === undefined) p[i.id] = String(start(i)); else delete p[i.id]; change(p); },
+    toggleAll: () => change(on.length === free.length ? {} : Object.fromEntries(free.map((i) => [i.id, picked[i.id] ?? String(start(i))]))),
+    clear: () => { change({}); setSame(''); },
+    sameForAll: (v: string) => { setSame(v); if (/^\d+$/.test(v)) change({ ...picked, ...Object.fromEntries(on.map((i) => [i.id, String(Math.min(Number(v), hand(i)))])) }); },
+    send: async () => {
+      setBusy(true); setErr(null);
+      try { await api('/stock/flipkart-bulk', { method: 'POST', body: { items: on.map((i) => ({ id: i.id, units: Number(picked[i.id]) })) } }); setPicked({}); setSame(''); setSure(false); await reload(); } catch (e) { setErr(errText(e)); setSure(false); } finally { setBusy(false); }
+    },
+  };
+}
+type Bulk = ReturnType<typeof useBulk>;
+
+function BulkAll({ b, onAll }: { b: Bulk; onAll?: () => void }) {
+  if (b.free.length < 2) return null;
+  return (
+    <label className="flex cursor-pointer items-center gap-3 border-b border-ink/5 px-5 py-2.5 text-xs font-semibold text-ink-2">
+      <input type="checkbox" className="h-4 w-4 accent-ink" checked={b.on.length === b.free.length} disabled={b.busy} ref={(e) => { if (e) e.indeterminate = b.on.length > 0 && b.on.length < b.free.length; }} onChange={() => { onAll?.(); b.toggleAll(); }} />
+      Select all {b.free.length} items{b.on.length > 0 ? ` (${b.on.length} selected)` : ' to update them together'}
+    </label>
+  );
+}
+function BulkTick({ b, i }: { b: Bulk; i: { id: string; item: string; balance: number; busy: boolean } }) {
+  if (i.busy || b.free.length < 2) return null;
+  return <input type="checkbox" className="h-4 w-4 shrink-0 accent-ink" aria-label={`Select ${i.item}`} checked={b.picked[i.id] !== undefined} disabled={b.busy} onChange={() => b.toggle(i)} />;
+}
+function BulkUnits({ b, i }: { b: Bulk; i: { id: string; item: string; balance: number } }) {
+  const bad = b.wrong(i);
+  return (
+    <label className="text-xs text-ink-3">Stock on Flipkart
+      <input className={`input ml-2 inline-block w-24 py-1.5 text-right ${bad ? 'border-red-400' : ''}`} inputMode="numeric" aria-label={`Stock on Flipkart for ${i.item}`} aria-invalid={bad} disabled={b.busy} value={b.picked[i.id] ?? ''} onChange={(e) => b.set(i.id, e.target.value.trim())} />
+      {bad && <span className="mt-1 block text-red-700">A number from 0 to {b.hand(i)}</span>}
+    </label>
+  );
+}
+function BulkBar({ b }: { b: Bulk }) {
+  const n = b.on.length, zero = b.on.filter((i) => Number(b.picked[i.id]) === 0).length;
+  return (
+    <>
+      {n > 0 && (
+        <div className="sticky bottom-0 border-t border-ink/10 bg-ivory px-5 py-3 text-sm" data-testid="bulk-bar">
+          {b.sure ? (
+            <>
+              <p>Update {n} item{n === 1 ? '' : 's'} on Flipkart now?{n > zero ? ' Each single SKU gets the number you chose, multi packs as many as can be made from it.' : ''}{zero ? ` ${zero === n ? (n === 1 ? 'It goes' : 'All of them go') : `${zero} go${zero === 1 ? 'es' : ''}`} to 0, and customers cannot order ${zero === 1 ? 'it' : 'them'} until the stock is filled again.` : ''}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button className="btn-primary px-4 py-1.5 text-xs" disabled={b.busy} onClick={() => void b.send()}>{b.busy ? 'Starting…' : `Yes, update ${n}`}</button>
+                <button className="btn-ghost px-4 py-1.5 text-xs" disabled={b.busy} onClick={() => b.setSure(false)}>Cancel</button>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+              {n > 1 && <label className="text-xs text-ink-3">Same stock for all selected<input className="input ml-2 inline-block w-24 py-1.5 text-right" inputMode="numeric" placeholder="e.g. 20" value={b.same} onChange={(e) => b.sameForAll(e.target.value.trim())} /><span className="mt-1 block">An item with fewer in hand gets what is in hand.</span></label>}
+              <div className="ml-auto flex flex-wrap gap-2">
+                <button className="btn-ghost px-4 py-1.5 text-xs" onClick={b.clear}>Clear</button>
+                <button className="btn-primary px-4 py-1.5 text-xs" disabled={b.bad.length > 0} onClick={() => b.setSure(true)}>Update {n} on Flipkart</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {b.err && <p className="px-5 py-3 text-xs text-red-700" role="alert">{b.err}</p>}
+    </>
+  );
+}
+
 /** About 2 days of stock or less, but Flipkart still sells it. Nothing changes on Flipkart until the client confirms here. */
 function AlmostOut({ items, act, reload }: { items: Sell[]; act: boolean; reload: () => Promise<void> }) {
   const [ask, setAsk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const bulk = useBulk(items, () => 0, reload);
   const run = async (id: string, what: 'flipkart-zero' | 'flipkart-later') => {
     setBusy(true); setErr(null);
     try { await api(`/stock/items/${id}/${what}`, { method: 'POST' }); setAsk(null); await reload(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
@@ -142,14 +221,18 @@ function AlmostOut({ items, act, reload }: { items: Sell[]; act: boolean; reload
         <h2 className="font-display text-xl">Almost out, but still on sale on Flipkart</h2>
         <p className="mt-0.5 text-xs">An order you cannot send gets cancelled and hurts your account. Flipkart stock checked {dt(items[0].fkAt)}.</p>
       </div>
+      {act && <BulkAll b={bulk} />}
       <ul className="divide-y divide-ink/5">
         {items.map((i) => (
           <li key={i.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-5 py-3" data-item={i.item}>
-            <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-3">
+              {act && <BulkTick b={bulk} i={i} />}
+              <div className="min-w-0">
               <p className="break-words text-sm font-semibold">{i.item}</p>
               <p className="mt-0.5 text-xs text-ink-3"><span className="font-semibold text-red-700">{i.balance <= 0 ? 'Finished' : `${i.balance} left, ${i.days < 1 ? 'less than a day' : `about ${i.days} day${i.days === 1 ? '' : 's'}`}`}</span> · on sale in {i.fkSkus} SKU{i.fkSkus === 1 ? '' : 's'} on Flipkart</p>
+              </div>
             </div>
-            {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Setting to 0 on Flipkart…</p> : act && (ask === i.id ? (
+            {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Setting to 0 on Flipkart…</p> : act && (bulk.picked[i.id] !== undefined ? <BulkUnits b={bulk} i={i} /> : ask === i.id ? (
               <div className="w-full rounded-xl bg-ivory p-3 text-sm">
                 <p>Set every Flipkart SKU of {i.item} to 0, multi packs included? Customers cannot order it until its stock is filled again.</p>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -166,6 +249,7 @@ function AlmostOut({ items, act, reload }: { items: Sell[]; act: boolean; reload
           </li>
         ))}
       </ul>
+      {act && <BulkBar b={bulk} />}
       {err && <p className="px-5 pb-3 text-xs text-red-700" role="alert">{err}</p>}
     </section>
   );
@@ -177,6 +261,7 @@ function InHandButZero({ items, act, reload }: { items: Refill[]; act: boolean; 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [all, setAll] = useState(false);
+  const bulk = useBulk(items, (i) => i.balance, reload);
   const run = async (id: string, what: 'flipkart-fill' | 'flipkart-keep-zero') => {
     setBusy(true); setErr(null);
     try { await api(`/stock/items/${id}/${what}`, { method: 'POST' }); setAsk(null); await reload(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
@@ -188,14 +273,18 @@ function InHandButZero({ items, act, reload }: { items: Refill[]; act: boolean; 
         <p className="mt-0.5 text-sm" lang="hi-Latn">Hamare paas yahan stock hai, par Flipkart pe 0 dikh raha hai. Kya main isse update kar doon?</p>
         <p className="mt-0.5 text-xs text-ink-3">Flipkart stock checked {dt(items[0].fkAt)}.</p>
       </div>
+      {act && <BulkAll b={bulk} onAll={() => setAll(true)} />}
       <ul className="divide-y divide-ink/5">
         {(all ? items : items.slice(0, 5)).map((i) => (
           <li key={i.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-5 py-3" data-item={i.item}>
-            <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-3">
+              {act && <BulkTick b={bulk} i={i} />}
+              <div className="min-w-0">
               <p className="break-words text-sm font-semibold">{i.item}</p>
               <p className="mt-0.5 text-xs text-ink-3"><span className="font-semibold text-ink-2">{i.balance} in hand</span> · 0 on Flipkart in {i.fkListed} SKU{i.fkListed === 1 ? '' : 's'}</p>
+              </div>
             </div>
-            {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Updating on Flipkart…</p> : act && (ask === i.id ? (
+            {i.busy ? <p className="text-xs font-semibold text-ink-2" role="status">Updating on Flipkart…</p> : act && (bulk.picked[i.id] !== undefined ? <BulkUnits b={bulk} i={i} /> : ask === i.id ? (
               <div className="w-full rounded-xl bg-ivory p-3 text-sm">
                 <p>Fill the Flipkart stock of {i.item} from your {i.balance} units? Each single SKU gets {i.balance}, multi packs as many as can be made from them.{i.fkListed > 1 ? ' All its SKUs sell from the same units.' : ''}</p>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -213,6 +302,7 @@ function InHandButZero({ items, act, reload }: { items: Refill[]; act: boolean; 
         ))}
       </ul>
       {items.length > 5 && !all && <button className="px-5 py-3 text-xs font-semibold text-sun-3 underline-offset-4 hover:underline" onClick={() => setAll(true)}>Show all {items.length} items</button>}
+      {act && <BulkBar b={bulk} />}
       {err && <p className="px-5 pb-3 text-xs text-red-700" role="alert">{err}</p>}
     </section>
   );

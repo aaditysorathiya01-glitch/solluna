@@ -650,12 +650,15 @@ export class StockService implements OnModuleInit {
       this.pace(orgId),
       this.db.stockMove.findMany({ where: { organizationId: orgId, kind: { in: ['ORDER_OUT', 'CANCEL_IN'] }, counted: true, at: { gte: since } }, select: { item: true, units: true } }),
       this.db.stockMove.findFirst({ where: { organizationId: orgId, kind: 'ORDER_OUT', counted: true }, orderBy: { at: 'asc' }, select: { at: true } }),
-      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_STOCK_ZERO', status: 'RUNNING' }, select: { input: true } }),
+      this.db.portalRun.findMany({ where: { organizationId: orgId, kind: { in: ['FLIPKART_STOCK_ZERO', 'FLIPKART_STOCK_FILE'] }, status: 'RUNNING' }, select: { input: true } }),
     ]);
     const days = first ? Math.min(7, Math.max(1, Math.ceil((Date.now() - first.at.getTime()) / 86_400_000))) : 0;
     const out = new Map<string, number>();
     for (const m of moves) out.set(m.item, (out.get(m.item) ?? 0) - m.units);
-    const runs = running.map((r) => r.input as { item?: string; dry?: boolean; fill?: object }).filter((i) => !i.dry);
+    const runs = running.flatMap((r): { item?: string; dry?: boolean; fill?: unknown }[] => {
+      const i = r.input as { item?: string; dry?: boolean; fill?: object; items?: { item: string; units: number }[] };
+      return i.items ? i.items.map((x) => ({ item: x.item, dry: false, fill: x.units > 0 })) : [i]; // several items at once with the listing file
+    }).filter((i) => !i.dry);
     return {
       of: (item: string) => ({ monthly: pace.monthly.get(item) ?? 0, recent: { units: Math.max(0, out.get(item) ?? 0), days } }),
       zeroing: new Set(runs.filter((i) => !i.fill).map((i) => i.item)), filling: new Set(runs.filter((i) => i.fill).map((i) => i.item)),

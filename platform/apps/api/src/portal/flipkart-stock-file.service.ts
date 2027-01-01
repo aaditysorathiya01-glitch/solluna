@@ -1,12 +1,18 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Body, Controller, HttpCode, Injectable, Logger, OnModuleInit, Post } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import type { Page } from 'playwright-core';
+import { z } from 'zod';
+import { CurrentUser, CustomerOnly } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { ManagerAgentService } from '../chat/manager-agent.service';
+import { PipelineService } from '../chat/pipeline.service';
 import { StorageService } from '../documents/storage.service';
+import { EntitlementsService } from '../features/entitlements.service';
 import { skuKey } from '../reports/flipkart-orders-pl';
+import { packsFrom } from '../stock/stock-days';
 import { FlipkartListingFileService } from './flipkart-listing-file.service';
 import { FlipkartStockZeroService, listingsOf, type Listing } from './flipkart-stock-zero.service';
 import { PortalBotService, nextWaitMs } from './portal-bot.service';
@@ -16,7 +22,9 @@ import { setStock } from './xls-cells';
  * Stock of many listings at once with Flipkart's listing file (taught by the owner, 1 Jan 2027):
  * Listings → Active → Downloads → Download Listing File → recent downloads → download it → change only the stock cells →
  * the same page → upload the listing file. The file keeps its name and stays .xls, as Flipkart gave it.
- * Only the owner starts this, with the number for every SKU; the owner's message is the approval. Done is said only after
+ * The owner starts it from the private chat with the number for every SKU; the owner's message is the approval. The client starts
+ * it from the dashboard for the items selected there (1 Jan 2027), never above the units in hand, packs as many as those units
+ * make; that confirmation is the approval. Done is said only after
  * Flipkart's own stock counts show it. The file is uploaded once, never a second time for the same request.
  */
 export const FILE_KIND = 'FLIPKART_STOCK_FILE';
@@ -24,7 +32,7 @@ const LISTINGS = 'https://seller.flipkart.com/index.html#dashboard/listings-mana
 const MENU = '[data-testid="trigger-menu-download-menu-btn"] button';
 const GIVE_UP_MS = 3 * 3_600_000;
 type Shot = { step: string; png: string };
-interface Input { items: { item: string; units: number }[]; onceId?: string; askedAt?: number; uploadingAt?: number; uploadedAt?: number; checks?: number; fileName?: string; want?: (Listing & { item: string; units: number })[]; before?: Record<string, number>; left?: Record<string, string> }
+interface Input { items: { item: string; units: number }[]; from?: 'OWNER' | 'CLIENT'; packs?: boolean; onceId?: string; askedAt?: number; uploadingAt?: number; uploadedAt?: number; checks?: number; fileName?: string; want?: (Listing & { item: string; units: number })[]; before?: Record<string, number>; left?: Record<string, string> }
 
 @Injectable()
 export class FlipkartStockFileService implements OnModuleInit {
@@ -33,6 +41,7 @@ export class FlipkartStockFileService implements OnModuleInit {
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService, private readonly bot: PortalBotService,
     private readonly agent: ManagerAgentService, private readonly files: FlipkartListingFileService, private readonly stock: FlipkartStockZeroService,
+    private readonly pipelines: PipelineService, private readonly ent: EntitlementsService,
   ) {}
 
   onModuleInit() {
@@ -44,19 +53,36 @@ export class FlipkartStockFileService implements OnModuleInit {
     // One request given by the owner outside the chat: {"id","org","items":[{"item","units"}]}; each id runs once.
     const once = JSON.parse(process.env.STOCK_FILE_ONCE || 'null') as { id: string; org: string; items: Input['items'] } | null;
     if (!once || await this.db.portalRun.findFirst({ where: { kind: FILE_KIND, organizationId: once.org, input: { path: ['onceId'], equals: once.id } }, select: { id: true } })) return;
-    this.log.log(`once ${once.id}: ${await this.start(once.org, once.items, once.id)}`);
+    this.log.log(`once ${once.id}: ${await this.start(once.org, once.items, { onceId: once.id })}`);
   }
 
-  async start(orgId: string, items: Input['items'], onceId?: string): Promise<string> {
+  /** Dashboard: the selected items at once, each with the stock the client wants Flipkart to show. */
+  async fromDashboard(user: AuthUser, body: unknown) {
+    const d = z.object({ items: z.array(z.object({ id: z.string().min(1).max(60), units: z.number().int().min(0).max(100_000) })).min(1).max(200) }).safeParse(body);
+    if (!d.success) throw new BadRequestException('Select at least one item, each with a whole number.');
+    const orgId = user.organizationId!, want = new Map(d.data.items.map((i) => [i.id, i.units]));
+    const rows = await this.db.stockItem.findMany({ where: { organizationId: orgId, id: { in: [...want.keys()] } } });
+    if (rows.length !== d.data.items.length) throw new BadRequestException('An item was not found. Please reload the page.');
+    if (!(await this.ent.check(await this.ent.context(orgId), 'LOW_STOCK_ALERTS')).allowed) throw new BadRequestException('Stock services are part of the Growth and Premium plans.');
+    const over = rows.find((i) => want.get(i.id)! > 0 && (!i.openingSetAt || want.get(i.id)! > i.balance));
+    if (over) throw new BadRequestException(over.openingSetAt ? `${over.item}: only ${Math.max(0, over.balance)} in hand. Enter that number or less, or add the new stock in the Stock tab first.` : `${over.item}: enter its opening stock in the Stock tab first.`);
+    const said = await this.start(orgId, rows.map((i) => ({ item: i.item, units: want.get(i.id)! })), { from: 'CLIENT', packs: true, by: user.id });
+    if (!said.startsWith('Started')) throw new BadRequestException(/already running/.test(said) ? 'An update is already running. Please wait until it is finished, usually a few minutes.' : 'This could not be started. Please tell your manager in chat.');
+    // Set to 0 on purpose: the dashboard does not ask to fill it again until new stock comes.
+    for (const i of rows) await this.db.stockItem.update({ where: { id: i.id }, data: { keepZeroBalance: want.get(i.id) ? null : i.balance } });
+    return { ok: true };
+  }
+
+  async start(orgId: string, items: Input['items'], opts: { onceId?: string; from?: 'CLIENT'; packs?: boolean; by?: string } = {}): Promise<string> {
     if (!this.bot.configured) return 'Not started: the portal bot is not set up on this server.';
     if (!items.length || items.length > 200 || items.some((i) => !String(i.item ?? '').trim() || !Number.isInteger(i.units) || i.units < 0 || i.units > 100_000)) return 'Not started: give every item with a whole number from 0 to 100000.';
     const known = await this.stock.items(orgId), unknown = items.filter((i) => !known.includes(skuKey(i.item))).map((i) => i.item);
     if (unknown.length) return `Not started: no item is called exactly ${unknown.join(', ')}. Known items: ${known.slice(0, 40).join(', ')}.`;
     if (new Set(items.map((i) => skuKey(i.item))).size !== items.length) return 'Not started: an item is given twice.';
     if (await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: FILE_KIND, status: 'RUNNING' }, select: { id: true } })) return 'Not started: a listing file update is already running for this client; its result will be posted here.';
-    const input: Input = { items: items.map((i) => ({ item: skuKey(i.item), units: i.units })), ...(onceId ? { onceId } : {}) };
+    const input: Input = { items: items.map((i) => ({ item: skuKey(i.item), units: i.units })), from: opts.from ?? 'OWNER', packs: Boolean(opts.packs), ...(opts.onceId ? { onceId: opts.onceId } : {}) };
     const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: FILE_KIND, status: 'RUNNING', input: input as unknown as Prisma.InputJsonValue } });
-    await this.audit.log({ action: 'stock_file.requested', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { items: input.items, from: 'OWNER' } as unknown as Prisma.InputJsonValue });
+    await this.audit.log({ action: 'stock_file.requested', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { items: input.items, from: input.from, by: opts.by ?? null } as unknown as Prisma.InputJsonValue });
     this.later(run.id, orgId, 0);
     return `Started: the bot downloads Flipkart's listing file, sets ${input.items.map((i) => `${i.item} to ${i.units}`).join(', ')} on every active SKU, and uploads the same file. It is NOT done yet: the result is posted here when Flipkart shows the new stock.`;
   }
@@ -108,7 +134,7 @@ export class FlipkartStockFileService implements OnModuleInit {
       this.log.log(`downloaded "${got.name}" (history: "${row.name}"), ${got.buf.length} bytes`);
       if (!name) throw new Error(`the listing file is not .xls (${got.name ?? row.name})`);
       const want = await this.wanted(page, asks, orgId, input);
-      if (!want.length) { await save({ status: 'DONE' }); return await this.tell(orgId, 'No active Flipkart listing of these items can be changed with the file, so nothing was uploaded.', true); }
+      if (!want.length) { await save({ status: 'DONE' }); return await this.tell(orgId, input, 'No active Flipkart listing of these items can be changed with the file, so nothing was uploaded.', true); }
       const made = setStock(got.buf, want);
       this.log.log(`${made.info}; ${want.length} stock cells changed`);
       // The column is the right one only when it says what Flipkart's own counts say (one or two may have sold meanwhile).
@@ -129,7 +155,7 @@ export class FlipkartStockFileService implements OnModuleInit {
       await snap('Stopped here');
       if (input.uploadedAt && Date.now() - input.uploadedAt < GIVE_UP_MS) { input.checks = (input.checks ?? 0) + 1; await save({ error: msg }); return this.later(runId, orgId, nextWaitMs(input.checks)); }
       await save({ status: 'FAILED', error: msg });
-      await this.tell(orgId, `Flipkart listing file update stopped: ${msg}. ${input.uploadingAt ? 'The upload had begun; please look at the stock on Flipkart.' : 'Nothing was uploaded, no stock was changed.'}`, true);
+      await this.tell(orgId, input, `Flipkart listing file update stopped: ${msg}. ${input.uploadingAt ? 'The upload had begun; please look at the stock on Flipkart.' : 'Nothing was uploaded, no stock was changed.'}`, true);
     } finally { await opened?.close(); }
   }
 
@@ -139,7 +165,7 @@ export class FlipkartStockFileService implements OnModuleInit {
     input.left = {}; input.before = {};
     const want: NonNullable<Input['want']> = [];
     for (const i of input.items) for (const l of listingsOf(i.item, all, (sku) => this.stock.entry(saved, sku).item)) {
-      if (l.profile && l.profile !== 'NON_FBF') input.left[l.sku] = 'stock is in a Flipkart warehouse (FBF)'; else want.push({ ...l, item: i.item, units: i.units });
+      if (l.profile && l.profile !== 'NON_FBF') input.left[l.sku] = 'stock is in a Flipkart warehouse (FBF)'; else want.push({ ...l, item: i.item, units: input.packs ? packsFrom(i.units, this.stock.entry(saved, l.sku).packQty) : i.units });
     }
     const counts = await this.stock.counts(page, asks, want);
     return want.filter((w) => { const c = counts.get(w.listingId); if (c) input.before![w.sku] = c.units; if (c && c.places > 1) { input.left![w.sku] = 'stock is kept at more than one location'; return false; } return true; });
@@ -230,9 +256,9 @@ export class FlipkartStockFileService implements OnModuleInit {
     await snap('Finished');
     await save({ status: open.length === want.length ? 'FAILED' : 'DONE', error: Object.keys(left).length ? Object.entries(left).map(([s, w]) => `${s}: ${w}`).join('; ').slice(0, 1000) : null });
     await this.audit.log({ action: 'stock_file.done', entity: 'PortalRun', entityId: runId, organizationId: orgId, after: { items: input.items, set: want.length - open.length, left, before: input.before } as unknown as Prisma.InputJsonValue });
-    const text = `Flipkart stock with the listing file (${input.fileName}): ${input.items.map((i) => `${i.item} → ${i.units}`).join(', ')}. ${want.length - open.length} of ${want.length} SKUs show the new stock on Flipkart.${Object.keys(left).length ? ` Not changed: ${Object.entries(left).map(([s, w]) => `${s} (${w})`).join(', ')}.` : ''}`;
+    const text = `Flipkart stock with the listing file (${input.fileName})${input.packs ? ', packs as many as the units make' : ''}: ${input.items.map((i) => `${i.item} → ${i.units}`).join(', ')}. ${want.length - open.length} of ${want.length} SKUs show the new stock on Flipkart.${Object.keys(left).length ? ` Not changed: ${Object.entries(left).map(([s, w]) => `${s} (${w})`).join(', ')}.` : ''}`;
     this.log.log(`finished: ${text.slice(0, 1500)}`);
-    await this.tell(orgId, text, open.length > 0);
+    await this.tell(orgId, input, text, open.length > 0);
   }
 
   private async keep(orgId: string, name: string, buf: Buffer, when: 'before' | 'after') {
@@ -241,5 +267,18 @@ export class FlipkartStockFileService implements OnModuleInit {
       await tx.document.create({ data: { organizationId: orgId, kind: 'REPORT', title: `Flipkart listing file, ${when} the stock update`, fileName: name, visibility: 'INTERNAL', fileKey, sha256: createHash('sha256').update(buf).digest('hex'), mimeType: 'application/vnd.ms-excel', sizeBytes: buf.length, uploadedById: 'portal-bot' } });
     });
   }
-  private async tell(orgId: string, body: string, alert = false) { await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', ...(alert ? { kind: 'alert' } : {}), body: body.slice(0, 6000) } }).catch(() => undefined); }
+  private async tell(orgId: string, input: Input, body: string, alert = false) {
+    const mine = input.from === 'CLIENT';
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', ...(alert ? { kind: 'alert' } : {}), body: `${mine ? 'The client asked on the dashboard. ' : ''}${body}`.slice(0, 6000) } }).catch(() => undefined);
+    if (!mine) return;
+    const info = `${body.slice(0, 3000)} ${alert ? 'Tell the client in one or two short lines which items are updated on Flipkart and which are not yet; the SOLLUNA team already has the alert. No technical reasons.' : 'Tell the client in one or two short lines that the Flipkart stock of these items is updated. Do not list every SKU, do not mention a file.'}`;
+    for (const l of this.pipelines.clientTurnListeners) await l(orgId, info).catch(() => undefined);
+  }
+}
+
+@Controller('stock/flipkart-bulk')
+@CustomerOnly()
+export class FlipkartStockFileController {
+  constructor(private readonly s: FlipkartStockFileService) {}
+  @Post() @HttpCode(200) bulk(@CurrentUser() u: AuthUser, @Body() b: unknown) { return this.s.fromDashboard(u, b); }
 }

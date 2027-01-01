@@ -1864,6 +1864,20 @@ test('dashboard: in stock but 0 on Flipkart (Keep at 0), and "New reply" on a ma
   await db.stockItem.update({ where: { id: it.id }, data: { balance: 75 } });
   assert.equal((await home()).refill.length, 1, 'back when the stock has grown by 25%');
 
+  // Several items at once (1 Jan 2027).
+  const two = await db.stockItem.create({ data: { ...base, item: 'REFILL B', balance: 40 } });
+  const bulk = (token, items) => call('POST', '/stock/flipkart-bulk', { token, body: { items } });
+  const over = await bulk(c, [{ id: it.id, units: 75 }, { id: two.id, units: 41 }]);
+  assert.equal(over.status, 400); assert.match(over.body.message, /REFILL B: only 40 in hand/);
+  assert.equal((await bulk(other, [{ id: it.id, units: 1 }])).status, 400, 'isolated per client');
+  assert.equal((await bulk(c, [])).status, 400); assert.equal((await bulk(c, [{ id: it.id, units: 1.5 }])).status, 400);
+  assert.equal((await bulk(undefined, [{ id: it.id, units: 1 }])).status, 401);
+  assert.equal(await db.portalRun.count({ where: { organizationId: orgId, kind: 'FLIPKART_STOCK_FILE' } }), 0);
+  const fileRun = await db.portalRun.create({ data: { organizationId: orgId, kind: 'FLIPKART_STOCK_FILE', status: 'RUNNING', input: { from: 'CLIENT', packs: true, items: [{ item: 'REFILL A', units: 5 }] } } });
+  assert.deepEqual((await home()).refill.map((i) => [i.item, i.busy]), [['REFILL A', true], ['REFILL B', false]], 'shown as updating');
+  await db.portalRun.update({ where: { id: fileRun.id }, data: { status: 'DONE' } });
+  await db.stockItem.delete({ where: { id: two.id } });
+
   const msg = (from, text) => ({ from, at: '24 Dec 2026', text });
   const input = (thread) => ({ values: { subject: 'Pickup missed', description: 'x', documentIds: [] }, track: { ticketId: 'IN1', status: 'Open', lastAgentAt: '', closed: false, slot: '', thread } });
   const thread = [msg('SOLLUNA', 'raised'), msg('FLIPKART', 'checking')];
