@@ -12,6 +12,7 @@ import { AGENT_MODEL, ManagerAgentService, PRICE } from '../chat/manager-agent.s
 import { PortalBotService } from './portal-bot.service';
 import { FlipkartPageViewService } from './flipkart-page-view.service';
 import { OrdersPlService } from '../reports/orders-pl.service';
+import { checkDiag } from './check-diag';
 import { OfferCheck, OfferRow, RoomRow, checkedOffers, offerCheck, offerKey, offerLine } from './offer-margin';
 
 /**
@@ -48,6 +49,8 @@ export class FlipkartOffersService implements OnModuleInit {
       }
       return this.text(orgId);
     });
+    const diag = process.env.CHECK_DIAG;
+    if (diag) setTimeout(() => void checkDiag(this.db, this.bot, diag).catch((e) => this.log.warn(`diag: ${(e as Error).message}`)), 45_000);
     if (process.env.OFFERS_CHECK === 'off') return;
     pace.every(5 * 60_000, () => this.tick().catch((e) => this.log.warn(`offers check tick: ${(e as Error).message}`)));
   }
