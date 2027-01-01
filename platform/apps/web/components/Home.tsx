@@ -127,7 +127,8 @@ function Line({ title, value, sub, go, tab }: { title: string; value: string; su
   return go ? <button className="block w-full px-5 py-3.5 text-left first:rounded-t-2xl last:rounded-b-2xl hover:bg-ivory" onClick={() => go(tab)}>{body}</button> : <div className="px-5 py-3.5">{body}</div>;
 }
 
-/** Several items at once (1 Jan 2027): tick them, choose the stock Flipkart should show, confirm once. Never more than is in hand. */
+/** Several items at once (1 Jan 2027): tick them, choose the stock Flipkart should show, confirm once. More than is in hand is allowed (owner), with a warning. */
+const MAX_UNITS = 100_000;
 function useBulk(items: { id: string; item: string; balance: number; busy: boolean }[], start: (i: { balance: number }) => number, reload: () => Promise<void>) {
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [same, setSame] = useState('');
@@ -135,16 +136,18 @@ function useBulk(items: { id: string; item: string; balance: number; busy: boole
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const free = items.filter((i) => !i.busy), on = free.filter((i) => picked[i.id] !== undefined), hand = (i: { balance: number }) => Math.max(0, i.balance);
-  const wrong = (i: { id: string; balance: number }) => !/^\d+$/.test(picked[i.id] ?? '') || Number(picked[i.id]) > hand(i);
+  const wrong = (i: { id: string; balance: number }) => !/^\d+$/.test(picked[i.id] ?? '') || Number(picked[i.id]) > MAX_UNITS;
+  const above = (i: { id: string; balance: number }) => !wrong(i) && Number(picked[i.id]) > hand(i);
   const change = (p: Record<string, string>) => { setPicked(p); setSure(false); setErr(null); };
   return {
-    picked, on, free, same, sure, busy, err, hand, wrong, setSure,
+    picked, on, free, same, sure, busy, err, hand, wrong, above, setSure,
+    over: on.filter(above),
     bad: on.filter(wrong),
     set: (id: string, v: string) => change({ ...picked, [id]: v }),
     toggle: (i: { id: string; balance: number }) => { const p = { ...picked }; if (p[i.id] === undefined) p[i.id] = String(start(i)); else delete p[i.id]; change(p); },
     toggleAll: () => change(on.length === free.length ? {} : Object.fromEntries(free.map((i) => [i.id, picked[i.id] ?? String(start(i))]))),
     clear: () => { change({}); setSame(''); },
-    sameForAll: (v: string) => { setSame(v); if (/^\d+$/.test(v)) change({ ...picked, ...Object.fromEntries(on.map((i) => [i.id, String(Math.min(Number(v), hand(i)))])) }); },
+    sameForAll: (v: string) => { setSame(v); if (/^\d+$/.test(v)) change({ ...picked, ...Object.fromEntries(on.map((i) => [i.id, v])) }); },
     send: async () => {
       setBusy(true); setErr(null);
       try { await api('/stock/flipkart-bulk', { method: 'POST', body: { items: on.map((i) => ({ id: i.id, units: Number(picked[i.id]) })) } }); setPicked({}); setSame(''); setSure(false); await reload(); } catch (e) { setErr(errText(e)); setSure(false); } finally { setBusy(false); }
@@ -171,7 +174,8 @@ function BulkUnits({ b, i }: { b: Bulk; i: { id: string; item: string; balance: 
   return (
     <label className="text-xs text-ink-3">Stock on Flipkart
       <input className={`input ml-2 inline-block w-24 py-1.5 text-right ${bad ? 'border-red-400' : ''}`} inputMode="numeric" aria-label={`Stock on Flipkart for ${i.item}`} aria-invalid={bad} disabled={b.busy} value={b.picked[i.id] ?? ''} onChange={(e) => b.set(i.id, e.target.value.trim())} />
-      {bad && <span className="mt-1 block text-red-700">A number from 0 to {b.hand(i)}</span>}
+      {bad && <span className="mt-1 block text-red-700">A whole number from 0 to 1,00,000</span>}
+      {b.above(i) && <span className="mt-1 block text-amber-800">Only {b.hand(i)} in hand</span>}
     </label>
   );
 }
@@ -184,6 +188,7 @@ function BulkBar({ b }: { b: Bulk }) {
           {b.sure ? (
             <>
               <p>Update {n} item{n === 1 ? '' : 's'} on Flipkart now?{n > zero ? ' Each single SKU gets the number you chose, multi packs as many as can be made from it.' : ''}{zero ? ` ${zero === n ? (n === 1 ? 'It goes' : 'All of them go') : `${zero} go${zero === 1 ? 'es' : ''}`} to 0, and customers cannot order ${zero === 1 ? 'it' : 'them'} until the stock is filled again.` : ''}</p>
+              {b.over.length > 0 && <p className="mt-2 font-semibold text-amber-800">More than you have in hand: {b.over.map((i) => `${i.item} (${b.hand(i)} in hand)`).join(', ')}. Flipkart can take orders you cannot ship.</p>}
               <div className="mt-3 flex flex-wrap gap-2">
                 <button className="btn-primary px-4 py-1.5 text-xs" disabled={b.busy} onClick={() => void b.send()}>{b.busy ? 'Starting…' : `Yes, update ${n}`}</button>
                 <button className="btn-ghost px-4 py-1.5 text-xs" disabled={b.busy} onClick={() => b.setSure(false)}>Cancel</button>
@@ -191,7 +196,7 @@ function BulkBar({ b }: { b: Bulk }) {
             </>
           ) : (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-              {n > 1 && <label className="text-xs text-ink-3">Same stock for all selected<input className="input ml-2 inline-block w-24 py-1.5 text-right" inputMode="numeric" placeholder="e.g. 20" value={b.same} onChange={(e) => b.sameForAll(e.target.value.trim())} /><span className="mt-1 block">An item with fewer in hand gets what is in hand.</span></label>}
+              {n > 1 && <label className="text-xs text-ink-3">Same stock for all selected<input className="input ml-2 inline-block w-24 py-1.5 text-right" inputMode="numeric" placeholder="e.g. 20" value={b.same} onChange={(e) => b.sameForAll(e.target.value.trim())} /></label>}
               <div className="ml-auto flex flex-wrap gap-2">
                 <button className="btn-ghost px-4 py-1.5 text-xs" onClick={b.clear}>Clear</button>
                 <button className="btn-primary px-4 py-1.5 text-xs" disabled={b.bad.length > 0} onClick={() => b.setSure(true)}>Update {n} on Flipkart</button>

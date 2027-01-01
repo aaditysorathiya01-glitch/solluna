@@ -38,3 +38,11 @@ test('buttons pressed one after the other share one file; a file on its way is w
   assert.match(await s.start('o', [{ item: 'D', units: 5 }]), /^Not started: a listing file update is already running/);
   late.length = 0; await s.step('r1', 'o'); assert.deepEqual(late, [['r1', 30_000]], 'the second file waits for the first');
 });
+
+test('dashboard: more than the units in hand goes to the bot as asked (owner, 1 Jan 2027)', async () => {
+  const rows = [{ id: 'a', item: '1L', balance: 60, openingSetAt: new Date() }], asked = [], saved = [];
+  const s = Object.assign(Object.create(FlipkartStockFileService.prototype), { db: { stockItem: { findMany: async () => rows, update: async ({ data }) => saved.push(data) } }, ent: { context: async () => ({}), check: async () => ({ allowed: true }) }, start: async (_o, items, o) => { asked.push(items, o.packs); return 'Started'; } });
+  await s.fromDashboard({ id: 'u', organizationId: 'o' }, { items: [{ id: 'a', units: 1000 }] });
+  assert.deepEqual([asked, saved], [[[{ item: '1L', units: 1000 }], true], [{ keepZeroBalance: null }]]);
+  await assert.rejects(s.fromDashboard({ id: 'u', organizationId: 'o' }, { items: [{ id: 'a', units: 100_001 }] }), /whole number/);
+});

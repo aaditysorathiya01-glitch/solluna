@@ -66,8 +66,9 @@ export class FlipkartStockFileService implements OnModuleInit {
     const rows = await this.db.stockItem.findMany({ where: { organizationId: orgId, id: { in: [...want.keys()] } } });
     if (rows.length !== d.data.items.length) throw new BadRequestException('An item was not found. Please reload the page.');
     if (!(await this.ent.check(await this.ent.context(orgId), 'LOW_STOCK_ALERTS')).allowed) throw new BadRequestException('Stock services are part of the Growth and Premium plans.');
-    const over = rows.find((i) => want.get(i.id)! > 0 && (!i.openingSetAt || want.get(i.id)! > i.balance));
-    if (over) throw new BadRequestException(over.openingSetAt ? `${over.item}: only ${Math.max(0, over.balance)} in hand. Enter that number or less, or add the new stock in the Stock tab first.` : `${over.item}: enter its opening stock in the Stock tab first.`);
+    // More than the units in hand is allowed (owner, 1 Jan 2027); the dashboard says so before the yes.
+    const none = rows.find((i) => want.get(i.id)! > 0 && !i.openingSetAt);
+    if (none) throw new BadRequestException(`${none.item}: enter its opening stock in the Stock tab first.`);
     const said = await this.start(orgId, rows.map((i) => ({ item: i.item, units: want.get(i.id)! })), { from: 'CLIENT', packs: true, by: user.id });
     if (!said.startsWith('Started')) throw new BadRequestException(/already running/.test(said) ? 'An update is already running. Please wait until it is finished, usually a few minutes.' : 'This could not be started. Please tell your manager in chat.');
     // Set to 0 on purpose: the dashboard does not ask to fill it again until new stock comes.

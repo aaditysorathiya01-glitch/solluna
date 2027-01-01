@@ -1896,7 +1896,9 @@ test('dashboard: in stock but 0 on Flipkart (Keep at 0), and "New reply" on a ma
   const two = await db.stockItem.create({ data: { ...base, item: 'REFILL B', balance: 40 } });
   const bulk = (token, items) => call('POST', '/stock/flipkart-bulk', { token, body: { items } });
   const over = await bulk(c, [{ id: it.id, units: 75 }, { id: two.id, units: 41 }]);
-  assert.equal(over.status, 400); assert.match(over.body.message, /REFILL B: only 40 in hand/);
+  assert.equal(over.status, 400); assert.match(over.body.message, /could not be started/, 'more than in hand is not refused; only the bot is missing here');
+  const three = await db.stockItem.create({ data: { ...base, item: 'REFILL C', balance: 0, openingSetAt: null } });
+  assert.match((await bulk(c, [{ id: three.id, units: 5 }])).body.message, /REFILL C: enter its opening stock/); await db.stockItem.delete({ where: { id: three.id } });
   assert.equal((await bulk(other, [{ id: it.id, units: 1 }])).status, 400, 'isolated per client');
   assert.equal((await bulk(c, [])).status, 400); assert.equal((await bulk(c, [{ id: it.id, units: 1.5 }])).status, 400);
   assert.equal((await bulk(undefined, [{ id: it.id, units: 1 }])).status, 401);
