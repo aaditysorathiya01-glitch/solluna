@@ -1,46 +1,58 @@
-# Aaditya ke steps, isi order mein (29 Dec 2026)
+# Aaditya ke steps, ek step mein ek kaam (1 Jan 2027)
 
-Baaki sab Claude karega. Keys aur passwords **sirf Render mein**, chat mein kabhi nahi. Button ke naam thode alag ho sakte hain.
-Render: solluna-preview → Environment → Add variable → **Save only** (deploy nahi).
+Keys aur passwords **sirf Render mein** daalein, chat mein kabhi nahi. Button ke naam thode alag ho sakte hain.
 
-## A. Pehle ye (lagbhag 1 ghanta)
-**1. Razorpay** (sabse pehle, kyunki KYC mein din lagte hain)
-- razorpay.com pe account, business type Proprietorship, KYC documents. Terms aap khud padhkar accept karein.
-- Website: `https://solluna.co.in`. Wahan abhi games ki website hai, isliye live keys domain badalne ke baad hi mil sakti hain.
-- Test Mode → API Keys → Generate. Render mein `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`.
-- Webhooks → Add: address `https://app.solluna.co.in/api/billing/webhook/razorpay`; events `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`. Secret khud banayein aur wahi Render mein `RAZORPAY_WEBHOOK_SECRET`.
+## A. Encryption key (2 minute, sabse pehle)
+1. dashboard.render.com kholein → **solluna-preview** → **Environment**.
+2. `DATA_ENCRYPTION_KEY` ke saamne aankh wala button dabayein aur value copy karein.
+3. Apne password manager mein "Solluna DATA_ENCRYPTION_KEY" naam se save karein. Iske bina koi backup nahi khulegi.
 
-**2. Neon:** Billing page pe agle billing period ki tareekh dekhkar mujhe batayein.
+## B. Supabase (doosri copy)
+4. supabase.com pe free account banayein.
+5. **New project** banayein: region **Singapore**, database password mein sirf letters aur numbers.
+6. Upar **Connect** dabayein → **Session pooler** chunein (port 5432) → address copy karein.
+7. Address mein `[YOUR-PASSWORD]` ki jagah step 5 wala password likhein.
+8. Render → Environment → Add: naam `SUPABASE_DATABASE_URL`, value wahi address → **Save only**.
 
-**3. Supabase:** naya project, region Singapore. Connect → **Session pooler** (port 5432) ka address, password ke saath → `SUPABASE_DATABASE_URL`.
+## C. Aiven (teesri copy)
+9. aiven.io pe free account banayein.
+10. **Create service** → **PostgreSQL** → plan **Free**.
+11. Service "Running" dikhe to **Service URI** copy karein.
+12. Render → Environment → Add: `AIVEN_DATABASE_URL` → **Save only**.
 
-**4. Aiven:** free PostgreSQL service → Service URI → `AIVEN_DATABASE_URL`.
+## D. Cloudflare R2 (roz ki backup)
+13. dash.cloudflare.com → **R2** kholein. Card maange to daalna hai ya nahi, ye aap tay karein.
+14. **Create bucket**: naam `solluna-backup`, public access band rehne dein.
+15. R2 ke **Manage API tokens** → **Create token** → permission **Object Read & Write**, sirf `solluna-backup` ke liye.
+16. Render mein ye chaar naam, ek-ek karke, **Save only**:
+    - `R2_ACCOUNT_ID`: R2 page pe likha Account ID
+    - `R2_ACCESS_KEY_ID`: token ka Access Key ID
+    - `R2_SECRET_ACCESS_KEY`: token ka Secret Access Key
+    - `R2_BUCKET`: `solluna-backup`
+17. Mujhe likhein: **"values daal di"**. Main khaali waqt mein server dobara chalakar copy check karunga.
 
-**5. Cloudflare R2:** ek private bucket; Manage API tokens → Object Read & Write, sirf usi bucket ke liye. Render mein `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`. Card maange to add karna aapka faisla hai.
+## E. Domain solluna.co.in (sirf jab Claude bole "ab DNS badlo")
+18. dash.cloudflare.com → **solluna.co.in** → **DNS** → **Records**.
+19. Poore page ka screenshot rakhein.
+20. Naam `@` ya `solluna.co.in` wale **A** aur **AAAA** records hi delete karein (GitHub ke: 185.199.108.153 se 185.199.111.153, aur 2606:50c0 se shuru hone wale).
+21. Naya record: Type **CNAME**, Name `@`, Target `solluna-preview.onrender.com`, Proxy **DNS only** → Save.
+22. `www` ka purana record badlein: Type **CNAME**, Target `solluna-preview.onrender.com`, Proxy **DNS only** → Save.
+23. **MX, TXT aur `app` wale records ko haath na lagayein.** Emails aur Flipkart OTP unhi se aate hain.
+24. Mujhe likhein: **"DNS badal diya"**. Main certificate aur site check karunga.
+25. Jab main bolun: github.com → repo **solluna** → **Settings** → **Pages** → teen dot → **Unpublish site**. Isse games ki website offline hogi. Repo ya branch delete na karein; games ka saara data wahin hai.
 
-**6. Encryption key:** Render se `DATA_ENCRYPTION_KEY` copy karke password manager mein. Iske bina backup nahi khulti.
+## F. Baaki
+26. Neon → **Billing** → agle billing period ki tareekh mujhe likhein.
+27. razorpay.com pe account banayein, business type **Proprietorship**.
+28. KYC documents daalein, website `https://solluna.co.in` likhein. Terms aap khud padhkar accept karein.
+29. **Test Mode** → **API Keys** → Generate → Render mein `RAZORPAY_KEY_ID` aur `RAZORPAY_KEY_SECRET`.
+30. **Webhooks** → Add: address `https://app.solluna.co.in/api/billing/webhook/razorpay`; events `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`. Secret khud banayein, wahi Render mein `RAZORPAY_WEBHOOK_SECRET`.
+31. KYC pass hone pe live keys daalein aur Live Mode mein webhook dobara banayein.
 
-**7. Domain ki tayyari:** solluna.co.in ka DNS jahan hai (Cloudflare ya registrar) wahan login check karein aur maujooda records ka screenshot rakhein. Abhi kuch badalna nahi hai.
-
-## B. Chhah haan
-1. Neon khulte hi 1 January ko naya version live karna.
-2. Test switches, demo logins aur automation login band karna.
-3. Neon na khule to Launch plan, lagbhag ₹60 din.
-4. Render ka paid server, lagbhag ₹620 mahina, pehle paid client se pehle.
-5. Naye clients 7 January se, agar 3 din sab sahi chale.
-6. Domain: solluna.co.in pe platform, games ki website `games.solluna.co.in` pe.
-
-## C. 1 January ke baad
-0. **Domain (1 PM ke stock check ke baad, jab main bolun):** DNS mein `games` ka naya record, phir `@` aur `www` ko Render pe. Exact values main us waqt dunga. **MX aur TXT records ko haath nahi lagana.**
-1. 2-3 items ki asli ginti Stock tab se milana (1 PM ke baad).
-2. KYC pass hote hi Render mein test keys ki jagah live keys, aur Live Mode mein webhook dobara banana.
-3. Ek chhoti asli payment: 99% wala promo code, Reseller plan, lagbhag ₹24. Invoice dekhna. Refund aap Razorpay se karein.
-4. Admin → Launch check mein sab "Done" dekhna, phir naye clients.
-
-## D. Baaki sawaal (launch nahi rukta)
-1. Client offer approve kare to bot Flipkart pe join kare?
-2. Competitor monitoring: bot public product pages padhe?
-3. Payment check: 30 din baad "check karo" theek hai?
-4. Return na mile: Seller Hub ke SPF page pe 60 aur 120 din hi likhe hain?
-5. Offers / price page aur payment-ads ticket ke links.
-6. Code repository private karna. Pehle dekhna hoga ki solluna.co.in ki website band na ho.
+## G. Chhote sawaal (kuch nahi rukta)
+- Client offer approve kare to bot Flipkart pe join kare?
+- Competitor monitoring: bot public product pages padhe?
+- Payment check: 30 din baad "check karo" theek hai?
+- Return na mile: Seller Hub ke SPF page pe 60 aur 120 din hi likhe hain?
+- Render ka paid server, lagbhag Rs 620 mahina, pehle paid client se pehle?
+- Naye clients 7 January se, agar 3 din sab sahi chale?

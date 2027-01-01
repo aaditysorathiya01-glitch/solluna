@@ -84,20 +84,13 @@ Lagataar 3 din: (1) site bina ruke, (2) daily labels poore, (3) stock aur return
 5. Demo logins aur automation login band karna (delete nahi).
 6. Admin → Launch check padhna, phir 11 AM labels aur 1 PM stock.
 
-## 11. Domain: solluna.co.in (Aaditya ka faisla, 29 Dec)
-**Domain pehle se hamara hai, kharidna nahi hai.** Abhi us pe games ki website hai (GitHub Pages); platform app.solluna.co.in pe hai. Badlaav sirf Aaditya ki haan ke baad.
-
-| Kab | Kya | Kaun |
-|---|---|---|
-| 1 Jan subah | Platform pehle app.solluna.co.in pe khulega (DNS mein kuch nahi badalta) | Claude |
-| 1 Jan, 1 PM ka stock check pass hone ke baad | Render mein `solluna.co.in` jodna (www saath mein) | Claude, haan ke baad |
-| Usi waqt | Games ki website ko `games.solluna.co.in` pe le jaana: naya DNS record aur GitHub Pages ka custom domain | Aaditya (DNS), Claude (GitHub, haan ke baad) |
-| Phir | DNS mein `@` aur `www` ko Render pe bhejna | Aaditya |
-| Certificate bante hi | `APP_URL` badalna, naya build, phir sign-in, emails ke links, `verify-production.mjs https://solluna.co.in` | Claude |
-
-- **DNS mein sirf `@` aur `www` ke website records badlenge.** Purane A / AAAA / CNAME ka screenshot pehle. **MX aur TXT ko haath nahi:** unhi se ops@ ke OTP aur hamari emails chalti hain.
-- Cloudflare DNS ho to `@` aur `www` dono CNAME → `solluna-preview.onrender.com`, "DNS only". Doosri company ho to `@` ALIAS, ya A record jo Render us waqt dikhaye.
-- app.solluna.co.in chalta rahega aur pages solluna.co.in pe bhej dega; mailbox aur Razorpay ka `/api` address dono pe chalta hai.
-- Certificate banne tak solluna.co.in thodi der band dikh sakta hai. Client tab bhi app.solluna.co.in se kaam kar sakte hain, isliye redirect wala build certificate ke **baad** hoga.
-- **Wapsi:** `@` aur `www` ke purane records wapas, `APP_URL` wapas app.solluna.co.in, dobara build.
-- Dhyan: games ke packing / QR code pe solluna.co.in chhapa ho to log platform pe pahunchenge.
+## 11. Domain: solluna.co.in (Aaditya, 1 Jan 2027: final)
+**Platform solluna.co.in pe hi chalega. Games ki website offline hogi, delete nahi.** (29 Dec wala `games.solluna.co.in` ka sujhav radd.)
+1. Backup aur naya version pehle, app.solluna.co.in pe (Claude).
+2. Render mein `solluna.co.in` jodna (Claude).
+3. Cloudflare DNS mein `@` aur `www` ke website records badalna (Aaditya; `OWNER_STEPS.md`). **MX aur TXT ko haath nahi.**
+4. Certificate bante hi `APP_URL` = https://solluna.co.in, naya build, sign-in aur emails ke links ki jaanch (Claude). app.solluna.co.in khud wahan bhej dega; `/api` dono pe chalta hai.
+5. GitHub Pages "Unpublish" (Aaditya: Claude ke paas us setting ki access nahi). DNS badalne ke **baad**, pehle nahi.
+- **Games website ka data:** repo ki `main` branch aur uski copy `backup/live-site-2026-11-06` (1 Jan ko dono barabar mile). Dono branch delete nahi karni.
+- **Wapsi:** purane DNS records wapas, `APP_URL` wapas app.solluna.co.in, dobara build, Pages dobara chalu.
+- Games ke packing / QR code pe solluna.co.in chhapa ho to log platform pe pahunchenge.

@@ -4,7 +4,7 @@ Two things live in this repo. Know which one you are touching.
 
 | Path | What | Rule |
 |---|---|---|
-| `/` (`index.html`, `style.css`, `script.js`, `images/`, `CNAME`) | **Live website** for solluna.co.in (GitHub Pages) | Don't modify unless the task is explicitly about the website. |
+| `/` (`index.html`, `style.css`, `script.js`, `images/`, `CNAME`) | The former games website of solluna.co.in (GitHub Pages). Owner, 1 Jan 2027: solluna.co.in becomes the platform's address and this site goes offline; its files are never deleted (`main`, `backup/live-site-2026-11-06`) | Don't modify unless the task is explicitly about the website. |
 | `.claude/skills/` | **29 SOLLUNA operating skills** — 1 orchestrator + 28 specialist services | Source of truth for *how* each service is delivered. |
 | `docs/plans/` | Plan matrix (`SOLLUNA_Marketplace_Management_Plans.txt`) + platform build plan | Plan matrix = source of truth for *what* each plan includes. |
 | `platform/` | SOLLUNA 2.0 marketplace-management SaaS (Next.js + NestJS + Prisma + BullMQ) | Build here. |
