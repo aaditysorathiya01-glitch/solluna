@@ -137,9 +137,19 @@ export class ManagerAgentService implements OnModuleInit {
    * and claim against the client's own Flipkart data with its tools, and replies to Flipkart itself. The owner sees
    * the check and the reply in the private chat; the client is not messaged from here.
    */
-  async ticketFollowUp(orgId: string, t: { ticketId: string; subject: string; text: string }) {
+  async ticketFollowUp(orgId: string, t: { ticketId: string; subject: string; text: string; closed?: string }) {
     if (!this.enabled) return;
-    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart ne ticket ${t.ticketId} pe jawab diya. Main unke numbers client ke data se check karke khud reply kar raha hoon.\n\nFlipkart ka jawab:\n${t.text.slice(0, 2500)}` } });
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: `Flipkart ne ticket ${t.ticketId} pe jawab diya. ${t.closed ? `Ticket ab band hai (${t.closed}), isliye us par reply nahi ja sakta. Main aage ka kadam bata raha hoon.` : 'Main unke numbers client ke data se check karke khud reply kar raha hoon.'}\n\nFlipkart ka jawab:\n${t.text.slice(0, 2500)}` } });
+    // A ticket Flipkart has closed takes no reply (1 Jan 2027: four failed tries in five minutes): one round, and the next step for the owner.
+    if (t.closed) {
+      const reply = await this.ownerReply(orgId, `FLIPKART CLOSED TICKET ${t.ticketId} ("${t.subject}"), status ${t.closed} — scheduled job, not a message from the owner. Flipkart's last message:
+<<<
+${t.text.slice(0, 3000)}
+>>>
+Flipkart takes no reply on a closed ticket: do NOT call reply_flipkart_ticket and do not start a pipeline or any other job now. From the facts you have, write for the owner in short, simple Hinglish: 1. Flipkart ne kya kaha. 2. Problem solve hui ya nahi. 3. If not solved: what the client or the owner must decide or give, and a ready subject + description in English (naming ${t.ticketId}) for a NEW ticket, which you raise only when the owner says yes.`).catch((e) => `Ticket ${t.ticketId} Flipkart ne band kar diya (${t.closed}). Flipkart ka jawab upar hai; main ise poora check nahi kar paya: ${(e as Error).message}`);
+      await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
+      return;
+    }
     const task = `FLIPKART REPLIED ON TICKET ${t.ticketId} ("${t.subject}") — scheduled job, not a message from the owner. This is Flipkart's FULL reply (complete; do not open the tickets page to read it again):
 <<<
 ${t.text.slice(0, 3000)}
@@ -163,6 +173,8 @@ Then write a short Hinglish summary here for the owner: Flipkart ne kya kaha, hu
       try { reply = await this.ownerReply(orgId, `${task}${jobText}${round ? '\nCONTINUE: finish the job now (steps 2-4).' : ''}`); } catch (e) { reply = `Ticket ${t.ticketId} ka reply nahi bhej paya: ${(e as Error).message}`; }
       const mine = await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', body: reply } });
       if (await replied()) break;
+      // The reply could not be sent: the owner has the alert with the reason; trying the same again does not help.
+      if (await this.db.portalRun.findFirst({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET_REPLY', status: 'FAILED', createdAt: { gte: started } }, select: { id: true } })) break;
       let next = null;
       for (let w = 0; w < 30 && !next; w++) {
         await new Promise((r) => setTimeout(r, 60_000));

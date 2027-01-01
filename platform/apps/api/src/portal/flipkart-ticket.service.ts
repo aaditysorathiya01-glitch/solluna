@@ -13,6 +13,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { PortalBotService } from './portal-bot.service';
 import { AGENT_MODEL, PRICE } from '../chat/manager-agent.service';
 import { pace } from '../common/pace';
+import { quietHour } from './daily-check';
 
 /**
  * Flipkart seller-support ticket by the portal bot (owner, 9 Dec 2026). The manager understands the issue in Manager
@@ -37,9 +38,16 @@ const firstThread = (run: { input: unknown; filled: unknown; createdAt: Date }):
 /** Runs raised before tracking existed carry the ticket ID only in listingRef. */
 const trackOf = (run: { input: unknown; listingRef: string | null }): Track | undefined => (run.input as { track?: Track }).track ?? (/Flipkart ticket (\S+)/.exec(run.listingRef ?? '') ? { ticketId: /Flipkart ticket (\S+)/.exec(run.listingRef ?? '')![1], status: 'Open', lastAgentAt: '', closed: false, slot: '' } : undefined);
 interface ThreadMsg { from: 'SOLLUNA' | 'FLIPKART'; at: string; text: string; files?: string[] }
-interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean; thread?: ThreadMsg[]; need?: Need }
+interface Track { ticketId: string; status: string; lastAgentAt: string; closed: boolean; slot: string; notified?: boolean; thread?: ThreadMsg[]; need?: Need; followUpAt?: string }
 /** What Flipkart asked for that only the client has; `sendingAt` while the bot is putting the client's answer on the ticket. */
 interface Need { text: string; since: string; sendingAt?: string }
+/** Flipkart takes no message on a ticket it has resolved: there is no reply box. Only a new ticket helps then. */
+const isClosed = (status: string) => /resolved|closed/i.test(status);
+/** The latest 10 AM / 6 PM (IST) check that should have happened, e.g. 2027-01-01-10. */
+export function ticketSlot(now: Date): string {
+  const ist = new Date(now.getTime() + 330 * 60_000), h = ist.getUTCHours();
+  return h >= 18 ? `${ist.toISOString().slice(0, 10)}-18` : h >= 10 ? `${ist.toISOString().slice(0, 10)}-10` : `${new Date(ist.getTime() - 86_400_000).toISOString().slice(0, 10)}-18`;
+}
 export interface TicketInput { subject: string; description: string; documentIds: string[]; pipelineRunId?: string }
 
 /** Owner rule (12 Dec 2026): ticket text never ends with a "Seller account: FLIPKART <store>" line. */
@@ -50,6 +58,9 @@ const MANAGER_FOLLOWS_UP = process.env.TICKET_MANAGER_FOLLOWUP !== 'off';
 @Injectable()
 export class FlipkartTicketService implements OnModuleInit {
   private readonly log = new Logger('FlipkartTicketBot');
+  private readonly bootedAt = new Date();
+  private readonly raising = new Set<string>();
+  private readonly failedChecks = new Map<string, number>();
   constructor(
     private readonly db: PrismaService, private readonly audit: AuditService, private readonly storage: StorageService,
     private readonly dispatch: DispatcherService, private readonly pipelines: PipelineService, private readonly bot: PortalBotService, private readonly chat: ChatService,
@@ -62,9 +73,12 @@ export class FlipkartTicketService implements OnModuleInit {
     // The client's manager knows in every turn what Flipkart still waits for.
     this.agent.factProviders.push(async (orgId) => {
       const rows = await this.waiting(orgId);
-      return rows.length ? rows.map(({ run, tr }) => `Flipkart ticket ${tr.ticketId} ("${(run.input as unknown as { values: TicketInput }).values.subject}") waits for the client since ${tr.need!.since.slice(0, 10)}: ${tr.need!.text}${tr.need!.sendingAt ? ' (their answer is being sent to Flipkart now)' : ' When the client gives it (text or files in this chat), use send_to_flipkart_ticket.'}`).join('\n') : null;
+      const shut = (await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: 'SUBMITTED', updatedAt: { gte: new Date(Date.now() - 14 * 86_400_000) } }, orderBy: { createdAt: 'desc' }, take: 5 }))
+        .map((run) => ({ run, tr: trackOf(run) })).filter((x) => x.tr?.closed)
+        .map(({ run, tr }) => `Flipkart ticket ${tr!.ticketId} ("${(run.input as unknown as { values: TicketInput }).values.subject}") was closed by Flipkart (${tr!.status}): no answer or file can be put on it any more. If the problem is still there, offer a NEW ticket (MARKETPLACE_SUPPORT) that names this one.`);
+      const facts = rows.length ? rows.map(({ run, tr }) => `Flipkart ticket ${tr.ticketId} ("${(run.input as unknown as { values: TicketInput }).values.subject}") waits for the client since ${tr.need!.since.slice(0, 10)}: ${tr.need!.text}${tr.need!.sendingAt ? ' (their answer is being sent to Flipkart now)' : ' When the client gives it (text or files in this chat), use send_to_flipkart_ticket.'}`) : [];
+      return [...facts, ...shut].join('\n') || null;
     });
-    if (process.env.TICKET_DIAG) setTimeout(() => void this.diag(process.env.TICKET_DIAG!).catch((e) => this.log.warn(`[ticket-diag] stopped: ${(e as Error).message}`)), 15_000);
     if (process.env.TICKET_WATCH !== 'off') pace.every(10 * 60_000, () => this.tick().catch((e) => this.log.warn(`ticket watch: ${(e as Error).message}`)));
     this.pipelines.teamStepListeners.push(async (run, stepKey) => {
       if (run.pipeline !== 'MARKETPLACE_SUPPORT' || run.branch !== 'FLIPKART_SUPPORT' || stepKey !== 'raise') return;
@@ -81,27 +95,6 @@ export class FlipkartTicketService implements OnModuleInit {
         await this.fromPipeline(pr.id).catch((e) => this.log.warn(`ticket ${pr.id}: ${(e as Error).message}`));
       }
     });
-  }
-
-  /** One-time look (TICKET_DIAG): the saved state of every ticket, then the form and the newest ticket on Flipkart. Presses no Proceed. */
-  private async diag(orgId: string) {
-    const say = (k: string, v: unknown) => { const t = (typeof v === 'string' ? v : JSON.stringify(v) ?? '').replace(/\n/g, ' ⏎ '); for (let i = 0; i < Math.min(t.length, 12_000); i += 3000) this.log.log(`[ticket-diag] ${k}: ${t.slice(i, i + 3000)}`); };
-    const runs = await this.db.portalRun.findMany({ where: { kind: { in: ['FLIPKART_TICKET', 'FLIPKART_TICKET_REPLY'] } }, orderBy: { createdAt: 'desc' }, take: 30, select: { id: true, organizationId: true, kind: true, status: true, error: true, createdAt: true, updatedAt: true, listingRef: true, input: true } });
-    for (const r of runs) { const i = r.input as unknown as { values?: TicketInput; track?: Track }; say('run', { org: r.organizationId.slice(-4), kind: r.kind, st: r.status, err: r.error, at: r.createdAt, upd: r.updatedAt, subj: i.values?.subject?.slice(0, 80), files: i.values?.documentIds?.length, id: i.track?.ticketId, tst: i.track?.status, closed: i.track?.closed, slot: i.track?.slot, last: i.track?.lastAgentAt, msgs: i.track?.thread?.map((m) => `${m.from[0]} ${m.at}`), need: i.track?.need?.text }); }
-    const pipes = await this.db.pipelineRun.findMany({ where: { pipeline: 'MARKETPLACE_SUPPORT' }, orderBy: { createdAt: 'desc' }, take: 12 });
-    for (const x of pipes) { const d = x.data as Record<string, string>; say('pipe', { org: x.organizationId.slice(-4), branch: x.branch, step: (x as unknown as { stepKey?: string; step?: unknown }).stepKey ?? (x as unknown as { step?: unknown }).step, st: x.status, at: x.createdAt, wait: d.ticket_waiting_file, subj: d.ticket_subject?.slice(0, 80) }); }
-    const opened = await this.bot.openPage('ops-flipkart', orgId, 'TICKETS');
-    try {
-      const page = opened.holder.page;
-      await this.bot.flipkartLogin(page, orgId);
-      await this.openForm(page).then(() => say('form', 'opened')).catch(async (e: Error) => say('form FAILED', `${e.message.split('\n')[0]} URL ${page.url()} TEXT ${(await page.locator('body').innerText().catch(() => '')).slice(0, 2500)}`));
-      say('form fields', await page.evaluate(() => [...document.querySelectorAll('input, textarea, select, button')].filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => `${e.tagName}[${e.getAttribute('name') ?? ''}|${e.getAttribute('type') ?? ''}${(e as HTMLButtonElement).disabled ? '|off' : ''}] ${(e as HTMLElement).innerText?.slice(0, 40) ?? ''}`).join('; ')).catch(() => ''));
-      await this.setCallback(page).then(() => say('callback', 'set')).catch((e: Error) => say('callback FAILED', e.message));
-      for (const r of runs.filter((x) => x.organizationId === orgId && x.kind === 'FLIPKART_TICKET' && x.status === 'SUBMITTED').slice(0, 3)) {
-        const id = trackOf(r)?.ticketId; if (!id) continue;
-        await this.readTicket(page, id).then((t) => say(`read ${id}`, { ...t, body: t.body.slice(0, 900) })).catch(async (e: Error) => say(`read ${id} FAILED`, `${e.message.split('\n')[0]} URL ${page.url()} TEXT ${(await page.locator('body').innerText().catch(() => '')).slice(0, 1500)}`));
-      }
-    } finally { await opened.close(); say('end', 'done'); }
   }
 
   private async clientDocs(pr: { organizationId: string; createdAt: Date }) {
@@ -157,7 +150,58 @@ export class FlipkartTicketService implements OnModuleInit {
     return { id, status: 'RUNNING' };
   }
 
+  /**
+   * Work cut off by a server restart (1 Jan 2027): a ticket not yet sent is filled again (twice at most); one where Proceed was already
+   * pressed is never sent again, a person looks. A manager's answer to Flipkart that was cut off starts again, unless a reply went out.
+   */
+  async recover() {
+    const cut = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_TICKET', status: 'RUNNING', createdAt: { lt: this.bootedAt } } });
+    for (const run of cut) {
+      if (this.raising.has(run.id)) continue;
+      const input = run.input as unknown as { values: TicketInput; proceedAt?: string; tries?: number };
+      if (input.proceedAt || (input.tries ?? 0) >= 2) {
+        const error = input.proceedAt ? 'The server restarted right after Proceed was pressed. Check Help Center → My Tickets before raising it again.' : 'The server restarted while the ticket was being filled, twice.';
+        await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error } });
+        await this.notRaised(run.organizationId, input.values.subject, error);
+        continue;
+      }
+      await this.db.portalRun.update({ where: { id: run.id }, data: { input: { ...input, tries: (input.tries ?? 0) + 1 } as unknown as Prisma.InputJsonValue } });
+      void this.run(run.id, Boolean(run.approvedById) || process.env.PORTAL_BOT_TICKET_REVIEW !== 'on').catch((e) => this.log.warn(`ticket run ${run.id}: ${(e as Error).message}`));
+    }
+    const open = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_TICKET', status: 'SUBMITTED', updatedAt: { gte: new Date(Date.now() - 3 * 86_400_000) } } });
+    for (const run of open) {
+      const tr = trackOf(run), at = tr?.followUpAt ? new Date(tr.followUpAt) : null;
+      if (!at || at >= this.bootedAt || this.raising.has(run.id)) continue;
+      const sent = await this.db.portalRun.findFirst({ where: { organizationId: run.organizationId, kind: 'FLIPKART_TICKET_REPLY', createdAt: { gte: at }, input: { path: ['ticketId'], equals: tr!.ticketId } }, select: { id: true } });
+      if (sent) await this.setFollowUp(run.id, undefined); else await this.followUp(run.id);
+    }
+  }
+  private async setFollowUp(id: string, followUpAt: string | undefined) {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } }), tr = trackOf(run);
+    if (tr) await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ...tr, followUpAt } } as unknown as Prisma.InputJsonValue } });
+  }
+  /** The manager reads Flipkart's latest answer and replies, or, on a ticket Flipkart has closed, says what is next. In the background. */
+  private async followUp(id: string): Promise<boolean> {
+    const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } }), tr = trackOf(run);
+    const last = [...(tr?.thread ?? [])].reverse().find((m) => m.from === 'FLIPKART');
+    if (!tr || !last || this.raising.has(id)) return false;
+    this.raising.add(id);
+    await this.setFollowUp(id, new Date().toISOString());
+    void this.agent.ticketFollowUp(run.organizationId, { ticketId: tr.ticketId, subject: (run.input as unknown as { values: TicketInput }).values.subject, text: last.text, closed: tr.closed ? tr.status || 'Resolved' : undefined })
+      .catch((e) => this.log.warn(`ticket follow-up ${tr.ticketId}: ${(e as Error).message}`))
+      .finally(() => { this.raising.delete(id); void this.setFollowUp(id, undefined).catch(() => undefined); });
+    return true;
+  }
+  private async notRaised(orgId: string, subject: string, why: string) {
+    this.log.warn(`ticket not raised: ${why.slice(0, 200)}`);
+    await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart ticket "${subject.slice(0, 120)}" was NOT raised: ${why.slice(0, 400)} Screenshots: Admin → Portal bot.` } }).catch(() => undefined);
+  }
+
   private async run(id: string, submit: boolean) {
+    this.raising.add(id);
+    try { await this.fill(id, submit); } finally { this.raising.delete(id); }
+  }
+  private async fill(id: string, submit: boolean) {
     const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
     const t = (run.input as unknown as { values: TicketInput }).values;
     const shots: { step: string; png: string }[] = [];
@@ -196,6 +240,8 @@ export class FlipkartTicketService implements OnModuleInit {
       }
       const proceed = page().getByRole('button', { name: /^proceed$/i }).first();
       if (await proceed.isDisabled().catch(() => true)) throw new Error('Flipkart kept Proceed disabled after filling; check the screenshot');
+      const input = { ...(run.input as object), proceedAt: new Date().toISOString() }; // from here on it is never sent again by itself
+      await this.db.portalRun.update({ where: { id }, data: { input: input as unknown as Prisma.InputJsonValue } });
       await proceed.click({ timeout: 10_000 });
       await page().waitForTimeout(6000);
       await snap('After Proceed');
@@ -203,10 +249,11 @@ export class FlipkartTicketService implements OnModuleInit {
       const ticketId = /(?:ticket|request|reference)\s*(?:id|no\.?|number)?\s*[:#-]?\s*([A-Z0-9][A-Z0-9-]{5,})/i.exec(text)?.[1];
       await this.db.portalRun.update({ where: { id }, data: { status: ticketId ? 'SUBMITTED' : 'FAILED', error: ticketId ? null : 'Proceed clicked, but no ticket ID on the page; check the screenshot and Help Center → My Tickets', listingRef: ticketId ? `Flipkart ticket ${ticketId}` : null, filled, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'portal_bot.ticket_raised', entity: 'PortalRun', entityId: id, organizationId: run.organizationId, after: { subject, ticketId: ticketId ?? null, files: files.length } });
+      if (!ticketId) await this.notRaised(run.organizationId, subject, 'Proceed was pressed but Flipkart showed no ticket ID. Check Help Center → My Tickets before raising it again.');
       if (ticketId) {
         // Updates live in Notifications → Tickets, not in chat (owner, 9 Dec 2026).
         await this.dispatch.emit({ type: 'ticket.created', organizationId: run.organizationId, title: `Flipkart ticket raised · ${ticketId}`, body: `${subject}. Flipkart usually replies within 24 hours. SOLLUNA checks it every day at 10 AM and 6 PM and posts every update here.` }).catch(() => undefined);
-        await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '', notified: true, thread: [{ from: 'SOLLUNA', at: new Date().toISOString(), text: `${subject}\n\n${description}`, files: files.map((f) => f.name) }] } } as Prisma.InputJsonValue } });
+        await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: { ticketId, status: 'Open', lastAgentAt: '', closed: false, slot: '', notified: true, thread: [{ from: 'SOLLUNA', at: new Date().toISOString(), text: `${subject}\n\n${description}`, files: files.map((f) => f.name) }] } } as Prisma.InputJsonValue } });
       }
       if (ticketId && t.pipelineRunId) {
         await this.pipelines.teamAdvance(null, run.organizationId, t.pipelineRunId, { fields: { ticket_id: ticketId } }).catch(() => undefined);
@@ -216,6 +263,7 @@ export class FlipkartTicketService implements OnModuleInit {
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 2000);
       await this.db.portalRun.update({ where: { id }, data: { status: 'FAILED', error: msg, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      await this.notRaised(run.organizationId, t.subject, msg);
       await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: 'Flipkart ticket: the bot could not fill it', body: `${msg}. Please raise it by hand (client's chat → Pipelines); screenshots in Admin → Portal bot.` }).catch(() => undefined);
     } finally { await close?.(); }
   }
@@ -285,12 +333,12 @@ export class FlipkartTicketService implements OnModuleInit {
   // ───────── Ticket replies (owner, 9 Dec 2026): every day at 10 AM and 6 PM IST ─────────
 
   private watching = false;
-  /** Called every 10 minutes; works in the 10:00 and 18:00 IST hours, once per ticket per slot. */
+  /** In the 10:00 and 18:00 IST hours, once per ticket; a check missed then (server down or restarted) is made up at the next free hour. */
   async tick(now = new Date()) {
-    const ist = new Date(now.getTime() + 5.5 * 3_600_000);
-    const h = ist.getUTCHours();
-    if (h !== 10 && h !== 18) return;
-    await this.checkAll(`${ist.toISOString().slice(0, 10)}-${h}`);
+    if (!this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return;
+    await this.recover();
+    const h = new Date(now.getTime() + 5.5 * 3_600_000).getUTCHours();
+    if (h === 10 || h === 18 || quietHour(now)) await this.checkAll(ticketSlot(now));
   }
 
   /** Every open Flipkart ticket, one by one. `slot` = once per slot; null = now (admin). */
@@ -303,7 +351,13 @@ export class FlipkartTicketService implements OnModuleInit {
       for (const run of runs) {
         const tr = trackOf(run);
         if (!tr?.ticketId || tr.closed || (slot && tr.slot === slot)) continue;
-        await this.checkOne(run.id, slot ?? `manual-${Date.now()}`).catch((e) => this.log.warn(`ticket check ${tr.ticketId}: ${(e as Error).message}`));
+        const key = `${run.id}:${slot}`, fails = this.failedChecks.get(key) ?? 0;
+        if (slot && fails >= 3) continue;
+        await this.checkOne(run.id, slot ?? `manual-${Date.now()}`).catch(async (e) => {
+          this.log.warn(`ticket check ${tr.ticketId}: ${(e as Error).message}`);
+          this.failedChecks.set(key, fails + 1);
+          if (slot && fails === 2) await this.db.ownerMessage.create({ data: { organizationId: run.organizationId, sender: 'MANAGER', kind: 'alert', body: `Flipkart ticket ${tr.ticketId} could not be read, three tries: ${(e as Error).message.split('\n')[0].slice(0, 300)}. Next try at the next check (10 AM / 6 PM).` } }).catch(() => undefined);
+        });
         checked++;
       }
     } finally { this.watching = false; }
@@ -321,10 +375,11 @@ export class FlipkartTicketService implements OnModuleInit {
     if (input.values.pipelineRunId) await this.db.pipelineRun.updateMany({ where: { id: input.values.pipelineRunId, status: 'ACTIVE' }, data: { status: 'DONE' } });
     const opened = await this.bot.openPage('ops-flipkart', run.organizationId, 'TICKETS');
     const page = () => opened.holder.page;
-    let followUp: { ticketId: string; subject: string; text: string } | undefined;
+    let followUp = false;
     try {
       await this.bot.flipkartLogin(page(), run.organizationId);
-      const { status, from, at, body } = await this.readTicket(page(), tr.ticketId);
+      const { status, from, at, body, canReply } = await this.readTicket(page(), tr.ticketId);
+      const shut = isClosed(status) && !canReply;
       const newAgentReply = from.toLowerCase() === 'agent' && at && at !== tr.lastAgentAt;
       const thread: ThreadMsg[] = tr.thread?.length ? [...tr.thread] : firstThread(run);
       const next: Track = { ...tr, thread, notified: true, status, slot, lastAgentAt: newAgentReply ? at : tr.lastAgentAt };
@@ -334,7 +389,7 @@ export class FlipkartTicketService implements OnModuleInit {
         let replied = false;
         const box = page().locator('textarea.reply-textarea');
         // Owner, 19 Dec 2026: the client's manager investigates the reply with the client's data and answers Flipkart itself (below).
-        if (MANAGER_FOLLOWS_UP) followUp = { ticketId: tr.ticketId, subject: input.values.subject, text: body };
+        if (MANAGER_FOLLOWS_UP) followUp = true;
         else if (a.reply_to_flipkart && (await box.count())) {
           const txt = a.reply_to_flipkart.slice(0, 3900);
           await box.fill(txt.slice(0, -1)); await box.press('End'); await box.type(txt.slice(-1));
@@ -345,21 +400,21 @@ export class FlipkartTicketService implements OnModuleInit {
           thread.push({ from: 'SOLLUNA', at: new Date().toISOString(), text: a.reply_to_flipkart.slice(0, 3900) });
           await this.audit.log({ action: 'portal_bot.ticket_replied', entity: 'PortalRun', entityId: id, organizationId: run.organizationId, after: { ticketId: tr.ticketId, reply: a.reply_to_flipkart.slice(0, 500) } });
         }
-        const ask = a.missing_from_client ? ` Flipkart needs from you: ${a.missing_from_client} Please send it in Manager Chat.` : '';
+        const ask = shut ? ` Flipkart has closed this ticket, so nothing more can be added to it.${a.state === 'RESOLVED' ? '' : ' If the problem is still there, tell your manager in Manager Chat and we raise a new ticket.'}` : a.missing_from_client ? ` Flipkart needs from you: ${a.missing_from_client} Please send it in Manager Chat.` : '';
         await this.dispatch.emit({ type: 'ticket.reply', organizationId: run.organizationId, title: `Flipkart replied · ${tr.ticketId} · ${a.state.replace('_', ' ').toLowerCase()}`, body: `${a.client_update}${replied ? ' SOLLUNA has answered Flipkart on the ticket.' : ''}${ask}` });
-        next.need = a.missing_from_client ? { text: a.missing_from_client.slice(0, 600), since: new Date().toISOString() } : undefined;
-        if (a.missing_from_client) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `Flipkart ticket ${tr.ticketId} needs client info`, body: `${a.missing_from_client} — the manager puts it on the ticket when the client sends it in chat.` }).catch(() => undefined);
-        if (/resolved|closed/i.test(status) && !replied) next.closed = true;
+        next.need = a.missing_from_client && !shut ? { text: a.missing_from_client.slice(0, 600), since: new Date().toISOString() } : undefined;
+        if (a.missing_from_client && !shut) await this.dispatch.notifyStaff({ roles: ['OPERATIONS_MANAGER'], organizationId: run.organizationId, type: 'pipeline.team_step', title: `Flipkart ticket ${tr.ticketId} needs client info`, body: `${a.missing_from_client} — the manager puts it on the ticket when the client sends it in chat.` }).catch(() => undefined);
+        if (isClosed(status) && !replied && !canReply) next.closed = true;
       } else if (status && status !== tr.status) {
         await this.dispatch.emit({ type: 'ticket.status_changed', organizationId: run.organizationId, title: `Flipkart ticket ${tr.ticketId}: ${status}`, body: `Flipkart changed the status of "${input.values.subject}" to ${status}.` });
-        if (/resolved|closed/i.test(status)) next.closed = true;
+        if (isClosed(status) && !canReply) next.closed = true;
       }
       await this.db.portalRun.update({ where: { id }, data: { input: { ...input, track: next } as unknown as Prisma.InputJsonValue } });
       return next;
     } finally {
       await opened.close();
       // After the browser is closed: the manager's own checks and its reply open their own browsers.
-      if (followUp) void this.agent.ticketFollowUp(run.organizationId, followUp).catch((e) => this.log.warn(`ticket follow-up ${tr.ticketId}: ${(e as Error).message}`));
+      if (followUp) await this.followUp(id).catch((e) => this.log.warn(`ticket follow-up ${tr.ticketId}: ${(e as Error).message}`));
     }
   }
 
@@ -374,6 +429,7 @@ export class FlipkartTicketService implements OnModuleInit {
     const run = runs.find((x) => !input.ticket_id || trackOf(x)?.ticketId === input.ticket_id.trim());
     if (!run) return `No raised Flipkart ticket ${input.ticket_id ?? ''} for this client.`;
     const tr = trackOf(run)!;
+    if (tr.closed) return `Not sent: Flipkart has closed ticket ${tr.ticketId} (${tr.status}); it takes no reply any more. Do not try again. If the problem is still open, raise a NEW ticket (start_pipeline MARKETPLACE_SUPPORT) whose description names ${tr.ticketId} and what is still not solved.`;
     const files: { name: string; mimeType: string; buffer: Buffer }[] = [];
     if (input.attach_files !== false) {
       const msgs = await this.db.ownerMessage.findMany({ where: { organizationId: orgId, createdAt: { gte: new Date(Date.now() - 2 * 3_600_000) } }, orderBy: { createdAt: 'asc' }, select: { sender: true, attachments: true } });
@@ -407,6 +463,8 @@ export class FlipkartTicketService implements OnModuleInit {
     if (!this.bot.configured || process.env.PORTAL_BOT_TICKET === 'off') return 'Not sent: this is not available right now; use escalate_to_team.';
     const open = await this.waiting(orgId);
     const hit = open.find((x) => x.tr.ticketId === (input.ticket_id ?? '').trim());
+    const gone = hit ? null : (await this.db.portalRun.findMany({ where: { organizationId: orgId, kind: 'FLIPKART_TICKET', status: 'SUBMITTED' } })).map(trackOf).find((t) => t?.closed && t.ticketId === (input.ticket_id ?? '').trim());
+    if (gone) return `Not sent: Flipkart has closed ticket ${gone.ticketId} (${gone.status}); nothing can be added to it. Offer a NEW ticket (MARKETPLACE_SUPPORT) that names it.`;
     if (!hit) return `Not sent: Flipkart is not waiting for anything from the client on ticket ${input.ticket_id || '(no number)'}.${open.length ? ` Waiting: ${open.map((x) => x.tr.ticketId).join(', ')}.` : ''}`;
     const { run, tr } = hit, need = tr.need!;
     if (need.sendingAt && Date.now() - new Date(need.sendingAt).getTime() < 15 * 60_000) return 'Already being sent to Flipkart; the result comes by itself.';
@@ -439,7 +497,14 @@ export class FlipkartTicketService implements OnModuleInit {
     try {
       await this.bot.flipkartLogin(page(), orgId);
       const t = await this.readTicket(page(), ticketId);
-      if (!t.canReply) throw new Error(`Flipkart shows no reply box on ticket ${ticketId} (status ${t.status})`);
+      if (!t.canReply) {
+        if (isClosed(t.status)) {
+          const run = await this.db.portalRun.findUniqueOrThrow({ where: { id } });
+          await this.db.portalRun.update({ where: { id }, data: { input: { ...(run.input as object), track: { ...trackOf(run)!, status: t.status, closed: true, need: undefined } } as unknown as Prisma.InputJsonValue } });
+          throw new Error(`Flipkart has closed ticket ${ticketId} (${t.status}) and takes no reply on it any more; a new ticket is needed if the problem is still there`);
+        }
+        throw new Error(`Flipkart shows no reply box on ticket ${ticketId} (status ${t.status})`);
+      }
       // The reply box is an old Backbone widget that reads the text on key / change events, not on "input" (a plain fill left it empty).
       const box = page().locator('textarea.reply-textarea');
       await box.fill(message.slice(0, -1), { timeout: 15_000 });
@@ -528,10 +593,7 @@ export class FlipkartTicketService implements OnModuleInit {
   async followUpLatest(ticketId: string) {
     const runs = await this.db.portalRun.findMany({ where: { kind: 'FLIPKART_TICKET', status: { in: ['SUBMITTED', 'LIVE'] } } });
     const run = runs.find((r) => trackOf(r)?.ticketId === ticketId);
-    const last = run && [...(trackOf(run)?.thread ?? [])].reverse().find((m) => m.from === 'FLIPKART');
-    if (!run || !last) return { started: false, reason: 'No Flipkart answer saved for this ticket' };
-    void this.agent.ticketFollowUp(run.organizationId, { ticketId, subject: (run.input as unknown as { values: TicketInput }).values.subject, text: last.text }).catch((e) => this.log.warn(`follow-up ${ticketId}: ${(e as Error).message}`));
-    return { started: true };
+    return run && (await this.followUp(run.id)) ? { started: true } : { started: false, reason: 'No Flipkart answer saved for this ticket, or it is already being worked on' };
   }
 
   /** Admin: read one ticket only (no Haiku, no reply). */
