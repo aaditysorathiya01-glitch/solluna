@@ -11,7 +11,7 @@ Read this first, then `CLAUDE.md` (all owner rules; it wins over this file), `do
 
 Both push to `solluna-2.0-platform`: `git pull --rebase` before every commit, and never deploy a commit of the other chat without checking what it carries.
 
-**Live since 1 Jan 2027, about 1:25 PM IST: `36a3259`** (owner's yes). Test settings removed from Render; 7 demo / automation logins closed (`passwordHash = 'closed'`, nothing deleted). Backup before it: `before-2-0-2027-01-01`, 71 tables, 4,962 rows, 128 MB encrypted with DATA_ENCRYPTION_KEY, in the free Render Postgres `solluna-backup` (**expires 31 Jan 2027**; no outside access). Restore: `chain/restore.ts` with `BACKUP_DATABASE_URL` and `RESTORE_DATABASE_URL`, run inside Render. Still to see on real Flipkart: 4 PM / 9 PM checks, labels and the 1 PM stock catch-up of 2 Jan. solluna.co.in and www are added in Render and wait for the owner's DNS change; then `APP_URL` = https://solluna.co.in and a new build.
+**Live now: `ba17074`** (1 Jan 2027, 2:25 PM IST; adds the listing file stock update). **Version 2.0 live since 1 Jan 2027, about 1:25 PM IST: `36a3259`** (owner's yes). Test settings removed from Render; 7 demo / automation logins closed (`passwordHash = 'closed'`, nothing deleted). Backup before it: `before-2-0-2027-01-01`, 71 tables, 4,962 rows, 128 MB encrypted with DATA_ENCRYPTION_KEY, in the free Render Postgres `solluna-backup` (**expires 31 Jan 2027**; no outside access). Restore: `chain/restore.ts` with `BACKUP_DATABASE_URL` and `RESTORE_DATABASE_URL`, run inside Render. Still to see on real Flipkart: 4 PM / 9 PM checks, labels and the 1 PM stock catch-up of 2 Jan. solluna.co.in and www are added in Render and wait for the owner's DNS change; then `APP_URL` = https://solluna.co.in and a new build.
 
 ## 2. State on 25 Dec 2026, about 10:45 AM IST
 - **Live:** commit `6dce812` on https://solluna-preview.onrender.com (Render service `srv-dbmpd8mi0phs73cgfkog`, `solluna-preview`).
@@ -106,6 +106,7 @@ Routines named ROCD, Affiliate, Story or Link page are other projects: never tou
 - After "marked RTD", orders can fall back to Pending RTD; after Accept they can stay "Under Processing" for a long time.
 - A reused browser does not reload a page with the same address: go to `about:blank` first.
 - Returns reach "Handed Over" hours late, so the last 5 days are read each time.
+- Listing file (proven 1 Jan 2027, 53 SKUs in about 4 minutes): column "Your Stock Count" is empty at 0 ("System Stock count" is another column); Uploads → Upload Listing File → the file becomes a "Draft" → `button[data-testid="Upload"]` → `POST /napi/listing/uploadStockFile` answers a feedId; the counts showed the new stock within a minute.
 - One Flipkart answer can be empty at login: resend the OTP once, do not start again and again.
 
 
