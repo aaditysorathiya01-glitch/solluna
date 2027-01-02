@@ -1,3 +1,4 @@
+import { pace } from '../common/pace';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Page } from 'playwright-core';
@@ -19,6 +20,8 @@ import { FLIPKART_PAGES } from './flipkart-map';
  * in the server log (prefix [ads-explore]) so the daily run can write the campaign skill from it. Read only by design.
  */
 export const EXPLORE_KIND = 'FLIPKART_ADS_EXPLORE';
+/** Raised when the learning steps change, so that the new steps are tried the same day. */
+const LEARN_VERSION = 2;
 // Owner, 25 Dec 2026: the bot never adds money to the ads wallet and never turns on Pay Later. Every ads bot uses this list.
 export const ADS_MONEY = /pay[\s-]*later|pay[\s-]*after|\bcredit\b|wallet|recharge|top[\s-]*up|add\s+(money|funds|balance)/i;
 const BLOCK = /\b(create|creating|launch|launching|submit|publish|save|confirm|pay|payment|add money|recharge|top ?-?up|wallet|delete|remove|pause|resume|stop|start|activate|deactivate|archive|discard|apply|buy|place|send|accept|redeem|withdraw|update|edit|duplicate|copy|clone|enable|disable|opt[ -]?in|opt[ -]?out|go live|finish|done|agree|request|download|upload|logout|log out|yes|ok|okay|proceed|claim|avail|subscribe|book|register|allow)\b/i;
@@ -46,15 +49,17 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       return 'Started: the bot is learning the Flipkart Ads section (all pages, tabs and the create-campaign form, no final button pressed). The summary comes in this chat in about 10-15 minutes.';
     });
     if (process.env.ADS_EXPLORE === 'off') return;
-    // Once after a deploy, only between the daily bot runs, and only if not learned in the last 7 days.
-    setTimeout(() => { this.auto().catch((e) => this.log.warn(`explore auto: ${(e as Error).message}`)); }, 60_000).unref();
+    // Between the daily bot runs, until the whole form is learned: a minute after a start, and later the same day (1 Jan 2027).
+    const auto = () => this.auto().catch((e) => this.log.warn(`explore auto: ${(e as Error).message}`));
+    setTimeout(() => { void auto(); }, 60_000).unref();
+    pace.every(20 * 60_000, auto);
   }
 
   private async auto() {
-    if (!this.bot.configured || !quietNow()) return;
-    // Learned = a run in the last 7 days that reached the last step of the PLA form; a run in the last 30 minutes is not repeated either.
-    const recent = await this.db.portalRun.findMany({ where: { kind: EXPLORE_KIND, createdAt: { gt: new Date(Date.now() - 7 * 86_400_000) } }, select: { status: true, createdAt: true, input: true } });
-    if (recent.some((r) => r.createdAt.getTime() > Date.now() - 30 * 60_000 || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('PLA step 3'))))) return;
+    if (this.running || !this.bot.configured || !quietNow()) return;
+    // Learned = a run in the last 30 days that reached the last step of the PLA form. Otherwise one try a day with the same learning code.
+    const recent = await this.db.portalRun.findMany({ where: { kind: EXPLORE_KIND, createdAt: { gt: new Date(Date.now() - 30 * 86_400_000) } }, orderBy: { createdAt: 'desc' }, take: 20, select: { status: true, createdAt: true, input: true } });
+    if (recent.some((r) => r.createdAt.getTime() > Date.now() - ((r.input as { v?: number } | null)?.v === LEARN_VERSION ? 20 * 3_600_000 : 30 * 60_000) || (r.status === 'DONE' && ((r.input as { pages?: Seen[] } | null)?.pages ?? []).some((x) => x.step.startsWith('PLA review'))))) return;
     const orgs = await this.db.organization.findMany({ where: { subscriptions: { some: { status: { in: ['ACTIVE', 'GRACE_PERIOD'] } } }, marketplaceAccounts: { some: { marketplace: 'FLIPKART' } } }, select: { id: true } });
     for (const o of orgs) if (this.ent.check(await this.ent.context(o.id), 'ADS_MANAGEMENT').allowed) return this.explore(o.id, 'auto after deploy');
   }
@@ -66,7 +71,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
   }
 
   private async learn(orgId: string, by: string) {
-    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: EXPLORE_KIND, status: 'RUNNING', input: { by } } });
+    const run = await this.db.portalRun.create({ data: { organizationId: orgId, kind: EXPLORE_KIND, status: 'RUNNING', input: { by, v: LEARN_VERSION } } });
     const seen: Seen[] = [];
     const shots: { step: string; png: string }[] = [];
     const reqs = new Map<string, string>();
@@ -146,7 +151,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
         }
       }
       const learned = { pages: seen, requests: [...reqs.entries()].map(([k, body]) => (body ? `${k} BODY ${body}` : k)) };
-      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { by, ...learned } as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } });
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'DONE', input: { by, v: LEARN_VERSION, ...learned } as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } });
       await this.audit.log({ action: 'ads_explore.done', entity: 'PortalRun', entityId: run.id, organizationId: orgId, after: { steps: seen.length, requests: reqs.size } }).catch(() => undefined);
       // For the daily run that writes the skill: the learned text in the server log, in pieces.
       const base = new Set((seen[0]?.text ?? '').split('\n')), baseClicks = new Set(seen[0]?.clickables ?? []);
@@ -162,7 +167,7 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       const msg = (e as Error).message.split('\n')[0].slice(0, 400);
       const png = await page.screenshot({ type: 'png' }).catch(() => null);
       if (png) shots.push({ step: 'Stopped here', png: png.toString('base64') });
-      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, input: { by, pages: seen } as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+      await this.db.portalRun.update({ where: { id: run.id }, data: { status: 'FAILED', error: msg, input: { by, v: LEARN_VERSION, pages: seen } as unknown as Prisma.InputJsonValue, shots: shots as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
       this.log.warn(`[ads-explore] ${run.id} FAILED: ${msg}`);
       await this.db.ownerMessage.create({ data: { organizationId: orgId, sender: 'MANAGER', kind: 'alert', body: `Flipkart Ads learning run stopped: ${msg}. ${seen.length} screens were read before that. Nothing was created or changed.` } }).catch(() => undefined);
     } finally { await opened.close(); }
@@ -185,11 +190,13 @@ export class FlipkartAdsExploreService implements OnModuleInit {
     await model('CPC').click({ timeout: 8000 }).catch(() => undefined); await page.waitForTimeout(1500);
     await safeClick('Daily Budget Limit'); await snap('PLA step 1: Daily Budget Limit chosen', true);
     await page.locator('input[name=campaignName]').fill('draft not to be launched');
-    await page.locator('input[name=campaignBudget]').first().fill('300');
+    // The box names its own minimum: ₹300 for a daily limit, ₹1,000 for a total limit (1 Jan 2027).
+    const box = page.locator('input[name=campaignBudget]').first();
+    await box.fill(/min\s*₹\s*([\d,]+)/i.exec((await box.getAttribute('placeholder').catch(() => '')) ?? '')?.[1].replace(/,/g, '') ?? '1000');
     const ends = page.locator('input[name=budgetEnds]').first();
-    if (!(await ends.isChecked().catch(() => false))) await safeClick('No End Date');
-    // The first product row that is not out of stock.
-    const picked = await page.evaluate(() => {
+    if (!(await ends.isChecked().catch(() => false)) && !(await safeClick('No End Date'))) await safeClick('Till Budget Ends');
+    // The first product that is not out of stock, on any of the list's pages (1 Jan 2027: the first 40 were all out of stock).
+    const pick = () => page.evaluate(() => {
       for (const box of Array.from(document.querySelectorAll<HTMLInputElement>('input[type=checkbox][name^="LST"]'))) {
         let row: HTMLElement | null = box;
         while (row?.parentElement && row.parentElement.querySelectorAll('input[type=checkbox][name^="LST"]').length === 1) row = row.parentElement;
@@ -197,17 +204,31 @@ export class FlipkartAdsExploreService implements OnModuleInit {
       }
       return false;
     });
+    let picked = await pick();
+    for (let n = 2; !picked && n <= 10; n++) {
+      const next = page.getByText(String(n), { exact: true }).last(); // the page numbers stand under the list; the form's own "2" stands above it
+      if (!(await next.isVisible().catch(() => false))) break;
+      await next.click({ timeout: 8000 }).catch(() => undefined);
+      await page.waitForTimeout(4000);
+      picked = await pick();
+    }
     await page.waitForTimeout(2000);
-    let before = await snap(`PLA step 1 filled${picked ? '' : ' (no product in stock found)'}`, true, true);
+    await snap(`PLA step 1 filled${picked ? '' : ' (no product in stock found)'}`, true, true);
+    if (!picked) return;
+    const onStep1 = () => page.locator('input[name=campaignName]').isVisible().catch(() => false);
     const tried = new Set<string>();
     for (const n of [2, 3]) {
       if (!(await safeClick('Continue'))) return;
       await page.waitForTimeout(6000);
-      const now = await snap(`PLA after Continue to step ${n}`, true, true);
-      if (now.text === before.text) return; // Flipkart kept us on the same step
-      before = now;
-      if (n === 3 || !/ad ?group|bid|keyword|placement/i.test(now.text)) { if (n === 3) await snap('PLA step 3 (last; its button is not pressed)', true, true); return; }
-      now.step = 'PLA step 2';
+      if (await onStep1()) {
+        // Flipkart kept us on step 1: keep what it complains about, which stands outside the long product list.
+        const why = await page.evaluate(() => [...new Set((document.body.innerText || '').split('\n').map((l) => l.trim()).filter((l) => l.length < 160 && /required|please|must|minimum|at least|invalid|error|failed|select (a|at|one)|unable/i.test(l)))].slice(0, 12)).catch(() => [] as string[]);
+        const s = await snap(`PLA step 1 not accepted: ${why.join(' | ').slice(0, 300) || 'no reason shown'}`, true, true);
+        s.text = `${why.join('\n')}\n${s.text}`.slice(0, 7000);
+        return;
+      }
+      const now = await snap(n === 2 ? 'PLA step 2' : 'PLA review (its last button is not pressed)', true, true);
+      if (n === 3) return;
       const skip = /^(campaigns?|close|back|cancel|discard.*|previous|fix stock|rate card|fsn|lid|new customer|profit and loss report|key listings.*|gmv .*|\d+)$/i;
       for (const o of now.clickables.filter((c) => !BLOCK.test(c) && !ADS_MONEY.test(c) && !NEXT.test(c) && !skip.test(c)).slice(0, 14)) {
         if (tried.has(o) || !page.url().includes('/create')) continue;

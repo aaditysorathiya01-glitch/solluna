@@ -5,25 +5,29 @@ import { createRequire } from 'node:module';
 process.env.JWT_SECRET ??= 'test-only-not-a-secret-test-only-not-a-secret';
 const require = createRequire(import.meta.url);
 require('reflect-metadata');
-const { planDays, splitBudget, beforeTax } = require('../dist/apps/api/src/portal/flipkart-ads-plan.service.js');
+const { planDays, splitBudget, beforeTax, leastBudget } = require('../dist/apps/api/src/portal/flipkart-ads-plan.service.js');
 const { OrdersPlService } = require('../dist/apps/api/src/reports/orders-pl.service.js');
 
 test('the days the client chose are kept; under ₹300 a day is refused', () => {
   assert.deepEqual(planDays(5000, 7), { days: 7, daily: 605 });
   assert.deepEqual(planDays(31860, 90), { days: 90, daily: 300 });
-  assert.deepEqual(planDays(354, 1), { days: 1, daily: 300 });
+  assert.equal(planDays(354, 1), null, 'one campaign needs 1,000 rupees before GST');
+  assert.equal(planDays(1179, 3), null); assert.deepEqual(planDays(1180, 3), { days: 3, daily: 333 });
+  assert.deepEqual([1, 3, 4, 7].map((d) => leastBudget(d)), [1180, 1180, 1416, 2478]);
+  for (let d = 1; d <= 60; d++) { assert.ok(planDays(leastBudget(d), d), `${d}`); assert.equal(planDays(leastBudget(d) - 1, d), null, `${d}`); }
   assert.deepEqual(planDays(2478, 7), { days: 7, daily: 300 });
   assert.equal(planDays(2477, 7), null);
 });
 
-test('the split never goes above the budget and every product gets ₹300 a day', () => {
+test('the split never goes above the budget and every product gets ₹300 a day and ₹1,000 in all', () => {
   const items = [{ monthly: 300 }, { monthly: 100 }, { monthly: 20 }];
   for (const [budget, days] of [[5000, 7], [2100, 7], [12000, 14], [27000, 90]]) {
     const r = splitBudget(items, budget, days);
     assert.ok(r.length >= 1);
     assert.ok(r.reduce((a, x) => a + x.budget, 0) <= budget);
-    assert.ok(r.every((x) => x.daily >= 300 && x.daily * days <= x.budget));
+    assert.ok(r.every((x) => x.daily >= 300 && x.daily * days <= x.budget && x.budget >= 1000));
   }
+  assert.equal(splitBudget(items, 1800, 2).length, 1, 'two campaigns of 1,000 do not fit in 1,800');
 });
 
 test('break-even ROI = order value ÷ profit before ads; loss and missing cost are told apart', async () => {
