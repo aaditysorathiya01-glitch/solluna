@@ -115,7 +115,11 @@ export class FlipkartReportsService implements OnModuleInit {
       const page = () => opened.holder.page;
       await this.bot.flipkartLogin(page(), row.organizationId);
       if (row.status === 'REQUEST') {
-        for (const f of files) if (!f.requestedAt) { await this.request(page(), f); f.requestedAt = new Date().toISOString(); }
+        for (const f of files) if (!f.requestedAt) {
+          await this.request(page(), f); f.requestedAt = new Date().toISOString();
+          // Saved at once: when a later file fails, the next try does not ask Flipkart for this one again (2 Jan 2027).
+          await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue } });
+        }
         await this.db.reportFetch.update({ where: { id }, data: { status: 'WAITING', files: files as unknown as Prisma.InputJsonValue, checks: 0, nextAt: new Date(Date.now() + nextWaitMs(0)), error: null } });
         await this.audit.log({ action: 'portal_bot.reports_requested', entity: 'ReportFetch', entityId: id, organizationId: row.organizationId, after: { period: row.period, files: files.map((f) => `${f.kind} ${f.from}..${f.to}`) } });
         return;
@@ -146,6 +150,14 @@ export class FlipkartReportsService implements OnModuleInit {
       await this.db.reportFetch.update({ where: { id }, data: { files: files as unknown as Prisma.InputJsonValue, checks, nextAt: new Date(Date.now() + nextWaitMs(checks)), error: null } });
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 300);
+      // Flipkart opens yesterday's date only later (1 Jan was refused on 2 Jan, 1 PM): asked again every 4 hours, for 3 days.
+      const day = /^Flipkart does not allow (\d{4}-\d{2}-\d{2})/.exec(msg)?.[1];
+      if (day && row.purpose === 'STOCK') {
+        const over = Date.now() - Date.parse(day) > 4 * 86_400_000;
+        await this.db.reportFetch.update({ where: { id }, data: { error: msg, ...(over ? { status: 'FAILED' as const } : { nextAt: new Date(Date.now() + 4 * 3_600_000) }) } });
+        if (over) await this.stockGap(row.organizationId, row.period, null);
+        throw e;
+      }
       // A failed attempt is retried in 30 minutes (Flipkart pages are sometimes slow); the reason stays visible.
       await this.db.reportFetch.update({ where: { id }, data: { error: msg, nextAt: new Date(Date.now() + 30 * 60_000) } });
       // Owner requests: say it in the owner chat at once (once per new reason), not only on the admin page.
@@ -315,7 +327,7 @@ export class FlipkartReportsService implements OnModuleInit {
   /** Orders shipped while the stock check was off: the stock service takes them out. No files = the owner is told. */
   private async stockGap(orgId: string, since: string, files: FileSpec[] | null) {
     try {
-      if (!files) throw new Error('Flipkart had not made the Orders report after 48 hours');
+      if (!files) throw new Error('Flipkart did not give the Orders report of those days');
       await this.agent.ownerActions.get('after_stock_gap')?.(orgId, { since, documentIds: files.map((f) => f.documentId!) });
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0].slice(0, 300);
